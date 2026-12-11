@@ -108,11 +108,14 @@ object NodeCalibrator {
       isInstagramApp ||
         (visibleNodes.any {
           val l = it.normalizedLabel()
-          l == "publications" || l.endsWith("publications") || l == "posts"
+          l == "publications" || l.endsWith("publications") || l == "posts" || l.endsWith(" posts")
         } &&
           visibleNodes.any {
             val l = it.normalizedLabel()
-            l == "followers" || l == "suivi(e)s"
+            l == "followers" ||
+              l.endsWith("followers") ||
+              l == "suivi(e)s" ||
+              l.endsWith("suivi(e)s")
           })
 
     if (looksLikeInstagramProfile) {
@@ -155,13 +158,19 @@ object NodeCalibrator {
       nodes
         .filter {
           val t = it.normalizedText()
-          t == "publications" || t == "followers" || t == "posts"
+          t == "publications" ||
+            t.endsWith("publications") ||
+            t == "followers" ||
+            t.endsWith("followers") ||
+            t == "posts" ||
+            t == "suivi(e)s" ||
+            t.endsWith("suivi(e)s")
         }
         .maxOfOrNull { it.bounds.bottom } ?: (screenHeight * 0.14f).toInt()
 
     val minFollowTop =
       (statsBottom - (screenHeight * 0.015f).toInt()).coerceAtLeast((screenHeight * 0.14f).toInt())
-    val maxFollowBottom = minOf((screenHeight * 0.50f).toInt(), suggestionsTop)
+    val maxFollowBottom = minOf((screenHeight * 0.62f).toInt(), suggestionsTop)
 
     val messageRowNodes =
       nodes.filter {
@@ -181,11 +190,14 @@ object NodeCalibrator {
           val t = node.normalizedText()
           val d = node.normalizedDesc()
           val matchesFollowed = isFollowedButtonLabel(t) || isFollowedButtonLabel(d)
+          val minWidth =
+            if (node.className == "ocr.Line") (screenWidth * 0.055f).toInt()
+            else (screenWidth * 0.14f).toInt()
           matchesFollowed &&
             node.bounds.top >= minFollowTop &&
             node.bounds.bottom <= maxFollowBottom &&
             node.bounds.left < (screenWidth * 0.45f).toInt() &&
-            node.bounds.width >= (screenWidth * 0.16f).toInt() &&
+            node.bounds.width >= minWidth &&
             node.bounds.height >= 28
         }
         .maxByOrNull { scoreProfileHeaderButton(it, messageRowNodes, screenWidth) }
@@ -208,12 +220,15 @@ object NodeCalibrator {
             t == "follow back" ||
             d == "suivre" ||
             d == "follow"
+        val minWidth =
+          if (node.className == "ocr.Line") (screenWidth * 0.055f).toInt()
+          else (screenWidth * 0.14f).toInt()
 
         isFollowText &&
           node.bounds.top >= minFollowTop &&
           node.bounds.bottom <= maxFollowBottom &&
           node.bounds.left < (screenWidth * 0.45f).toInt() &&
-          node.bounds.width >= (screenWidth * 0.16f).toInt() &&
+          node.bounds.width >= minWidth &&
           node.bounds.height >= 28
       }
 
@@ -277,6 +292,21 @@ object NodeCalibrator {
       }
 
     val urlText = urlBar?.normalizedText().orEmpty()
+    val isOnInstagramDomain =
+      urlText.contains("instagram.com") ||
+        urlText.contains("ig.me") ||
+        urlText.contains("l.instagram") ||
+        nodes.any {
+          it.bounds.top < (screenHeight * 0.16f).toInt() &&
+            (it.normalizedText().contains("instagram.com") ||
+              it.normalizedText().contains("ig.me"))
+        }
+
+    // While loading an Instagram link inside Brave/Chrome (before Follow is done), NEVER redirect back to pr.social!
+    if (isOnInstagramDomain && !hasFollowedCurrentTask) {
+      return ScreenDecision.WaitingForScreen("Ouverture d'Instagram en cours…")
+    }
+
     val hasPrSocialContent =
       nodes.any {
         val l = it.normalizedLabel()
@@ -361,6 +391,7 @@ object NodeCalibrator {
             targetHandle = targetHandle,
           )
         }
+        return ScreenDecision.WaitingForScreen("Attente du lien profil Instagram…")
       }
       return ScreenDecision.TapVerifySubscription(
         node = verifyButton,
@@ -464,7 +495,9 @@ object NodeCalibrator {
         val text = node.normalizedText()
         val desc = node.normalizedDesc()
         val combined = "$text $desc"
-        (combined.contains("instagram.com") || combined.contains("www.instagram")) &&
+        (combined.contains("instagram.com") ||
+          combined.contains("www.instagram") ||
+          combined.contains("instagram.c")) &&
           !combined.contains("abonnement sur instagram") &&
           node.bounds.top >= (screenHeight * 0.30f).toInt() &&
           node.bounds.bottom <= (screenHeight * 0.78f).toInt() &&

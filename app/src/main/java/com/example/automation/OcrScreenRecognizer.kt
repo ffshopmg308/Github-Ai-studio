@@ -310,12 +310,13 @@ class OcrScreenRecognizer {
 
         allText.contains("annuler la tâche") ||
           allText.contains("le lien ne fonctionne pas") ||
-          allText.contains("en cours") && allText.contains("confirmez votre abonnement") -> {
+          (allText.contains("en cours") && allText.contains("confirmez votre abonnement")) -> {
           if (!hasFollowedCurrentTask) {
             val linkNode =
               ocrNodes.firstOrNull {
                 val n = NodeCalibrator.normalize(it.text)
-                (n.contains("instagram.com") || n.contains("www.instagram")) &&
+                (n.contains("instagram.com") || n.contains("www.instagram") || n.contains("instagram.c")) &&
+                  !n.contains("abonnement sur instagram") &&
                   it.bounds.top in (screenHeight * 0.35f).toInt()..(screenHeight * 0.72f).toInt()
               }
             if (linkNode != null) {
@@ -326,6 +327,7 @@ class OcrScreenRecognizer {
                 )
               return ScreenDecision.TapProfileLink(linkNode, calibratedX, linkNode.bounds.centerY, targetHandle)
             }
+            return ScreenDecision.WaitingForScreen("Attente du lien profil Instagram…")
           }
           return ScreenDecision.TapVerifySubscription(synthButton, centeredX, centeredY)
         }
@@ -345,7 +347,7 @@ class OcrScreenRecognizer {
       val msgNode =
         ocrNodes.firstOrNull {
           val l = NodeCalibrator.normalize(it.text)
-          (l == "envoyer un message" || l == "contacter") &&
+          (l == "envoyer un message" || l == "contacter" || l == "message") &&
             it.bounds.top in (screenHeight * 0.18f).toInt()..(screenHeight * 0.48f).toInt()
         }
       if (msgNode != null) {

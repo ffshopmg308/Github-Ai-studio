@@ -280,4 +280,82 @@ class NodeCalibratorTest {
     assertEquals(2010, tap.tapY)
     assertEquals("@adarpoonawalla", tap.targetHandle)
   }
+
+  @Test
+  fun `does not bounce back to pr social while Brave is opening instagram link`() {
+    val nodes =
+      listOf(
+        node(1, text = "instagram.com/adarpoonawalla", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "Chargement…", top = 600, bottom = 660, clickable = false),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.WaitingForScreen)
+  }
+
+  @Test
+  fun `never clicks Verifier mon abonnement when link not matched and follow not yet completed`() {
+    val nodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "Confirmez votre abonnement", top = 1600, bottom = 1680, clickable = false),
+        node(3, text = "Vérifier mon abonnement", top = 1940, bottom = 2080),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.WaitingForScreen)
+  }
+
+  @Test
+  fun `step 5 detects tight OCR Suivre label in Instagram header`() {
+    val nodes =
+      listOf(
+        node(1, text = "12 publications", left = 340, top = 460, right = 560, bottom = 500, clickable = false),
+        node(2, text = "340 followers", left = 600, top = 460, right = 790, bottom = 500, clickable = false),
+        UiNodeSnapshot(
+          id = 3,
+          parentId = null,
+          viewIdResourceName = null,
+          className = "ocr.Line",
+          text = "Suivre",
+          contentDescription = null,
+          bounds = NodeBounds(190, 625, 305, 675), // 115px tight OCR text box
+          isClickable = true,
+          isVisibleToUser = true,
+          isEnabled = true,
+          depth = 1,
+        ),
+        node(4, text = "Envoyer un message", left = 495, top = 610, right = 940, bottom = 700),
+        node(5, text = "Suggestions", left = 40, top = 770, right = 300, bottom = 820, clickable = false),
+        node(6, text = "Suivre", left = 60, top = 1280, right = 420, bottom = 1370),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapFollowButton)
+    assertEquals(3, (decision as ScreenDecision.TapFollowButton).node.id)
+  }
 }

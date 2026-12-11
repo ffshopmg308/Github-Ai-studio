@@ -32,6 +32,8 @@ class TaskPilotAccessibilityService :
 
   private var lastActionTimeMs = 0L
   private var lastFollowTapTimeMs = 0L
+  private var lastLinkTapTimeMs = 0L
+  private var awaitingInstagramUntilMs = 0L
   private var lastScreenshotTimeMs = 0L
   private var waitingReasonCount = 0
   private var verifiedThisTask = false
@@ -85,6 +87,8 @@ class TaskPilotAccessibilityService :
     verifiedThisTask = false
     verifyTapRetries = 0
     waitingReasonCount = 0
+    lastLinkTapTimeMs = 0L
+    awaitingInstagramUntilMs = 0L
     activeDetectedBrowserPkg = null
 
     val preferred = AutomationCoordinator.state.value.preferredBrowserPackage
@@ -248,6 +252,9 @@ class TaskPilotAccessibilityService :
 
     when (finalDecision) {
       is ScreenDecision.NavigateToTasksUrl -> {
+        if (now < awaitingInstagramUntilMs) {
+          return
+        }
         waitingReasonCount = 0
         if (now - lastUrlNavigateTimeMs < 5_000L) return
         lastUrlNavigateTimeMs = now
@@ -269,6 +276,7 @@ class TaskPilotAccessibilityService :
         waitingReasonCount = 0
         verifiedThisTask = false
         verifyTapRetries = 0
+        awaitingInstagramUntilMs = 0L
         AutomationCoordinator.setHasFollowedCurrentTask(false)
         AutomationCoordinator.updatePhase(AutomationPhase.SELECTING_TASK)
         performCalibratedClick(captured.rawNodes, finalDecision.node, finalDecision.tapX, finalDecision.tapY, screenW, screenH)
@@ -283,6 +291,7 @@ class TaskPilotAccessibilityService :
         waitingReasonCount = 0
         verifiedThisTask = false
         verifyTapRetries = 0
+        awaitingInstagramUntilMs = 0L
         AutomationCoordinator.setHasFollowedCurrentTask(false)
         AutomationCoordinator.updatePhase(AutomationPhase.STARTING_TASK, finalDecision.targetHandle)
         performCalibratedClick(captured.rawNodes, finalDecision.node, finalDecision.tapX, finalDecision.tapY, screenW, screenH)
@@ -296,20 +305,25 @@ class TaskPilotAccessibilityService :
 
       is ScreenDecision.TapProfileLink -> {
         waitingReasonCount = 0
+        if (now - lastLinkTapTimeMs < 4_500L) return
         AutomationCoordinator.updatePhase(
           AutomationPhase.OPENING_PROFILE_LINK,
           finalDecision.targetHandle ?: state.activeTargetHandle,
         )
         performCalibratedClick(captured.rawNodes, finalDecision.node, finalDecision.tapX, finalDecision.tapY, screenW, screenH)
-        lastActionTimeMs = System.currentTimeMillis()
+        val clickedAt = System.currentTimeMillis()
+        lastLinkTapTimeMs = clickedAt
+        lastActionTimeMs = clickedAt
+        awaitingInstagramUntilMs = clickedAt + 14_000L
         AutomationCoordinator.log(
           LogLevel.INFO,
-          "[$detectionSource] Ouverture du lien Instagram (${finalDecision.tapX}, ${finalDecision.tapY})…",
+          "[$detectionSource] Lien Instagram tapé (${finalDecision.tapX}, ${finalDecision.tapY}) — attente d'Instagram…",
         )
       }
 
       is ScreenDecision.TapFollowButton -> {
         waitingReasonCount = 0
+        awaitingInstagramUntilMs = 0L
         if (now - lastFollowTapTimeMs < 2_500L) return
         AutomationCoordinator.updatePhase(AutomationPhase.FOLLOWING_PROFILE)
         performCalibratedClick(captured.rawNodes, finalDecision.node, finalDecision.tapX, finalDecision.tapY, screenW, screenH)
@@ -323,6 +337,7 @@ class TaskPilotAccessibilityService :
 
       is ScreenDecision.FollowVerified -> {
         waitingReasonCount = 0
+        awaitingInstagramUntilMs = 0L
         AutomationCoordinator.setHasFollowedCurrentTask(true)
         AutomationCoordinator.updatePhase(AutomationPhase.VERIFYING_FOLLOWED)
         AutomationCoordinator.log(
@@ -335,7 +350,7 @@ class TaskPilotAccessibilityService :
         delay(1_100L)
         val currentPkg = findTargetWindowRoot()?.packageName?.toString().orEmpty()
         if (!backed || currentPkg == AutomationConfig.INSTAGRAM_PACKAGE) {
-          bringBrowserToFront(activeDetectedBrowserPkg ?: state.preferredBrowserPackage)
+          bringBrowserToFront(state.preferredBrowserPackage)
         }
         lastActionTimeMs = System.currentTimeMillis()
       }
@@ -460,7 +475,11 @@ class TaskPilotAccessibilityService :
 
       is ScreenDecision.WaitingForScreen -> {
         waitingReasonCount++
-        if (waitingReasonCount == 8 && pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+        if (
+          waitingReasonCount == 8 &&
+            now >= awaitingInstagramUntilMs &&
+            pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES
+        ) {
           performSwipeUp(screenW, screenH)
           waitingReasonCount = 0
         } else if (waitingReasonCount >= 18) {
