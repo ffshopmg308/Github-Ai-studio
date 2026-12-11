@@ -24,8 +24,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun refreshAccessibilityStatus() {
-    val enabled = isAccessibilityServiceEnabled(getApplication())
+    val app = getApplication<Application>()
+    val enabled = isAccessibilityServiceEnabled(app)
+    val overlayGranted = Settings.canDrawOverlays(app)
     AutomationCoordinator.setAccessibilityEnabled(enabled)
+    AutomationCoordinator.setOverlayPermissionGranted(overlayGranted)
+    if (enabled) {
+      AutomationCoordinator.refreshOverlay()
+    }
   }
 
   fun startAutomation() {
@@ -51,6 +57,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   fun setShowOverlayWhenIdle(show: Boolean) {
     AutomationCoordinator.updatePreferences(showOverlayWhenIdle = show)
+    AutomationCoordinator.refreshOverlay()
   }
 
   fun setOcrEnabled(enabled: Boolean) {
@@ -68,6 +75,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
       }
     runCatching { context.startActivity(intent) }
+  }
+
+  fun openOverlaySettings(context: Context) {
+    val targeted =
+      Intent(
+        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+        Uri.parse("package:${context.packageName}"),
+      ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+
+    runCatching { context.startActivity(targeted) }
+      .onFailure {
+        val generic =
+          Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          }
+        runCatching { context.startActivity(generic) }
+      }
   }
 
   fun openBrowserPreview(context: Context) {

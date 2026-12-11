@@ -135,6 +135,13 @@ fun TaskPilotDashboard(viewModel: MainViewModel) {
           )
         }
 
+        item {
+          OverlayPermissionBannerCard(
+            isGranted = state.isOverlayPermissionGranted,
+            onEnableClick = { viewModel.openOverlaySettings(context) },
+          )
+        }
+
         item { HeroTelemetryCard(state = state) }
 
         item {
@@ -485,12 +492,12 @@ private fun CalibrationSettingsCard(
       ) {
         Column(modifier = Modifier.weight(1f)) {
           Text(
-            text = "Mini-overlay flottant permanent",
+            text = "Menu flottant OSD permanent",
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurface,
           )
           Text(
-            text = "Affiche « Vérifiées : ${state.verifiedCount} » au-dessus des apps",
+            text = "Affiche le panneau temps réel (étape + compteurs) même à l'arrêt",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )

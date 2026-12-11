@@ -48,7 +48,7 @@ class TaskPilotAccessibilityService :
 
     overlay =
       FloatingCounterOverlay(
-        context = applicationContext,
+        serviceContext = this,
         onTogglePauseClick = {
           val state = AutomationCoordinator.state.value
           if (!state.isRunning) {
@@ -128,6 +128,10 @@ class TaskPilotAccessibilityService :
 
   override fun onOpenBrowserRequested() {
     launchBrowserToTasksUrl()
+  }
+
+  override fun onRefreshOverlayRequested() {
+    overlay?.reattachIfNeeded(AutomationCoordinator.state.value)
   }
 
   private fun startLoopIfNeeded() {

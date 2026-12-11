@@ -1,13 +1,13 @@
 # Historique des versions — PR BOT
 
-## v0.1.0 (Stable)
-- Menu flottant style **MSI Afterburner (OSD)** repliable/déplaçable avec étape active, compteurs, cible et journal temps réel (exclu automatiquement de l'OCR).
-- Détection hybride (Arbre + OCR ML Kit + couleur) pour **Brave** et **Chrome** ainsi que l'app Instagram :
-  - Support complet des boutons « Suivre » demi-largeur et pleine largeur.
-  - Support des profils à bio longue et détection fiable de « Suivi(e) ⌄ ».
-- Attente dédiée lors de l'ouverture du lien Instagram (plus de rebond prématuré vers `pr.social/tasks`).
-- Suppression des défilements parasites sur les pages Instagram et retour automatique fiabilisé vers `pr.social/tasks`.
-- Respect strict du navigateur choisi (Brave / Chrome) et animation d'entrée PR BOT.
+## v0.1.1 (Stable)
+- Ajout de la permission **« Superposer aux autres applis »** + carte d'activation directe sur le tableau de bord et double mode d'affichage (Superposition + Accessibilité) pour fiabiliser le HUD sur Android 11–16.
+- Menu flottant style **MSI Afterburner (OSD)** repliable/déplaçable avec étape active (`[1/8]` → `[8/8]`), compteurs, cible `@compte` et journal temps réel (exclu automatiquement de l'OCR).
+- Détection hybride (Arbre + OCR ML Kit + couleur) pour **Brave**, **Chrome** et l'app Instagram (boutons « Suivre » demi-largeur et pleine largeur, bios longues, statut « Suivi(e) ⌄ »).
+- Attente dédiée sur `instagram.com` sans rebond ni défilement parasite et respect strict du navigateur choisi.
+
+## v0.1.0
+- Introduction du HUD OSD style MSI Afterburner, détection demi/pleine largeur et correction du rebond `pr.social/tasks`.
 
 ## v0.0.3 (Archive / Secours)
 - Pouvait basculer vers Chrome malgré la sélection de Brave.

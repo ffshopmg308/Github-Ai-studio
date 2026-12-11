@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Loop
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SkipNext
@@ -146,6 +147,94 @@ fun AccessibilityBannerCard(
           )
           Spacer(Modifier.width(8.dp))
           Text("Activer l'accessibilité", fontWeight = FontWeight.Bold)
+        }
+      }
+    }
+  }
+}
+
+@Composable
+fun OverlayPermissionBannerCard(
+  isGranted: Boolean,
+  onEnableClick: () -> Unit,
+) {
+  val accentColor by
+    animateColorAsState(
+      targetValue = if (isGranted) TelemetryGreen else ElectricOrange,
+      animationSpec = tween(250),
+      label = "overlay_accent",
+    )
+
+  Surface(
+    shape = RoundedCornerShape(18.dp),
+    color = SlateSurface,
+    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.4f)),
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    Column(
+      modifier = Modifier.padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Box(
+          modifier =
+            Modifier.size(42.dp)
+              .clip(RoundedCornerShape(12.dp))
+              .background(accentColor.copy(alpha = 0.14f)),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector =
+              if (isGranted) Icons.Rounded.CheckCircle else Icons.Rounded.Layers,
+            contentDescription = null,
+            tint = accentColor,
+          )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text =
+              if (isGranted) "Superposition flottante active"
+              else "Superposition sur d'autres applis",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+          Text(
+            text =
+              if (isGranted) {
+                "Le menu OSD style MSI Afterburner peut s'afficher au-dessus de Brave, Chrome et Instagram."
+              } else {
+                "Autorisez « Superposer aux autres applis » pour afficher le menu flottant et ses contrôles partout."
+              },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+
+      if (!isGranted) {
+        Button(
+          onClick = onEnableClick,
+          colors =
+            ButtonDefaults.buttonColors(
+              containerColor = ElectricOrange,
+              contentColor = Color.White,
+            ),
+          shape = RoundedCornerShape(12.dp),
+          modifier =
+            Modifier.fillMaxWidth()
+              .height(48.dp)
+              .testTag("enable_overlay_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Layers,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(Modifier.width(8.dp))
+          Text("Autoriser la superposition", fontWeight = FontWeight.Bold)
         }
       }
     }

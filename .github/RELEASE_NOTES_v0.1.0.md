@@ -4,6 +4,7 @@ Version recommandée pour l'automatisation complète sur `pr.social/tasks` avec 
 
 ### Nouveautés & Améliorations
 - **Menu flottant style MSI Afterburner (OSD)** :
+  - Demande et gestion directe de la permission **« Superposer aux autres applis »** + compatibilité native accessibilité.
   - Panneau déplaçable et repliable (`−` / `+`) avec boutons `▶`/`⏸` et `■` (Stop).
   - Affiche en direct : tâches **Vérifiées**, progression **Boucle (X/50)**, **Places prises**, **Étape actuelle (`[1/8]` → `[8/8]`)**, **Cible (`@compte` + navigateur)**, flux d'activité et les **4 derniers événements**.
   - Zone du HUD automatiquement exclue des captures OCR pour éviter toute interférence.

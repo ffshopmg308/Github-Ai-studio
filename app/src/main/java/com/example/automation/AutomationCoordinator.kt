@@ -27,6 +27,7 @@ object AutomationCoordinator {
     fun onPauseToggled(paused: Boolean)
     fun onStopRequested()
     fun onOpenBrowserRequested()
+    fun onRefreshOverlayRequested()
   }
 
   fun init(context: Context) {
@@ -71,6 +72,18 @@ object AutomationCoordinator {
 
   fun setAccessibilityEnabled(enabled: Boolean) {
     _state.update { it.copy(isAccessibilityEnabled = enabled) }
+  }
+
+  fun setOverlayPermissionGranted(granted: Boolean) {
+    val changed = _state.value.isOverlayPermissionGranted != granted
+    _state.update { it.copy(isOverlayPermissionGranted = granted) }
+    if (changed) {
+      serviceBridge?.onRefreshOverlayRequested()
+    }
+  }
+
+  fun refreshOverlay() {
+    serviceBridge?.onRefreshOverlayRequested()
   }
 
   fun startAutomation() {

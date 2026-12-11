@@ -7,8 +7,12 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
+import android.os.Build
+import android.provider.Settings
 import android.text.TextUtils
 import android.util.TypedValue
+import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -21,11 +25,11 @@ import java.util.Locale
 import kotlin.math.abs
 
 class FloatingCounterOverlay(
-  private val context: Context,
+  private val serviceContext: Context,
   private val onTogglePauseClick: () -> Unit,
   private val onStopClick: () -> Unit = {},
 ) {
-  private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+  private var activeWindowManager: WindowManager? = null
   private var containerView: LinearLayout? = null
   private var statusDot: View? = null
   private var titleText: TextView? = null
@@ -48,6 +52,8 @@ class FloatingCounterOverlay(
 
   private var layoutParams: WindowManager.LayoutParams? = null
   private var isAttached = false
+  private var isUsingAppOverlayType = false
+  private var hasLoggedOverlayError = false
   private var isExpanded = true
   private var lastState: AutomationState? = null
   private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
@@ -56,7 +62,7 @@ class FloatingCounterOverlay(
     TypedValue.applyDimension(
       TypedValue.COMPLEX_UNIT_DIP,
       value.toFloat(),
-      context.resources.displayMetrics,
+      serviceContext.resources.displayMetrics,
     ).toInt()
 
   fun getOverlayBounds(): Rect? {
@@ -67,12 +73,76 @@ class FloatingCounterOverlay(
     return Rect(loc[0], loc[1], loc[0] + view.width, loc[1] + view.height)
   }
 
+  private fun resolveDisplayContext(): Context {
+    return runCatching {
+      val dm = serviceContext.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+      val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+      if (display != null) serviceContext.createDisplayContext(display) else serviceContext
+    }.getOrDefault(serviceContext)
+  }
+
+  private fun resolveWindowHost(preferAppOverlay: Boolean): Triple<Context, WindowManager, Int> {
+    if (
+      preferAppOverlay &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+        Settings.canDrawOverlays(serviceContext)
+    ) {
+      val overlayType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val winCtx =
+          runCatching { resolveDisplayContext().createWindowContext(overlayType, null) }
+            .getOrDefault(serviceContext)
+        val wm = winCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        return Triple(winCtx, wm, overlayType)
+      }
+      val wm = serviceContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+      return Triple(serviceContext, wm, overlayType)
+    }
+
+    val accWm = serviceContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    return Triple(serviceContext, accWm, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
+  }
+
   @SuppressLint("ClickableViewAccessibility")
   fun show() {
     if (isAttached) return
 
+    val canAppOverlay =
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Settings.canDrawOverlays(serviceContext)
+
+    val attempts =
+      if (canAppOverlay) listOf(true, false) else listOf(false)
+
+    var lastError: Throwable? = null
+    for (preferAppOverlay in attempts) {
+      val (uiCtx, wm, overlayType) = resolveWindowHost(preferAppOverlay)
+      val attached = tryAttachOverlay(uiCtx, wm, overlayType)
+      if (attached.isSuccess) {
+        isUsingAppOverlayType = (overlayType != WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
+        hasLoggedOverlayError = false
+        return
+      } else {
+        lastError = attached.exceptionOrNull()
+      }
+    }
+
+    if (!hasLoggedOverlayError && lastError != null) {
+      hasLoggedOverlayError = true
+      AutomationCoordinator.log(
+        LogLevel.WARNING,
+        "OSD flottant bloqué : autorisez « Superposer aux autres applis » (${lastError.javaClass.simpleName}).",
+      )
+    }
+  }
+
+  @SuppressLint("ClickableViewAccessibility")
+  private fun tryAttachOverlay(
+    uiCtx: Context,
+    wm: WindowManager,
+    overlayType: Int,
+  ): Result<Unit> {
     val root =
-      LinearLayout(context).apply {
+      LinearLayout(uiCtx).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(10), dp(8), dp(10), dp(8))
         background =
@@ -87,13 +157,13 @@ class FloatingCounterOverlay(
 
     // Header bar (OSD title + LED + controls)
     val headerRow =
-      LinearLayout(context).apply {
+      LinearLayout(uiCtx).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
       }
 
     val dot =
-      View(context).apply {
+      View(uiCtx).apply {
         val size = dp(8)
         layoutParams = LinearLayout.LayoutParams(size, size).apply { marginEnd = dp(6) }
         background =
@@ -104,7 +174,7 @@ class FloatingCounterOverlay(
       }
 
     val title =
-      TextView(context).apply {
+      TextView(uiCtx).apply {
         text = "PR BOT // OSD"
         setTextColor(Color.parseColor("#FF6B2C"))
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
@@ -114,14 +184,14 @@ class FloatingCounterOverlay(
       }
 
     val collapseBtn =
-      makeHudButton(label = if (isExpanded) "−" else "+", bgHex = "#1E293B", fgHex = "#CBD5E1") {
+      makeHudButton(uiCtx, label = if (isExpanded) "−" else "+", bgHex = "#1E293B", fgHex = "#CBD5E1") {
         isExpanded = !isExpanded
         applyExpandedVisibility()
         lastState?.let { update(it) }
       }
 
     val stopBtn =
-      makeHudButton(label = "■", bgHex = "#3F1D24", fgHex = "#FCA5A5") {
+      makeHudButton(uiCtx, label = "■", bgHex = "#3F1D24", fgHex = "#FCA5A5") {
         onStopClick()
       }.apply {
         (layoutParams as LinearLayout.LayoutParams).marginStart = dp(4)
@@ -129,7 +199,7 @@ class FloatingCounterOverlay(
       }
 
     val pauseBtn =
-      makeHudButton(label = "▶", bgHex = "#FF6B2C", fgHex = "#FFFFFF") {
+      makeHudButton(uiCtx, label = "▶", bgHex = "#FF6B2C", fgHex = "#FFFFFF") {
         onTogglePauseClick()
       }.apply {
         (layoutParams as LinearLayout.LayoutParams).marginStart = dp(4)
@@ -144,15 +214,15 @@ class FloatingCounterOverlay(
 
     // Telemetry metrics bar (MSI Afterburner counters)
     val metrics =
-      LinearLayout(context).apply {
+      LinearLayout(uiCtx).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(0, dp(6), 0, dp(4))
       }
 
-    val verifiedCol = makeMetricBadge("VÉRIFIÉES", "0", "#22C55E")
-    val cycleCol = makeMetricBadge("BOUCLE", "0/50", "#38BDF8")
-    val skippedCol = makeMetricBadge("PRISES", "0", "#F59E0B")
+    val verifiedCol = makeMetricBadge(uiCtx, "VÉRIFIÉES", "0", "#22C55E")
+    val cycleCol = makeMetricBadge(uiCtx, "BOUCLE", "0/50", "#38BDF8")
+    val skippedCol = makeMetricBadge(uiCtx, "PRISES", "0", "#F59E0B")
     metrics.addView(verifiedCol.first)
     metrics.addView(cycleCol.first)
     metrics.addView(skippedCol.first)
@@ -160,13 +230,13 @@ class FloatingCounterOverlay(
 
     // Expanded telemetry details + live event feed
     val expanded =
-      LinearLayout(context).apply {
+      LinearLayout(uiCtx).apply {
         orientation = LinearLayout.VERTICAL
         visibility = if (isExpanded) View.VISIBLE else View.GONE
       }
 
     val divider =
-      View(context).apply {
+      View(uiCtx).apply {
         layoutParams =
           LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply {
             topMargin = dp(2)
@@ -177,7 +247,7 @@ class FloatingCounterOverlay(
     expanded.addView(divider)
 
     val stepLine =
-      TextView(context).apply {
+      TextView(uiCtx).apply {
         text = "ÉTAPE : PRÊT"
         setTextColor(Color.parseColor("#F8FAFC"))
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
@@ -188,7 +258,7 @@ class FloatingCounterOverlay(
     expanded.addView(stepLine)
 
     val targetLine =
-      TextView(context).apply {
+      TextView(uiCtx).apply {
         text = "CIBLE : —"
         setTextColor(Color.parseColor("#38BDF8"))
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
@@ -200,7 +270,7 @@ class FloatingCounterOverlay(
     expanded.addView(targetLine)
 
     val telemetryLine =
-      TextView(context).apply {
+      TextView(uiCtx).apply {
         text = "FLUX  : En attente"
         setTextColor(Color.parseColor("#FDBA74"))
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
@@ -212,7 +282,7 @@ class FloatingCounterOverlay(
     expanded.addView(telemetryLine)
 
     val logHeader =
-      TextView(context).apply {
+      TextView(uiCtx).apply {
         text = "JOURNAL TEMPS RÉEL"
         setTextColor(Color.parseColor("#64748B"))
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f)
@@ -223,7 +293,7 @@ class FloatingCounterOverlay(
 
     val logViews =
       (0 until 4).map {
-        TextView(context).apply {
+        TextView(uiCtx).apply {
           text = "• —"
           setTextColor(Color.parseColor("#94A3B8"))
           setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
@@ -236,12 +306,12 @@ class FloatingCounterOverlay(
 
     root.addView(expanded)
 
-    val panelWidth = dp(246)
+    val panelWidth = if (isExpanded) dp(246) else dp(196)
     val params =
       WindowManager.LayoutParams(
         panelWidth,
         WindowManager.LayoutParams.WRAP_CONTENT,
-        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        overlayType,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
           WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
         PixelFormat.TRANSLUCENT,
@@ -276,19 +346,18 @@ class FloatingCounterOverlay(
           if (isDragging) {
             params.x = (initialX + dx).coerceAtLeast(0)
             params.y = (initialY + dy).coerceAtLeast(dp(20))
-            runCatching { windowManager.updateViewLayout(root, params) }
+            runCatching { wm.updateViewLayout(root, params) }
           }
           true
         }
-        MotionEvent.ACTION_UP -> {
-          true
-        }
+        MotionEvent.ACTION_UP -> true
         else -> false
       }
     }
 
-    runCatching {
-      windowManager.addView(root, params)
+    return runCatching {
+      wm.addView(root, params)
+      activeWindowManager = wm
       containerView = root
       statusDot = dot
       titleText = title
@@ -310,13 +379,14 @@ class FloatingCounterOverlay(
   }
 
   private fun makeHudButton(
+    uiCtx: Context,
     label: String,
     bgHex: String,
     fgHex: String,
     onClick: () -> Unit,
   ): TextView {
     val size = dp(26)
-    return TextView(context).apply {
+    return TextView(uiCtx).apply {
       text = label
       setTextColor(Color.parseColor(fgHex))
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
@@ -334,25 +404,26 @@ class FloatingCounterOverlay(
   }
 
   private fun makeMetricBadge(
+    uiCtx: Context,
     label: String,
     initialValue: String,
     valueColorHex: String,
   ): Pair<LinearLayout, TextView> {
     val col =
-      LinearLayout(context).apply {
+      LinearLayout(uiCtx).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.START
         layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
       }
     val lbl =
-      TextView(context).apply {
+      TextView(uiCtx).apply {
         text = label
         setTextColor(Color.parseColor("#64748B"))
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 8f)
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
       }
     val valView =
-      TextView(context).apply {
+      TextView(uiCtx).apply {
         text = initialValue
         setTextColor(Color.parseColor(valueColorHex))
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
@@ -369,7 +440,12 @@ class FloatingCounterOverlay(
     val root = containerView ?: return
     val params = layoutParams ?: return
     params.width = if (isExpanded) dp(246) else dp(196)
-    runCatching { windowManager.updateViewLayout(root, params) }
+    runCatching { activeWindowManager?.updateViewLayout(root, params) }
+  }
+
+  fun reattachIfNeeded(state: AutomationState) {
+    hide()
+    update(state)
   }
 
   fun update(state: AutomationState) {
@@ -377,6 +453,12 @@ class FloatingCounterOverlay(
     if (!state.isRunning && !state.showOverlayWhenIdle) {
       hide()
       return
+    }
+
+    val canAppOverlay =
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Settings.canDrawOverlays(serviceContext)
+    if (isAttached && canAppOverlay && !isUsingAppOverlayType) {
+      hide()
     }
     if (!isAttached) {
       show()
@@ -443,8 +525,9 @@ class FloatingCounterOverlay(
   fun hide() {
     if (!isAttached) return
     runCatching {
-      containerView?.let { windowManager.removeView(it) }
+      containerView?.let { activeWindowManager?.removeView(it) }
     }
+    activeWindowManager = null
     containerView = null
     statusDot = null
     titleText = null
@@ -462,6 +545,7 @@ class FloatingCounterOverlay(
     logFeedViews = emptyList()
     layoutParams = null
     isAttached = false
+    isUsingAppOverlayType = false
   }
 
   private fun osdPhaseLabel(phase: AutomationPhase): String =

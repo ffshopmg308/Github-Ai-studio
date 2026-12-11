@@ -36,6 +36,7 @@ data class AutomationState(
   val isRunning: Boolean = false,
   val isPaused: Boolean = false,
   val isAccessibilityEnabled: Boolean = false,
+  val isOverlayPermissionGranted: Boolean = false,
   val phase: AutomationPhase = AutomationPhase.IDLE,
   val verifiedCount: Int = 0,
   val currentCycleLoops: Int = 0,
