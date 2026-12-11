@@ -133,6 +133,10 @@ object AutomationCoordinator {
     _state.update { it.copy(phase = phase, activeTargetHandle = handle) }
   }
 
+  fun updateTelemetry(telemetry: String) {
+    _state.update { it.copy(hudTelemetry = telemetry) }
+  }
+
   fun setHasFollowedCurrentTask(followed: Boolean) {
     _state.update { it.copy(hasFollowedCurrentTask = followed) }
   }
@@ -236,7 +240,7 @@ object AutomationCoordinator {
       )
     _state.update { state ->
       val updated = (listOf(entry) + state.logs).take(60)
-      state.copy(logs = updated)
+      state.copy(logs = updated, hudTelemetry = message)
     }
   }
 

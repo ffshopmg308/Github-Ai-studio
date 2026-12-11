@@ -4,8 +4,10 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -13,20 +15,42 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.abs
 
 class FloatingCounterOverlay(
   private val context: Context,
   private val onTogglePauseClick: () -> Unit,
+  private val onStopClick: () -> Unit = {},
 ) {
   private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
   private var containerView: LinearLayout? = null
   private var statusDot: View? = null
-  private var verifiedText: TextView? = null
-  private var subtitleText: TextView? = null
+  private var titleText: TextView? = null
+  private var expandButton: TextView? = null
+  private var stopButton: TextView? = null
   private var actionButton: TextView? = null
+
+  // Compact summary row (always visible)
+  private var metricsRow: LinearLayout? = null
+  private var verifiedValueText: TextView? = null
+  private var cycleValueText: TextView? = null
+  private var skippedValueText: TextView? = null
+
+  // Expanded MSI Afterburner OSD telemetry section
+  private var expandedContainer: LinearLayout? = null
+  private var stepValueText: TextView? = null
+  private var targetValueText: TextView? = null
+  private var telemetryText: TextView? = null
+  private var logFeedViews: List<TextView> = emptyList()
+
   private var layoutParams: WindowManager.LayoutParams? = null
   private var isAttached = false
+  private var isExpanded = true
+  private var lastState: AutomationState? = null
+  private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
   private fun dp(value: Int): Int =
     TypedValue.applyDimension(
@@ -35,29 +59,43 @@ class FloatingCounterOverlay(
       context.resources.displayMetrics,
     ).toInt()
 
+  fun getOverlayBounds(): Rect? {
+    val view = containerView ?: return null
+    if (!isAttached || !view.isShown || view.width <= 0 || view.height <= 0) return null
+    val loc = IntArray(2)
+    view.getLocationOnScreen(loc)
+    return Rect(loc[0], loc[1], loc[0] + view.width, loc[1] + view.height)
+  }
+
   @SuppressLint("ClickableViewAccessibility")
   fun show() {
     if (isAttached) return
 
     val root =
       LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(12), dp(8), dp(10), dp(8))
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(10), dp(8), dp(10), dp(8))
         background =
           GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(20).toFloat()
-            setColor(Color.parseColor("#EA0D1320"))
-            setStroke(dp(1), Color.parseColor("#66FF6B2C"))
+            cornerRadius = dp(12).toFloat()
+            setColor(Color.parseColor("#E8090D16"))
+            setStroke(dp(1), Color.parseColor("#99FF6B2C"))
           }
-        elevation = dp(8).toFloat()
+        elevation = dp(10).toFloat()
+      }
+
+    // Header bar (OSD title + LED + controls)
+    val headerRow =
+      LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
       }
 
     val dot =
       View(context).apply {
-        val size = dp(9)
-        layoutParams = LinearLayout.LayoutParams(size, size).apply { marginEnd = dp(8) }
+        val size = dp(8)
+        layoutParams = LinearLayout.LayoutParams(size, size).apply { marginEnd = dp(6) }
         background =
           GradientDrawable().apply {
             shape = GradientDrawable.OVAL
@@ -65,58 +103,143 @@ class FloatingCounterOverlay(
           }
       }
 
-    val textCol =
-      LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL
-        layoutParams =
-          LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-          ).apply { marginEnd = dp(10) }
-      }
-
-    val primary =
+    val title =
       TextView(context).apply {
-        text = "Vérifiées : 0"
-        setTextColor(Color.parseColor("#F8FAFC"))
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-        setTypeface(Typeface.DEFAULT_BOLD)
-      }
-
-    val secondary =
-      TextView(context).apply {
-        text = "Cycle 0/50 • Prêt"
-        setTextColor(Color.parseColor("#94A3B8"))
+        text = "PR BOT // OSD"
+        setTextColor(Color.parseColor("#FF6B2C"))
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-        typeface = Typeface.MONOSPACE
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        layoutParams =
+          LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
       }
 
-    textCol.addView(primary)
-    textCol.addView(secondary)
+    val collapseBtn =
+      makeHudButton(label = if (isExpanded) "−" else "+", bgHex = "#1E293B", fgHex = "#CBD5E1") {
+        isExpanded = !isExpanded
+        applyExpandedVisibility()
+        lastState?.let { update(it) }
+      }
+
+    val stopBtn =
+      makeHudButton(label = "■", bgHex = "#3F1D24", fgHex = "#FCA5A5") {
+        onStopClick()
+      }.apply {
+        (layoutParams as LinearLayout.LayoutParams).marginStart = dp(4)
+        visibility = View.GONE
+      }
 
     val pauseBtn =
-      TextView(context).apply {
-        text = "▶"
-        setTextColor(Color.WHITE)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-        gravity = Gravity.CENTER
-        val btnSize = dp(28)
-        layoutParams = LinearLayout.LayoutParams(btnSize, btnSize)
-        background =
-          GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(Color.parseColor("#FF6B2C"))
-          }
-        setOnClickListener { onTogglePauseClick() }
+      makeHudButton(label = "▶", bgHex = "#FF6B2C", fgHex = "#FFFFFF") {
+        onTogglePauseClick()
+      }.apply {
+        (layoutParams as LinearLayout.LayoutParams).marginStart = dp(4)
       }
 
-    root.addView(dot)
-    root.addView(textCol)
-    root.addView(pauseBtn)
+    headerRow.addView(dot)
+    headerRow.addView(title)
+    headerRow.addView(collapseBtn)
+    headerRow.addView(stopBtn)
+    headerRow.addView(pauseBtn)
+    root.addView(headerRow)
 
+    // Telemetry metrics bar (MSI Afterburner counters)
+    val metrics =
+      LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(0, dp(6), 0, dp(4))
+      }
+
+    val verifiedCol = makeMetricBadge("VÉRIFIÉES", "0", "#22C55E")
+    val cycleCol = makeMetricBadge("BOUCLE", "0/50", "#38BDF8")
+    val skippedCol = makeMetricBadge("PRISES", "0", "#F59E0B")
+    metrics.addView(verifiedCol.first)
+    metrics.addView(cycleCol.first)
+    metrics.addView(skippedCol.first)
+    root.addView(metrics)
+
+    // Expanded telemetry details + live event feed
+    val expanded =
+      LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        visibility = if (isExpanded) View.VISIBLE else View.GONE
+      }
+
+    val divider =
+      View(context).apply {
+        layoutParams =
+          LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply {
+            topMargin = dp(2)
+            bottomMargin = dp(5)
+          }
+        setBackgroundColor(Color.parseColor("#334155"))
+      }
+    expanded.addView(divider)
+
+    val stepLine =
+      TextView(context).apply {
+        text = "ÉTAPE : PRÊT"
+        setTextColor(Color.parseColor("#F8FAFC"))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+      }
+    expanded.addView(stepLine)
+
+    val targetLine =
+      TextView(context).apply {
+        text = "CIBLE : —"
+        setTextColor(Color.parseColor("#38BDF8"))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+        typeface = Typeface.MONOSPACE
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        setPadding(0, dp(2), 0, 0)
+      }
+    expanded.addView(targetLine)
+
+    val telemetryLine =
+      TextView(context).apply {
+        text = "FLUX  : En attente"
+        setTextColor(Color.parseColor("#FDBA74"))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+        typeface = Typeface.MONOSPACE
+        maxLines = 2
+        ellipsize = TextUtils.TruncateAt.END
+        setPadding(0, dp(3), 0, dp(4))
+      }
+    expanded.addView(telemetryLine)
+
+    val logHeader =
+      TextView(context).apply {
+        text = "JOURNAL TEMPS RÉEL"
+        setTextColor(Color.parseColor("#64748B"))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f)
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        setPadding(0, dp(2), 0, dp(2))
+      }
+    expanded.addView(logHeader)
+
+    val logViews =
+      (0 until 4).map {
+        TextView(context).apply {
+          text = "• —"
+          setTextColor(Color.parseColor("#94A3B8"))
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
+          typeface = Typeface.MONOSPACE
+          maxLines = 1
+          ellipsize = TextUtils.TruncateAt.END
+          setPadding(0, dp(1), 0, dp(1))
+        }.also { expanded.addView(it) }
+      }
+
+    root.addView(expanded)
+
+    val panelWidth = dp(246)
     val params =
       WindowManager.LayoutParams(
-        WindowManager.LayoutParams.WRAP_CONTENT,
+        panelWidth,
         WindowManager.LayoutParams.WRAP_CONTENT,
         WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -124,8 +247,8 @@ class FloatingCounterOverlay(
         PixelFormat.TRANSLUCENT,
       ).apply {
         gravity = Gravity.TOP or Gravity.END
-        x = dp(12)
-        y = dp(96)
+        x = dp(8)
+        y = dp(36)
       }
 
     var initialX = 0
@@ -152,15 +275,12 @@ class FloatingCounterOverlay(
           }
           if (isDragging) {
             params.x = (initialX + dx).coerceAtLeast(0)
-            params.y = (initialY + dy).coerceAtLeast(dp(24))
+            params.y = (initialY + dy).coerceAtLeast(dp(20))
             runCatching { windowManager.updateViewLayout(root, params) }
           }
           true
         }
         MotionEvent.ACTION_UP -> {
-          if (!isDragging) {
-            onTogglePauseClick()
-          }
           true
         }
         else -> false
@@ -171,15 +291,89 @@ class FloatingCounterOverlay(
       windowManager.addView(root, params)
       containerView = root
       statusDot = dot
-      verifiedText = primary
-      subtitleText = secondary
+      titleText = title
+      expandButton = collapseBtn
+      stopButton = stopBtn
       actionButton = pauseBtn
+      metricsRow = metrics
+      verifiedValueText = verifiedCol.second
+      cycleValueText = cycleCol.second
+      skippedValueText = skippedCol.second
+      expandedContainer = expanded
+      stepValueText = stepLine
+      targetValueText = targetLine
+      telemetryText = telemetryLine
+      logFeedViews = logViews
       layoutParams = params
       isAttached = true
     }
   }
 
+  private fun makeHudButton(
+    label: String,
+    bgHex: String,
+    fgHex: String,
+    onClick: () -> Unit,
+  ): TextView {
+    val size = dp(26)
+    return TextView(context).apply {
+      text = label
+      setTextColor(Color.parseColor(fgHex))
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+      typeface = Typeface.DEFAULT_BOLD
+      gravity = Gravity.CENTER
+      layoutParams = LinearLayout.LayoutParams(size, size)
+      background =
+        GradientDrawable().apply {
+          shape = GradientDrawable.RECTANGLE
+          cornerRadius = dp(7).toFloat()
+          setColor(Color.parseColor(bgHex))
+        }
+      setOnClickListener { onClick() }
+    }
+  }
+
+  private fun makeMetricBadge(
+    label: String,
+    initialValue: String,
+    valueColorHex: String,
+  ): Pair<LinearLayout, TextView> {
+    val col =
+      LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.START
+        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+      }
+    val lbl =
+      TextView(context).apply {
+        text = label
+        setTextColor(Color.parseColor("#64748B"))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 8f)
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+      }
+    val valView =
+      TextView(context).apply {
+        text = initialValue
+        setTextColor(Color.parseColor(valueColorHex))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+      }
+    col.addView(lbl)
+    col.addView(valView)
+    return col to valView
+  }
+
+  private fun applyExpandedVisibility() {
+    expandedContainer?.visibility = if (isExpanded) View.VISIBLE else View.GONE
+    expandButton?.text = if (isExpanded) "−" else "+"
+    val root = containerView ?: return
+    val params = layoutParams ?: return
+    params.width = if (isExpanded) dp(246) else dp(196)
+    runCatching { windowManager.updateViewLayout(root, params) }
+  }
+
   fun update(state: AutomationState) {
+    lastState = state
     if (!state.isRunning && !state.showOverlayWhenIdle) {
       hide()
       return
@@ -188,20 +382,47 @@ class FloatingCounterOverlay(
       show()
     }
 
-    verifiedText?.text = "Vérifiées : ${state.verifiedCount}"
+    verifiedValueText?.text = "${state.verifiedCount}"
+    cycleValueText?.text = "${state.currentCycleLoops}/${state.maxLoopsPerCycle}"
+    skippedValueText?.text = "${state.skippedFullCount}"
 
-    val sub =
+    val stepLabel =
       when {
-        !state.isRunning -> "Cycle ${state.currentCycleLoops}/${state.maxLoopsPerCycle} • Prêt"
-        state.isPaused -> "Cycle ${state.currentCycleLoops}/${state.maxLoopsPerCycle} • En pause"
+        !state.isRunning -> "PRÊT (En attente)"
+        state.isPaused -> "EN PAUSE"
         state.phase == AutomationPhase.COOLDOWN_PAUSE ->
-          "Pause ${formatDuration(state.cooldownRemainingMs)}"
+          "REPOS ${formatDuration(state.cooldownRemainingMs)}"
         state.phase == AutomationPhase.WAITING_POST_VERIFY ->
-          "Attente ${(state.postVerifyRemainingMs / 1000L) + 1}s • ${state.currentCycleLoops}/${state.maxLoopsPerCycle}"
-        else ->
-          "${state.currentCycleLoops}/${state.maxLoopsPerCycle} • ${shortPhaseLabel(state.phase)}"
+          "[8/8] Attente ${(state.postVerifyRemainingMs / 1000L) + 1}s"
+        else -> osdPhaseLabel(state.phase)
       }
-    subtitleText?.text = sub
+    stepValueText?.text = "ÉTAPE : $stepLabel"
+
+    val browserTag = AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)
+    val handleTag = state.activeTargetHandle ?: "—"
+    targetValueText?.text = "CIBLE : $handleTag • $browserTag"
+
+    telemetryText?.text = "FLUX  : ${state.hudTelemetry}"
+
+    val recentLogs = state.logs.take(logFeedViews.size)
+    logFeedViews.forEachIndexed { index, textView ->
+      val entry = recentLogs.getOrNull(index)
+      if (entry == null) {
+        textView.visibility = View.GONE
+      } else {
+        textView.visibility = View.VISIBLE
+        val ts = timeFormat.format(Date(entry.timestampMs))
+        textView.text = "$ts ${entry.message}"
+        textView.setTextColor(
+          when (entry.level) {
+            LogLevel.SUCCESS -> Color.parseColor("#4ADE80")
+            LogLevel.WARNING -> Color.parseColor("#FBBF24")
+            LogLevel.ERROR -> Color.parseColor("#F87171")
+            LogLevel.INFO -> Color.parseColor("#CBD5E1")
+          },
+        )
+      }
+    }
 
     val dotColor =
       when {
@@ -211,6 +432,7 @@ class FloatingCounterOverlay(
       }
     (statusDot?.background as? GradientDrawable)?.setColor(dotColor)
 
+    stopButton?.visibility = if (state.isRunning) View.VISIBLE else View.GONE
     actionButton?.text =
       when {
         !state.isRunning || state.isPaused -> "▶"
@@ -225,30 +447,40 @@ class FloatingCounterOverlay(
     }
     containerView = null
     statusDot = null
-    verifiedText = null
-    subtitleText = null
+    titleText = null
+    expandButton = null
+    stopButton = null
     actionButton = null
+    metricsRow = null
+    verifiedValueText = null
+    cycleValueText = null
+    skippedValueText = null
+    expandedContainer = null
+    stepValueText = null
+    targetValueText = null
+    telemetryText = null
+    logFeedViews = emptyList()
     layoutParams = null
     isAttached = false
   }
 
-  private fun shortPhaseLabel(phase: AutomationPhase): String =
+  private fun osdPhaseLabel(phase: AutomationPhase): String =
     when (phase) {
-      AutomationPhase.IDLE -> "Prêt"
-      AutomationPhase.OPENING_CHROME -> "Chrome…"
-      AutomationPhase.SELECTING_TASK -> "Tâche…"
-      AutomationPhase.STARTING_TASK -> "Commencer"
-      AutomationPhase.OPENING_PROFILE_LINK -> "Lien IG"
-      AutomationPhase.FOLLOWING_PROFILE -> "Suivre"
-      AutomationPhase.VERIFYING_FOLLOWED -> "Suivi(e) ✓"
-      AutomationPhase.RETURNING_TO_CHROME -> "Retour"
-      AutomationPhase.VERIFYING_SUBSCRIPTION -> "Vérifier"
-      AutomationPhase.WAITING_POST_VERIFY -> "Attente 5s"
-      AutomationPhase.CLICKING_NEXT_TASK -> "Suivante"
-      AutomationPhase.SKIPPING_FULL_TASK -> "Places prises"
-      AutomationPhase.COOLDOWN_PAUSE -> "Pause 35m"
-      AutomationPhase.PAUSED -> "Pause"
-      AutomationPhase.ERROR -> "Erreur"
+      AutomationPhase.IDLE -> "PRÊT"
+      AutomationPhase.OPENING_CHROME -> "[1/8] Ouverture navigateur"
+      AutomationPhase.SELECTING_TASK -> "[2/8] Sélection tâche"
+      AutomationPhase.STARTING_TASK -> "[3/8] Lancement tâche"
+      AutomationPhase.OPENING_PROFILE_LINK -> "[4/8] Ouverture profil"
+      AutomationPhase.FOLLOWING_PROFILE -> "[5/8] Abonnement IG"
+      AutomationPhase.VERIFYING_FOLLOWED -> "[6/8] Abonnement OK ✓"
+      AutomationPhase.RETURNING_TO_CHROME -> "[6/8] Retour tâches"
+      AutomationPhase.VERIFYING_SUBSCRIPTION -> "[7/8] Validation tâche"
+      AutomationPhase.WAITING_POST_VERIFY -> "[8/8] Attente 5s"
+      AutomationPhase.CLICKING_NEXT_TASK -> "[8/8] Tâche suivante"
+      AutomationPhase.SKIPPING_FULL_TASK -> "[SAUT] Places prises"
+      AutomationPhase.COOLDOWN_PAUSE -> "[PAUSE] Repos 35m"
+      AutomationPhase.PAUSED -> "[PAUSE]"
+      AutomationPhase.ERROR -> "[ERREUR]"
     }
 
   private fun formatDuration(ms: Long): String {

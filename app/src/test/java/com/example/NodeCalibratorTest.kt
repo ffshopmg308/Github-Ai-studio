@@ -358,4 +358,151 @@ class NodeCalibratorTest {
     assertTrue(decision is ScreenDecision.TapFollowButton)
     assertEquals(3, (decision as ScreenDecision.TapFollowButton).node.id)
   }
+
+  @Test
+  fun `step 5 detects Suivre in Brave web profile with long bio pushing buttons to 54 percent height`() {
+    val nodes =
+      listOf(
+        node(1, text = "instagram.com/ann.applesweet", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "522\npublications", left = 320, top = 560, right = 520, bottom = 640, clickable = false),
+        node(3, text = "90,8 k\nfollowers", left = 560, top = 560, right = 740, bottom = 640, clickable = false),
+        node(4, text = "2 047\nsuivi(e)s", left = 790, top = 560, right = 970, bottom = 640, clickable = false),
+        UiNodeSnapshot(
+          id = 5,
+          parentId = null,
+          viewIdResourceName = null,
+          className = "ocr.Line",
+          text = "Suivre",
+          contentDescription = null,
+          bounds = NodeBounds(185, 1300, 295, 1345),
+          isClickable = true,
+          isVisibleToUser = true,
+          isEnabled = true,
+          depth = 1,
+        ),
+        node(6, text = "Contacter", left = 455, top = 1280, right = 880, bottom = 1370),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapFollowButton)
+    assertEquals(5, (decision as ScreenDecision.TapFollowButton).node.id)
+  }
+
+  @Test
+  fun `step 6 detects Suivi(e) v with chevron in Brave and ignores bottom Suggestions pour vous Suivre`() {
+    val nodes =
+      listOf(
+        node(1, text = "instagram.com/vanillaswingers", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "114 publications", left = 320, top = 560, right = 540, bottom = 640, clickable = false),
+        node(3, text = "288 k followers", left = 560, top = 560, right = 760, bottom = 640, clickable = false),
+        node(4, text = "18 suivi(e)s", left = 800, top = 560, right = 970, bottom = 640, clickable = false),
+        UiNodeSnapshot(
+          id = 5,
+          parentId = null,
+          viewIdResourceName = null,
+          className = "ocr.Line",
+          text = "Suivi(e) v",
+          contentDescription = null,
+          bounds = NodeBounds(170, 1155, 340, 1205),
+          isClickable = true,
+          isVisibleToUser = true,
+          isEnabled = true,
+          depth = 1,
+        ),
+        node(6, text = "Contacter", left = 485, top = 1135, right = 875, bottom = 1225),
+        node(7, text = "Suggestions pour vous", left = 40, top = 1310, right = 450, bottom = 1360, clickable = false),
+        node(8, text = "Suivre", left = 60, top = 1850, right = 420, bottom = 1930),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.FollowVerified)
+  }
+
+  @Test
+  fun `step 5 detects centered full-width OCR Suivre when no Contacter button exists`() {
+    val nodes =
+      listOf(
+        node(1, text = "instagram.com/noahjt0_", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "0 publications", left = 320, top = 560, right = 520, bottom = 640, clickable = false),
+        node(3, text = "440 followers", left = 560, top = 560, right = 740, bottom = 640, clickable = false),
+        node(4, text = "246 suivi(e)s", left = 790, top = 560, right = 970, bottom = 640, clickable = false),
+        UiNodeSnapshot(
+          id = 5,
+          parentId = null,
+          viewIdResourceName = null,
+          className = "ocr.Line",
+          text = "Suivre",
+          contentDescription = null,
+          bounds = NodeBounds(425, 1020, 560, 1068), // centered inside full-width button
+          isClickable = true,
+          isVisibleToUser = true,
+          isEnabled = true,
+          depth = 1,
+        ),
+        node(6, text = "Suggestions pour vous", left = 40, top = 1850, right = 450, bottom = 1900, clickable = false),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapFollowButton)
+    assertEquals(5, (decision as ScreenDecision.TapFollowButton).node.id)
+  }
+
+  @Test
+  fun `step 6 detects centered full-width OCR Suivi(e) v when no Contacter button exists`() {
+    val nodes =
+      listOf(
+        node(1, text = "instagram.com/noahjt0_", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "0 publications", left = 320, top = 560, right = 520, bottom = 640, clickable = false),
+        node(3, text = "440 followers", left = 560, top = 560, right = 740, bottom = 640, clickable = false),
+        node(4, text = "246 suivi(e)s", left = 790, top = 560, right = 970, bottom = 640, clickable = false),
+        UiNodeSnapshot(
+          id = 5,
+          parentId = null,
+          viewIdResourceName = null,
+          className = "ocr.Line",
+          text = "Suivi(e) v",
+          contentDescription = null,
+          bounds = NodeBounds(400, 1020, 585, 1068),
+          isClickable = true,
+          isVisibleToUser = true,
+          isEnabled = true,
+          depth = 1,
+        ),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.FollowVerified)
+  }
 }

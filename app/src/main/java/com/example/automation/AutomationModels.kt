@@ -49,5 +49,6 @@ data class AutomationState(
   val preferredBrowserPackage: String = AutomationConfig.CHROME_PACKAGE,
   val showOverlayWhenIdle: Boolean = true,
   val ocrEnabled: Boolean = true,
+  val hudTelemetry: String = "Prêt — en attente de démarrage",
   val logs: List<AutomationLogEntry> = emptyList(),
 )

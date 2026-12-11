@@ -104,19 +104,36 @@ object NodeCalibrator {
     }
 
     val isInstagramApp = packageName == AutomationConfig.INSTAGRAM_PACKAGE
+    val inInstagramBrowserTab =
+      packageName in AutomationConfig.SUPPORTED_BROWSER_PACKAGES &&
+        visibleNodes.any {
+          it.bounds.top < (screenHeight * 0.16f).toInt() &&
+            (it.normalizedText().contains("instagram.com") || it.normalizedText().contains("ig.me"))
+        }
+    val hasPublications =
+      visibleNodes.any {
+        val l = it.normalizedLabel()
+        l == "publications" || l.endsWith("publications") || l == "posts" || l.endsWith(" posts")
+      }
+    val hasFollowersOrFollowing =
+      visibleNodes.any {
+        val l = it.normalizedLabel()
+        l == "followers" ||
+          l.endsWith("followers") ||
+          l == "suivi(e)s" ||
+          l.endsWith("suivi(e)s")
+      }
+    val hasProfileActions =
+      visibleNodes.any {
+        val l = it.normalizedLabel()
+        l == "contacter" ||
+          l == "envoyer un message" ||
+          l.contains("suggestions pour vous")
+      }
     val looksLikeInstagramProfile =
       isInstagramApp ||
-        (visibleNodes.any {
-          val l = it.normalizedLabel()
-          l == "publications" || l.endsWith("publications") || l == "posts" || l.endsWith(" posts")
-        } &&
-          visibleNodes.any {
-            val l = it.normalizedLabel()
-            l == "followers" ||
-              l.endsWith("followers") ||
-              l == "suivi(e)s" ||
-              l.endsWith("suivi(e)s")
-          })
+        (hasPublications && hasFollowersOrFollowing) ||
+        (inInstagramBrowserTab && (hasPublications || hasFollowersOrFollowing || hasProfileActions))
 
     if (looksLikeInstagramProfile) {
       return analyzeInstagramProfile(visibleNodes, screenWidth, screenHeight)
@@ -147,10 +164,11 @@ object NodeCalibrator {
       nodes
         .filter {
           val t = it.normalizedText()
-          t == "suggestions" ||
+          t.startsWith("suggestions") ||
+            t.contains("suggestions pour vous") ||
             t == "voir tout" ||
             t == "comptes similaires" ||
-            t == "suggested for you"
+            t.startsWith("suggested")
         }
         .minOfOrNull { it.bounds.top } ?: Int.MAX_VALUE
 
@@ -166,11 +184,11 @@ object NodeCalibrator {
             t == "suivi(e)s" ||
             t.endsWith("suivi(e)s")
         }
-        .maxOfOrNull { it.bounds.bottom } ?: (screenHeight * 0.14f).toInt()
+        .maxOfOrNull { it.bounds.bottom } ?: (screenHeight * 0.18f).toInt()
 
     val minFollowTop =
-      (statsBottom - (screenHeight * 0.015f).toInt()).coerceAtLeast((screenHeight * 0.14f).toInt())
-    val maxFollowBottom = minOf((screenHeight * 0.62f).toInt(), suggestionsTop)
+      (statsBottom - (screenHeight * 0.015f).toInt()).coerceAtLeast((screenHeight * 0.16f).toInt())
+    val maxFollowBottom = minOf((screenHeight * 0.72f).toInt(), suggestionsTop)
 
     val messageRowNodes =
       nodes.filter {
@@ -183,7 +201,7 @@ object NodeCalibrator {
           it.bounds.bottom <= maxFollowBottom
       }
 
-    // Step 6 FIRST: Has "Suivre" already become "Suivi(e)"?
+    // Step 6 FIRST: Has "Suivre" already become "Suivi(e)" / "Suivi(e) v"?
     val followedNode =
       nodes
         .filter { node ->
@@ -196,7 +214,7 @@ object NodeCalibrator {
           matchesFollowed &&
             node.bounds.top >= minFollowTop &&
             node.bounds.bottom <= maxFollowBottom &&
-            node.bounds.left < (screenWidth * 0.45f).toInt() &&
+            node.bounds.left < (screenWidth * 0.62f).toInt() &&
             node.bounds.width >= minWidth &&
             node.bounds.height >= 28
         }
@@ -216,10 +234,12 @@ object NodeCalibrator {
         val isFollowText =
           t == "suivre" ||
             t == "follow" ||
+            t == "s'abonner" ||
             t == "suivre en retour" ||
             t == "follow back" ||
             d == "suivre" ||
-            d == "follow"
+            d == "follow" ||
+            d == "s'abonner"
         val minWidth =
           if (node.className == "ocr.Line") (screenWidth * 0.055f).toInt()
           else (screenWidth * 0.14f).toInt()
@@ -227,7 +247,7 @@ object NodeCalibrator {
         isFollowText &&
           node.bounds.top >= minFollowTop &&
           node.bounds.bottom <= maxFollowBottom &&
-          node.bounds.left < (screenWidth * 0.45f).toInt() &&
+          node.bounds.left < (screenWidth * 0.62f).toInt() &&
           node.bounds.width >= minWidth &&
           node.bounds.height >= 28
       }
@@ -251,13 +271,17 @@ object NodeCalibrator {
   private fun isFollowedButtonLabel(normalized: String): Boolean {
     if (normalized.isEmpty()) return false
     if (normalized == "suivi(e)s" || normalized.endsWith("suivi(e)s")) return false
-    return normalized == "suivi(e)" ||
-      normalized.startsWith("suivi(e) ") ||
+    return normalized.startsWith("suivi(e)") ||
+      normalized == "suivie" ||
+      normalized.startsWith("suivie ") ||
       normalized == "suivi" ||
+      normalized.startsWith("suivi ") ||
       normalized == "following" ||
       normalized.startsWith("following ") ||
-      normalized == "demandé(e)" ||
-      normalized == "demande(e)" ||
+      normalized.startsWith("demandé(e)") ||
+      normalized.startsWith("demande(e)") ||
+      normalized == "abonné(e)" ||
+      normalized == "abonne(e)" ||
       normalized == "requested"
   }
 
@@ -268,7 +292,8 @@ object NodeCalibrator {
   ): Int {
     var score = 50
     if (candidate.isClickable) score += 25
-    if (candidate.bounds.left < (screenWidth * 0.18f).toInt()) score += 40
+    if (candidate.bounds.left < (screenWidth * 0.48f).toInt()) score += 40
+    if (candidate.bounds.width >= (screenWidth * 0.55f).toInt()) score += 80
     val alignedWithMessage =
       messageRowNodes.any { msg ->
         abs(candidate.bounds.centerY - msg.bounds.centerY) <= maxOf(candidate.bounds.height, 48)
