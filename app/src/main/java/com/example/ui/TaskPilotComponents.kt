@@ -115,9 +115,9 @@ fun AccessibilityBannerCard(
           Text(
             text =
               if (isEnabled) {
-                "TaskPilot peut lire l'écran, piloter Chrome/Instagram et afficher le compteur flottant."
+                "PR BOT peut lire l'écran, piloter Chrome/Brave/Instagram et afficher le compteur flottant."
               } else {
-                "Paramètres → Accessibilité → TaskPilot Automatisation → Activer pour autoriser les clics."
+                "Paramètres → Accessibilité → PR BOT Automatisation → Activer pour autoriser les clics."
               },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

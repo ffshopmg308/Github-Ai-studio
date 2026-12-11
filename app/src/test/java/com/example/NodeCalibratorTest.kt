@@ -216,4 +216,68 @@ class NodeCalibratorTest {
 
     assertTrue(decision is ScreenDecision.TapNextTaskImmediate)
   }
+
+  @Test
+  fun `step 3 taps Commencer · $0_0043 in Brave even with 100 background task items`() {
+    val nodes = mutableListOf<UiNodeSnapshot>()
+    nodes.add(node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200))
+    var id = 2
+    for (i in 0 until 100) {
+      nodes.add(
+        node(
+          id = id++,
+          text = "Abonnement sur Instagram",
+          top = 1000 + (i % 5) * 180,
+          bottom = 1080 + (i % 5) * 180,
+        ),
+      )
+    }
+    nodes.add(node(id++, text = "@adarpoonawalla", top = 980, bottom = 1040, clickable = false))
+    nodes.add(node(id++, text = "Le lien apparaît une fois la tâche commencée.", top = 1480, bottom = 1540, clickable = false))
+    val btnId = id++
+    nodes.add(
+      UiNodeSnapshot(
+        id = btnId,
+        parentId = null,
+        viewIdResourceName = null,
+        className = "android.widget.Button",
+        text = null,
+        contentDescription = null,
+        bounds = NodeBounds(45, 1940, 1035, 2080),
+        isClickable = true,
+        isVisibleToUser = true,
+        isEnabled = true,
+        depth = 4,
+      ),
+    )
+    nodes.add(
+      UiNodeSnapshot(
+        id = id,
+        parentId = btnId,
+        viewIdResourceName = null,
+        className = "android.widget.TextView",
+        text = "Commencer · $0.0043",
+        contentDescription = null,
+        bounds = NodeBounds(290, 1985, 790, 2035),
+        isClickable = false,
+        isVisibleToUser = true,
+        isEnabled = true,
+        depth = 5,
+      ),
+    )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapStartTask)
+    val tap = decision as ScreenDecision.TapStartTask
+    assertEquals(2010, tap.tapY)
+    assertEquals("@adarpoonawalla", tap.targetHandle)
+  }
 }

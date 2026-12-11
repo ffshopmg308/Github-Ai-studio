@@ -140,7 +140,6 @@ object NodeCalibrator {
     screenWidth: Int,
     screenHeight: Int,
   ): ScreenDecision {
-    // 1. Identify structural landmarks to strictly separate the main profile header from Suggestions
     val suggestionsTop =
       nodes
         .filter {
@@ -160,10 +159,10 @@ object NodeCalibrator {
         }
         .maxOfOrNull { it.bounds.bottom } ?: (screenHeight * 0.14f).toInt()
 
-    val minFollowTop = (statsBottom - (screenHeight * 0.015f).toInt()).coerceAtLeast((screenHeight * 0.14f).toInt())
+    val minFollowTop =
+      (statsBottom - (screenHeight * 0.015f).toInt()).coerceAtLeast((screenHeight * 0.14f).toInt())
     val maxFollowBottom = minOf((screenHeight * 0.50f).toInt(), suggestionsTop)
 
-    // "Envoyer un message" / "Message" sits on the exact same horizontal row as the main Follow button
     val messageRowNodes =
       nodes.filter {
         val label = it.normalizedLabel()
@@ -175,7 +174,7 @@ object NodeCalibrator {
           it.bounds.bottom <= maxFollowBottom
       }
 
-    // 2. Check Step 6 FIRST: Has "Suivre" already become "Suivi(e)"?
+    // Step 6 FIRST: Has "Suivre" already become "Suivi(e)"?
     val followedNode =
       nodes
         .filter { node ->
@@ -187,7 +186,7 @@ object NodeCalibrator {
             node.bounds.bottom <= maxFollowBottom &&
             node.bounds.left < (screenWidth * 0.45f).toInt() &&
             node.bounds.width >= (screenWidth * 0.16f).toInt() &&
-            node.bounds.height >= 36
+            node.bounds.height >= 28
         }
         .maxByOrNull { scoreProfileHeaderButton(it, messageRowNodes, screenWidth) }
 
@@ -197,7 +196,7 @@ object NodeCalibrator {
       )
     }
 
-    // 3. Step 5: Locate the primary profile "Suivre" button (never the Suggestions ones below!)
+    // Step 5: Locate primary profile "Suivre" button (strictly above Suggestions)
     val followCandidates =
       nodes.filter { node ->
         val t = node.normalizedText()
@@ -215,7 +214,7 @@ object NodeCalibrator {
           node.bounds.bottom <= maxFollowBottom &&
           node.bounds.left < (screenWidth * 0.45f).toInt() &&
           node.bounds.width >= (screenWidth * 0.16f).toInt() &&
-          node.bounds.height >= 36
+          node.bounds.height >= 28
       }
 
     val bestFollow =
@@ -236,7 +235,6 @@ object NodeCalibrator {
 
   private fun isFollowedButtonLabel(normalized: String): Boolean {
     if (normalized.isEmpty()) return false
-    // Explicitly reject the stats counter "suivi(e)s"
     if (normalized == "suivi(e)s" || normalized.endsWith("suivi(e)s")) return false
     return normalized == "suivi(e)" ||
       normalized.startsWith("suivi(e) ") ||
@@ -261,7 +259,6 @@ object NodeCalibrator {
         abs(candidate.bounds.centerY - msg.bounds.centerY) <= maxOf(candidate.bounds.height, 48)
       }
     if (alignedWithMessage) score += 150
-    // Prefer higher (topmost) button in the header band
     score -= (candidate.bounds.top / 20)
     return score
   }
@@ -287,7 +284,7 @@ object NodeCalibrator {
           l.contains("vérifier mon abonnement") ||
           l.contains("tâche suivante") ||
           l.contains("toutes les places sont prises") ||
-          l.startsWith("commencer") ||
+          isStartActionLabel(l) ||
           l.contains("les mieux payées")
       }
 
@@ -295,7 +292,6 @@ object NodeCalibrator {
       return ScreenDecision.NavigateToTasksUrl(urlBar)
     }
 
-    // Extract target @handle if present inside a modal
     val targetHandle = extractTargetHandle(nodes, screenHeight)
 
     // 1. Special Case: "Toutes les places sont prises" -> Click "Tâche suivante" immediately
@@ -307,9 +303,10 @@ object NodeCalibrator {
           l.contains("quelqu’un vient de prendre la dernière place")
       }
 
-    val nextTaskButton = findPrimaryActionButton(nodes, screenWidth, screenHeight) { label ->
-      label.contains("tâche suivante") || label.contains("tache suivante")
-    }
+    val nextTaskButton =
+      findPrimaryActionButton(nodes, screenWidth, screenHeight) { label ->
+        label.contains("tâche suivante") || label.contains("tache suivante")
+      }
 
     if (hasNoSpots && nextTaskButton != null) {
       return ScreenDecision.TapNextTaskImmediate(
@@ -320,9 +317,10 @@ object NodeCalibrator {
     }
 
     // 2. Step 8: "En vérification" + "Tâche suivante" -> Wait 5s then click "Tâche suivante"
-    val verifyButton = findPrimaryActionButton(nodes, screenWidth, screenHeight) { label ->
-      label.contains("vérifier mon abonnement") || label.contains("verifier mon abonnement")
-    }
+    val verifyButton =
+      findPrimaryActionButton(nodes, screenWidth, screenHeight) { label ->
+        label.contains("vérifier mon abonnement") || label.contains("verifier mon abonnement")
+      }
 
     val isVerificationSubmitted =
       nodes.any {
@@ -343,7 +341,6 @@ object NodeCalibrator {
       if (!hasFollowedCurrentTask) {
         val linkNode = findProfileLinkNode(nodes, screenWidth, screenHeight)
         if (linkNode != null) {
-          // Calibrate X to the left-center of the URL box so we never tap the copy button on the right!
           val calibratedX =
             minOf(
               linkNode.bounds.centerX,
@@ -364,10 +361,11 @@ object NodeCalibrator {
       )
     }
 
-    // 4. Step 3: Task preview modal ("Commencer")
-    val startButton = findPrimaryActionButton(nodes, screenWidth, screenHeight) { label ->
-      label == "commencer" || label.startsWith("commencer ") || label.startsWith("commencer·")
-    }
+    // 4. Step 3: Task preview modal ("Commencer · $0.0043" or "Commencer")
+    val startButton =
+      findPrimaryActionButton(nodes, screenWidth, screenHeight) { label ->
+        isStartActionLabel(label)
+      }
     if (startButton != null) {
       return ScreenDecision.TapStartTask(
         node = startButton,
@@ -394,19 +392,50 @@ object NodeCalibrator {
     return ScreenDecision.WaitingForScreen("Chargement de pr.social/tasks…")
   }
 
+  private fun isStartActionLabel(label: String): Boolean {
+    if (label.isEmpty() || label.contains("commencée")) return false
+    return label == "commencer" ||
+      label.startsWith("commencer ") ||
+      label.startsWith("commencer·") ||
+      label.startsWith("commencer•") ||
+      label.startsWith("commencer ·")
+  }
+
   private fun findPrimaryActionButton(
     nodes: List<UiNodeSnapshot>,
     screenWidth: Int,
     screenHeight: Int,
     matcher: (String) -> Boolean,
   ): UiNodeSnapshot? {
+    val nodeMap = nodes.associateBy { it.id }
+
     return nodes
       .filter { node ->
         val label = node.normalizedLabel()
         matcher(label) &&
-          node.bounds.top >= (screenHeight * 0.45f).toInt() &&
+          node.bounds.top >= (screenHeight * 0.42f).toInt() &&
           node.bounds.bottom <= (screenHeight * 0.94f).toInt() &&
-          node.bounds.height >= 40
+          node.bounds.height >= 20
+      }
+      .map { matched ->
+        // If matched node is an inner span/text inside a full-width clickable button, promote to its button ancestor for accurate center bounds
+        var target = matched
+        var parentId = matched.parentId
+        var hops = 0
+        while (parentId != null && hops < 3) {
+          val parent = nodeMap[parentId] ?: break
+          if (
+            parent.isClickable &&
+              parent.bounds.width >= (screenWidth * 0.45f).toInt() &&
+              parent.bounds.height in 40..(screenHeight * 0.14f).toInt()
+          ) {
+            target = parent
+            break
+          }
+          parentId = parent.parentId
+          hops++
+        }
+        target
       }
       .maxByOrNull { candidate ->
         var score = 0
@@ -432,9 +461,9 @@ object NodeCalibrator {
           node.bounds.top >= (screenHeight * 0.30f).toInt() &&
           node.bounds.bottom <= (screenHeight * 0.78f).toInt() &&
           node.bounds.left < (screenWidth * 0.72f).toInt() &&
-          node.bounds.height >= 28
+          node.bounds.height >= 24
       }
-      .minByOrNull { it.bounds.width } // Prefer the inner text/link node over full-row wrapper
+      .minByOrNull { it.bounds.width }
   }
 
   private fun findTopSubscriptionTaskNode(
@@ -447,7 +476,7 @@ object NodeCalibrator {
         (label.startsWith("abonnement sur instagram") || label == "abonnement sur instagram") &&
           node.bounds.top >= (screenHeight * 0.22f).toInt() &&
           node.bounds.bottom <= (screenHeight * 0.85f).toInt() &&
-          node.bounds.height >= 24
+          node.bounds.height >= 20
       }
       .minByOrNull { it.bounds.top }
   }

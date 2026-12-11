@@ -1,7 +1,7 @@
 <resources>
-    <string name="app_name">TaskPilot</string>
-    <string name="accessibility_service_label">TaskPilot Automatisation</string>
-    <string name="accessibility_service_description">Permet à TaskPilot de lire les boutons à l\'écran dans Chrome et Instagram et d\'effectuer des clics automatiques calibrés sur pr.social/tasks.</string>
+    <string name="app_name">PR BOT</string>
+    <string name="accessibility_service_label">PR BOT Automatisation</string>
+    <string name="accessibility_service_description">Permet à PR BOT de lire les boutons à l\'écran dans Chrome/Brave et Instagram et d\'effectuer des clics automatiques calibrés sur pr.social/tasks.</string>
 
     <string name="hero_subtitle">Automatisation calibrée • Chrome &amp; Instagram</string>
     <string name="status_accessibility_active">Accessibilité active</string>
@@ -18,4 +18,5 @@
     <string name="metric_cycle_label">Boucle cycle</string>
     <string name="metric_skipped_label">Places prises</string>
     <string name="overlay_verified_format">Vérifiées : %1$d</string>
+    <string name="developed_by_credit">Développé par Joh Nah</string>
 </resources>

@@ -22,35 +22,38 @@ jobs:
           distribution: 'temurin'
           cache: 'gradle'
 
-      - name: Prepare debug keystore
+      - name: Generate release keystore
+        env:
+          KEY_PASS: taskpilot_release_key_2026
         run: |
-          if [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
-          elif [ ! -f debug.keystore ]; then
-            keytool -genkey -v -keystore debug.keystore \
-              -storepass android -alias androiddebugkey -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
+          rm -f my-upload-key.jks
+          keytool -genkey -v -keystore my-upload-key.jks \
+            -storepass "$KEY_PASS" -alias upload -keypass "$KEY_PASS" \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=TaskPilot,O=TaskPilot,C=FR"
 
-      - name: Build Debug APK
+      - name: Build Release APK
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: taskpilot_release_key_2026
+          KEY_PASSWORD: taskpilot_release_key_2026
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleRelease --no-daemon
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: TaskPilot-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/release/app-release.apk
 
       - name: Publish APK to Latest Release
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk TaskPilot.apk
+          cp app/build/outputs/apk/release/app-release.apk TaskPilot.apk
           gh release delete latest --yes || true
           gh release create latest TaskPilot.apk \
             --title "TaskPilot APK" \
-            --notes "APK compilé automatiquement pour installation directe sur Android."
+            --notes "APK Release compilé automatiquement pour installation directe sur Android."

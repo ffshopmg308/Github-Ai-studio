@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "TaskPilot"
+rootProject.name = "PR BOT"
 
 include(":app")

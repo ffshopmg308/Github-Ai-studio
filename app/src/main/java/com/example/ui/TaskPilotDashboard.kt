@@ -82,7 +82,7 @@ fun TaskPilotDashboard(viewModel: MainViewModel) {
         title = {
           Column {
             Text(
-              text = "TaskPilot",
+              text = "PR BOT",
               style = MaterialTheme.typography.headlineMedium,
               color = MaterialTheme.colorScheme.onBackground,
             )
@@ -160,7 +160,18 @@ fun TaskPilotDashboard(viewModel: MainViewModel) {
 
         item { LiveLogsCard(state = state) }
 
-        item { Spacer(Modifier.height(16.dp)) }
+        item {
+          Box(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+            contentAlignment = Alignment.Center,
+          ) {
+            Text(
+              text = "Développé par Joh Nah",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
       }
     }
   }

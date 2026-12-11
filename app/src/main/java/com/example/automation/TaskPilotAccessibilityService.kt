@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,6 +35,7 @@ class TaskPilotAccessibilityService :
   private var verifiedThisTask = false
   private var verifyTapRetries = 0
   private var lastUrlNavigateTimeMs = 0L
+  private var activeDetectedBrowserPkg: String? = null
 
   override fun onServiceConnected() {
     super.onServiceConnected()
@@ -81,7 +83,14 @@ class TaskPilotAccessibilityService :
     verifiedThisTask = false
     verifyTapRetries = 0
     waitingReasonCount = 0
-    launchBrowserToTasksUrl()
+
+    // If user is already inside Chrome or Brave (e.g. started from the floating overlay), stay there!
+    val currentPkg = findTargetWindowRoot()?.packageName?.toString().orEmpty()
+    if (currentPkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+      activeDetectedBrowserPkg = currentPkg
+    } else {
+      launchBrowserToTasksUrl()
+    }
     startLoopIfNeeded()
   }
 
@@ -106,7 +115,7 @@ class TaskPilotAccessibilityService :
     if (automationLoopJob?.isActive == true) return
     automationLoopJob =
       serviceScope.launch {
-        delay(1_000L)
+        delay(800L)
         while (isActive) {
           val state = AutomationCoordinator.state.value
           if (!state.isRunning) break
@@ -160,8 +169,12 @@ class TaskPilotAccessibilityService :
       return
     }
 
-    val root = rootInActiveWindow ?: return
+    val root = findTargetWindowRoot() ?: return
     val pkg = root.packageName?.toString().orEmpty()
+    if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+      activeDetectedBrowserPkg = pkg
+    }
+
     val displayMetrics = resources.displayMetrics
     val screenW = displayMetrics.widthPixels
     val screenH = displayMetrics.heightPixels
@@ -201,7 +214,7 @@ class TaskPilotAccessibilityService :
         verifyTapRetries = 0
         AutomationCoordinator.setHasFollowedCurrentTask(false)
         AutomationCoordinator.updatePhase(AutomationPhase.SELECTING_TASK)
-        performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY)
+        performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY, screenW, screenH)
         lastActionTimeMs = System.currentTimeMillis()
         AutomationCoordinator.log(LogLevel.INFO, "Tâche d'abonnement sélectionnée.")
       }
@@ -212,7 +225,7 @@ class TaskPilotAccessibilityService :
         verifyTapRetries = 0
         AutomationCoordinator.setHasFollowedCurrentTask(false)
         AutomationCoordinator.updatePhase(AutomationPhase.STARTING_TASK, decision.targetHandle)
-        performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY)
+        performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY, screenW, screenH)
         lastActionTimeMs = System.currentTimeMillis()
         val handleInfo = decision.targetHandle?.let { " ($it)" }.orEmpty()
         AutomationCoordinator.log(LogLevel.INFO, "Clic sur « Commencer »$handleInfo.")
@@ -224,17 +237,16 @@ class TaskPilotAccessibilityService :
           AutomationPhase.OPENING_PROFILE_LINK,
           decision.targetHandle ?: state.activeTargetHandle,
         )
-        performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY)
+        performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY, screenW, screenH)
         lastActionTimeMs = System.currentTimeMillis()
         AutomationCoordinator.log(LogLevel.INFO, "Ouverture du lien profil Instagram…")
       }
 
       is ScreenDecision.TapFollowButton -> {
         waitingReasonCount = 0
-        // Prevent double-tap that would open Unfollow menu
         if (now - lastFollowTapTimeMs < 2_500L) return
         AutomationCoordinator.updatePhase(AutomationPhase.FOLLOWING_PROFILE)
-        performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY)
+        performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY, screenW, screenH)
         lastFollowTapTimeMs = System.currentTimeMillis()
         lastActionTimeMs = lastFollowTapTimeMs
         AutomationCoordinator.log(
@@ -255,9 +267,9 @@ class TaskPilotAccessibilityService :
         AutomationCoordinator.updatePhase(AutomationPhase.RETURNING_TO_CHROME)
         val backed = performGlobalAction(GLOBAL_ACTION_BACK)
         delay(1_100L)
-        val currentPkg = rootInActiveWindow?.packageName?.toString().orEmpty()
+        val currentPkg = findTargetWindowRoot()?.packageName?.toString().orEmpty()
         if (!backed || currentPkg == AutomationConfig.INSTAGRAM_PACKAGE) {
-          bringBrowserToFront(state.preferredBrowserPackage)
+          bringBrowserToFront(activeDetectedBrowserPkg ?: state.preferredBrowserPackage)
         }
         lastActionTimeMs = System.currentTimeMillis()
       }
@@ -275,7 +287,7 @@ class TaskPilotAccessibilityService :
         }
         verifyTapRetries++
         AutomationCoordinator.updatePhase(AutomationPhase.VERIFYING_SUBSCRIPTION)
-        performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY)
+        performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY, screenW, screenH)
         lastActionTimeMs = System.currentTimeMillis()
         AutomationCoordinator.log(LogLevel.INFO, "Clic sur « Vérifier mon abonnement ».")
       }
@@ -292,7 +304,6 @@ class TaskPilotAccessibilityService :
           )
         }
 
-        // Wait 5 seconds as specified in Step 8
         AutomationCoordinator.updatePhase(AutomationPhase.WAITING_POST_VERIFY)
         var remaining = AutomationConfig.POST_VERIFY_WAIT_MS
         while (remaining > 0L) {
@@ -308,8 +319,7 @@ class TaskPilotAccessibilityService :
         }
         AutomationCoordinator.updatePostVerifyRemaining(0L)
 
-        // Re-fetch fresh coordinates before clicking "Tâche suivante"
-        val freshRoot = rootInActiveWindow
+        val freshRoot = findTargetWindowRoot()
         val freshCaptured = freshRoot?.let { captureTree(it) }
         val freshDecision =
           freshCaptured?.let {
@@ -329,9 +339,11 @@ class TaskPilotAccessibilityService :
             freshDecision.node,
             freshDecision.tapX,
             freshDecision.tapY,
+            screenW,
+            screenH,
           )
         } else {
-          performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY)
+          performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY, screenW, screenH)
         }
 
         AutomationCoordinator.setHasFollowedCurrentTask(false)
@@ -346,7 +358,7 @@ class TaskPilotAccessibilityService :
       is ScreenDecision.TapNextTaskImmediate -> {
         waitingReasonCount = 0
         AutomationCoordinator.updatePhase(AutomationPhase.SKIPPING_FULL_TASK)
-        performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY)
+        performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY, screenW, screenH)
         AutomationCoordinator.recordSkippedFullTask()
         AutomationCoordinator.setHasFollowedCurrentTask(false)
         verifiedThisTask = false
@@ -363,7 +375,6 @@ class TaskPilotAccessibilityService :
       is ScreenDecision.WaitingForScreen -> {
         waitingReasonCount++
         if (waitingReasonCount == 8 && pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
-          // Gentle scroll down if tasks are below fold
           performSwipeUp(screenW, screenH)
           waitingReasonCount = 0
         } else if (waitingReasonCount >= 18) {
@@ -372,6 +383,37 @@ class TaskPilotAccessibilityService :
         }
       }
     }
+  }
+
+  private fun findTargetWindowRoot(): AccessibilityNodeInfo? {
+    val active = rootInActiveWindow
+    val activePkg = active?.packageName?.toString().orEmpty()
+    if (
+      active != null &&
+        activePkg != packageName &&
+        activePkg != "com.android.systemui"
+    ) {
+      return active
+    }
+
+    val allWindows = windows ?: return active
+    val preferredWindow =
+      allWindows
+        .filter { win ->
+          win.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+            win.root != null &&
+            win.root?.packageName?.toString() != packageName
+        }
+        .maxByOrNull { win ->
+          val pkg = win.root?.packageName?.toString().orEmpty()
+          when {
+            pkg == AutomationConfig.INSTAGRAM_PACKAGE -> 3
+            pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES -> 2
+            win.isActive -> 1
+            else -> 0
+          }
+        }
+    return preferredWindow?.root ?: active
   }
 
   private fun checkCycleLimitReached() {
@@ -400,15 +442,14 @@ class TaskPilotAccessibilityService :
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         urlBar.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
       } else {
-        // Fallback: tap top suggestion row right below the omnibox
-        dispatchTap(screenW / 2, (screenH * 0.14f).toInt())
+        dispatchTap(screenW / 2, (screenH * 0.14f).toInt(), screenW, screenH)
       }
       true
     }.getOrDefault(false)
   }
 
   private fun launchBrowserToTasksUrl() {
-    val preferred = AutomationCoordinator.state.value.preferredBrowserPackage
+    val preferred = activeDetectedBrowserPkg ?: AutomationCoordinator.state.value.preferredBrowserPackage
     val targetPkg = resolveInstalledBrowserPackage(preferred)
     val intent =
       Intent(Intent.ACTION_VIEW, Uri.parse(AutomationConfig.TARGET_TASKS_URL)).apply {
@@ -455,32 +496,28 @@ class TaskPilotAccessibilityService :
     snapshot: UiNodeSnapshot,
     tapX: Int,
     tapY: Int,
+    screenW: Int,
+    screenH: Int,
   ) {
-    val rawNode = rawNodes[snapshot.id]
-    // For profile link, always use calibrated tapX/tapY gesture to avoid hitting the copy button on the right
-    val isLinkNode =
-      snapshot.text?.contains("instagram.com", ignoreCase = true) == true ||
-        snapshot.contentDescription?.contains("instagram.com", ignoreCase = true) == true
+    // Always dispatch an OS touch gesture first at calibrated coordinates — in Chrome/Brave WebViews,
+    // React/Next.js button handlers reliably respond to real touch gestures even when ACTION_CLICK is ignored.
+    val dispatched = dispatchTap(tapX, tapY, screenW, screenH)
+    if (dispatched) return
 
-    if (!isLinkNode && rawNode != null) {
-      var clickableTarget: AccessibilityNodeInfo? = rawNode
-      var hops = 0
-      while (clickableTarget != null && !clickableTarget.isClickable && hops < 3) {
-        clickableTarget = clickableTarget.parent
-        hops++
-      }
-      if (clickableTarget != null && clickableTarget.isClickable) {
-        val clicked = clickableTarget.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        if (clicked) return
-      }
+    val rawNode = rawNodes[snapshot.id] ?: return
+    var clickableTarget: AccessibilityNodeInfo? = rawNode
+    var hops = 0
+    while (clickableTarget != null && !clickableTarget.isClickable && hops < 3) {
+      clickableTarget = clickableTarget.parent
+      hops++
     }
-
-    dispatchTap(tapX, tapY)
+    clickableTarget?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
   }
 
-  private fun dispatchTap(x: Int, y: Int) {
-    if (x <= 0 || y <= 0) return
-    val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+  private fun dispatchTap(x: Int, y: Int, screenW: Int, screenH: Int): Boolean {
+    val clampedX = x.coerceIn(2, (screenW - 2).coerceAtLeast(2))
+    val clampedY = y.coerceIn(2, (screenH - 2).coerceAtLeast(2))
+    val path = Path().apply { moveTo(clampedX.toFloat(), clampedY.toFloat()) }
     val stroke =
       GestureDescription.StrokeDescription(
         path,
@@ -488,7 +525,7 @@ class TaskPilotAccessibilityService :
         AutomationConfig.TAP_GESTURE_DURATION_MS,
       )
     val gesture = GestureDescription.Builder().addStroke(stroke).build()
-    dispatchGesture(gesture, null, null)
+    return dispatchGesture(gesture, null, null)
   }
 
   private fun performSwipeUp(screenW: Int, screenH: Int) {
@@ -513,10 +550,15 @@ class TaskPilotAccessibilityService :
     var counter = 0
 
     fun traverse(node: AccessibilityNodeInfo, parentId: Int?, depth: Int) {
-      if (counter > 450) return
-      val id = counter++
+      if (counter > 3500) return
       val rect = Rect()
       node.getBoundsInScreen(rect)
+      val visible = node.isVisibleToUser
+
+      // Skip invisible subtrees deep in WebView/lists so modal portals at end of <body> are never truncated
+      if (!visible && depth > 5) return
+
+      val id = counter++
       snapshots.add(
         UiNodeSnapshot(
           id = id,
@@ -527,7 +569,7 @@ class TaskPilotAccessibilityService :
           contentDescription = node.contentDescription?.toString(),
           bounds = NodeBounds(rect.left, rect.top, rect.right, rect.bottom),
           isClickable = node.isClickable,
-          isVisibleToUser = node.isVisibleToUser,
+          isVisibleToUser = visible,
           isEnabled = node.isEnabled,
           depth = depth,
         ),
