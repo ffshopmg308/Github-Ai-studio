@@ -1,0 +1,467 @@
+package com.example.automation
+
+import kotlin.math.abs
+
+sealed class ScreenDecision {
+  data class NavigateToTasksUrl(val urlBarNode: UiNodeSnapshot?) : ScreenDecision()
+
+  data class TapSubscriptionTask(
+    val node: UiNodeSnapshot,
+    val tapX: Int,
+    val tapY: Int,
+  ) : ScreenDecision()
+
+  data class TapStartTask(
+    val node: UiNodeSnapshot,
+    val tapX: Int,
+    val tapY: Int,
+    val targetHandle: String?,
+  ) : ScreenDecision()
+
+  data class TapProfileLink(
+    val node: UiNodeSnapshot,
+    val tapX: Int,
+    val tapY: Int,
+    val targetHandle: String?,
+  ) : ScreenDecision()
+
+  data class TapFollowButton(
+    val node: UiNodeSnapshot,
+    val tapX: Int,
+    val tapY: Int,
+    val confidence: Int,
+  ) : ScreenDecision()
+
+  data class FollowVerified(val matchedLabel: String) : ScreenDecision()
+
+  data class TapVerifySubscription(
+    val node: UiNodeSnapshot,
+    val tapX: Int,
+    val tapY: Int,
+  ) : ScreenDecision()
+
+  data class WaitAndTapNextTask(
+    val node: UiNodeSnapshot,
+    val tapX: Int,
+    val tapY: Int,
+  ) : ScreenDecision()
+
+  data class TapNextTaskImmediate(
+    val node: UiNodeSnapshot,
+    val tapX: Int,
+    val tapY: Int,
+  ) : ScreenDecision()
+
+  data class WaitingForScreen(val reason: String) : ScreenDecision()
+}
+
+object NodeCalibrator {
+
+  fun normalize(raw: String?): String {
+    if (raw.isNullOrBlank()) return ""
+    return raw
+      .replace('\u00A0', ' ')
+      .replace('\u202F', ' ')
+      .replace("\u200B", "")
+      .replace(Regex("\\s+"), " ")
+      .trim()
+      .lowercase()
+  }
+
+  private fun UiNodeSnapshot.normalizedText(): String = normalize(text)
+
+  private fun UiNodeSnapshot.normalizedDesc(): String = normalize(contentDescription)
+
+  private fun UiNodeSnapshot.normalizedLabel(): String {
+    val t = normalizedText()
+    val d = normalizedDesc()
+    return when {
+      t.isNotEmpty() && d.isNotEmpty() && t != d -> "$t $d"
+      t.isNotEmpty() -> t
+      else -> d
+    }
+  }
+
+  fun analyzeScreen(
+    packageName: String,
+    nodes: List<UiNodeSnapshot>,
+    screenWidth: Int,
+    screenHeight: Int,
+    hasFollowedCurrentTask: Boolean,
+  ): ScreenDecision {
+    val visibleNodes =
+      nodes.filter {
+        it.isVisibleToUser &&
+          it.bounds.isValid() &&
+          it.bounds.right > 0 &&
+          it.bounds.bottom > 0 &&
+          it.bounds.left < screenWidth &&
+          it.bounds.top < screenHeight
+      }
+
+    if (visibleNodes.isEmpty()) {
+      return ScreenDecision.WaitingForScreen("Fenêtre vide, attente du rendu…")
+    }
+
+    val isInstagramApp = packageName == AutomationConfig.INSTAGRAM_PACKAGE
+    val looksLikeInstagramProfile =
+      isInstagramApp ||
+        (visibleNodes.any {
+          val l = it.normalizedLabel()
+          l == "publications" || l.endsWith("publications") || l == "posts"
+        } &&
+          visibleNodes.any {
+            val l = it.normalizedLabel()
+            l == "followers" || l == "suivi(e)s"
+          })
+
+    if (looksLikeInstagramProfile) {
+      return analyzeInstagramProfile(visibleNodes, screenWidth, screenHeight)
+    }
+
+    val isBrowser =
+      packageName in AutomationConfig.SUPPORTED_BROWSER_PACKAGES ||
+        visibleNodes.any { it.viewIdResourceName?.contains("url_bar") == true }
+
+    if (isBrowser) {
+      return analyzeBrowserScreen(
+        nodes = visibleNodes,
+        screenWidth = screenWidth,
+        screenHeight = screenHeight,
+        hasFollowedCurrentTask = hasFollowedCurrentTask,
+      )
+    }
+
+    return ScreenDecision.WaitingForScreen("En attente de Chrome ou Instagram ($packageName)…")
+  }
+
+  private fun analyzeInstagramProfile(
+    nodes: List<UiNodeSnapshot>,
+    screenWidth: Int,
+    screenHeight: Int,
+  ): ScreenDecision {
+    // 1. Identify structural landmarks to strictly separate the main profile header from Suggestions
+    val suggestionsTop =
+      nodes
+        .filter {
+          val t = it.normalizedText()
+          t == "suggestions" ||
+            t == "voir tout" ||
+            t == "comptes similaires" ||
+            t == "suggested for you"
+        }
+        .minOfOrNull { it.bounds.top } ?: Int.MAX_VALUE
+
+    val statsBottom =
+      nodes
+        .filter {
+          val t = it.normalizedText()
+          t == "publications" || t == "followers" || t == "posts"
+        }
+        .maxOfOrNull { it.bounds.bottom } ?: (screenHeight * 0.14f).toInt()
+
+    val minFollowTop = (statsBottom - (screenHeight * 0.015f).toInt()).coerceAtLeast((screenHeight * 0.14f).toInt())
+    val maxFollowBottom = minOf((screenHeight * 0.50f).toInt(), suggestionsTop)
+
+    // "Envoyer un message" / "Message" sits on the exact same horizontal row as the main Follow button
+    val messageRowNodes =
+      nodes.filter {
+        val label = it.normalizedLabel()
+        (label == "envoyer un message" ||
+          label == "message" ||
+          label == "contacter" ||
+          label == "e-mail") &&
+          it.bounds.top >= minFollowTop &&
+          it.bounds.bottom <= maxFollowBottom
+      }
+
+    // 2. Check Step 6 FIRST: Has "Suivre" already become "Suivi(e)"?
+    val followedNode =
+      nodes
+        .filter { node ->
+          val t = node.normalizedText()
+          val d = node.normalizedDesc()
+          val matchesFollowed = isFollowedButtonLabel(t) || isFollowedButtonLabel(d)
+          matchesFollowed &&
+            node.bounds.top >= minFollowTop &&
+            node.bounds.bottom <= maxFollowBottom &&
+            node.bounds.left < (screenWidth * 0.45f).toInt() &&
+            node.bounds.width >= (screenWidth * 0.16f).toInt() &&
+            node.bounds.height >= 36
+        }
+        .maxByOrNull { scoreProfileHeaderButton(it, messageRowNodes, screenWidth) }
+
+    if (followedNode != null) {
+      return ScreenDecision.FollowVerified(
+        matchedLabel = followedNode.text ?: followedNode.contentDescription ?: "Suivi(e)"
+      )
+    }
+
+    // 3. Step 5: Locate the primary profile "Suivre" button (never the Suggestions ones below!)
+    val followCandidates =
+      nodes.filter { node ->
+        val t = node.normalizedText()
+        val d = node.normalizedDesc()
+        val isFollowText =
+          t == "suivre" ||
+            t == "follow" ||
+            t == "suivre en retour" ||
+            t == "follow back" ||
+            d == "suivre" ||
+            d == "follow"
+
+        isFollowText &&
+          node.bounds.top >= minFollowTop &&
+          node.bounds.bottom <= maxFollowBottom &&
+          node.bounds.left < (screenWidth * 0.45f).toInt() &&
+          node.bounds.width >= (screenWidth * 0.16f).toInt() &&
+          node.bounds.height >= 36
+      }
+
+    val bestFollow =
+      followCandidates.maxByOrNull { scoreProfileHeaderButton(it, messageRowNodes, screenWidth) }
+
+    if (bestFollow != null) {
+      val confidence = scoreProfileHeaderButton(bestFollow, messageRowNodes, screenWidth)
+      return ScreenDecision.TapFollowButton(
+        node = bestFollow,
+        tapX = bestFollow.bounds.centerX,
+        tapY = bestFollow.bounds.centerY,
+        confidence = confidence,
+      )
+    }
+
+    return ScreenDecision.WaitingForScreen("Bouton « Suivre » du profil non encore visible…")
+  }
+
+  private fun isFollowedButtonLabel(normalized: String): Boolean {
+    if (normalized.isEmpty()) return false
+    // Explicitly reject the stats counter "suivi(e)s"
+    if (normalized == "suivi(e)s" || normalized.endsWith("suivi(e)s")) return false
+    return normalized == "suivi(e)" ||
+      normalized.startsWith("suivi(e) ") ||
+      normalized == "suivi" ||
+      normalized == "following" ||
+      normalized.startsWith("following ") ||
+      normalized == "demandé(e)" ||
+      normalized == "demande(e)" ||
+      normalized == "requested"
+  }
+
+  private fun scoreProfileHeaderButton(
+    candidate: UiNodeSnapshot,
+    messageRowNodes: List<UiNodeSnapshot>,
+    screenWidth: Int,
+  ): Int {
+    var score = 50
+    if (candidate.isClickable) score += 25
+    if (candidate.bounds.left < (screenWidth * 0.18f).toInt()) score += 40
+    val alignedWithMessage =
+      messageRowNodes.any { msg ->
+        abs(candidate.bounds.centerY - msg.bounds.centerY) <= maxOf(candidate.bounds.height, 48)
+      }
+    if (alignedWithMessage) score += 150
+    // Prefer higher (topmost) button in the header band
+    score -= (candidate.bounds.top / 20)
+    return score
+  }
+
+  private fun analyzeBrowserScreen(
+    nodes: List<UiNodeSnapshot>,
+    screenWidth: Int,
+    screenHeight: Int,
+    hasFollowedCurrentTask: Boolean,
+  ): ScreenDecision {
+    val urlBar =
+      nodes.firstOrNull {
+        val id = it.viewIdResourceName.orEmpty()
+        (id.endsWith("url_bar") || id.endsWith("omnibox_text_input") || id.endsWith("location_bar")) &&
+          it.bounds.top < (screenHeight * 0.20f).toInt()
+      }
+
+    val urlText = urlBar?.normalizedText().orEmpty()
+    val hasPrSocialContent =
+      nodes.any {
+        val l = it.normalizedLabel()
+        l.contains("abonnement sur instagram") ||
+          l.contains("vérifier mon abonnement") ||
+          l.contains("tâche suivante") ||
+          l.contains("toutes les places sont prises") ||
+          l.startsWith("commencer") ||
+          l.contains("les mieux payées")
+      }
+
+    if (urlText.isNotEmpty() && !urlText.contains("pr.social") && !hasPrSocialContent) {
+      return ScreenDecision.NavigateToTasksUrl(urlBar)
+    }
+
+    // Extract target @handle if present inside a modal
+    val targetHandle = extractTargetHandle(nodes, screenHeight)
+
+    // 1. Special Case: "Toutes les places sont prises" -> Click "Tâche suivante" immediately
+    val hasNoSpots =
+      nodes.any {
+        val l = it.normalizedLabel()
+        l.contains("toutes les places sont prises") ||
+          l.contains("quelqu'un vient de prendre la dernière place") ||
+          l.contains("quelqu’un vient de prendre la dernière place")
+      }
+
+    val nextTaskButton = findPrimaryActionButton(nodes, screenWidth, screenHeight) { label ->
+      label.contains("tâche suivante") || label.contains("tache suivante")
+    }
+
+    if (hasNoSpots && nextTaskButton != null) {
+      return ScreenDecision.TapNextTaskImmediate(
+        node = nextTaskButton,
+        tapX = nextTaskButton.bounds.centerX,
+        tapY = nextTaskButton.bounds.centerY,
+      )
+    }
+
+    // 2. Step 8: "En vérification" + "Tâche suivante" -> Wait 5s then click "Tâche suivante"
+    val verifyButton = findPrimaryActionButton(nodes, screenWidth, screenHeight) { label ->
+      label.contains("vérifier mon abonnement") || label.contains("verifier mon abonnement")
+    }
+
+    val isVerificationSubmitted =
+      nodes.any {
+        val l = it.normalizedLabel()
+        l.contains("en vérification") || l.contains("la vérification prend généralement")
+      }
+
+    if ((isVerificationSubmitted || verifyButton == null) && nextTaskButton != null) {
+      return ScreenDecision.WaitAndTapNextTask(
+        node = nextTaskButton,
+        tapX = nextTaskButton.bounds.centerX,
+        tapY = nextTaskButton.bounds.centerY,
+      )
+    }
+
+    // 3. Step 4 / Step 7: Active task modal ("Vérifier mon abonnement" is visible)
+    if (verifyButton != null) {
+      if (!hasFollowedCurrentTask) {
+        val linkNode = findProfileLinkNode(nodes, screenWidth, screenHeight)
+        if (linkNode != null) {
+          // Calibrate X to the left-center of the URL box so we never tap the copy button on the right!
+          val calibratedX =
+            minOf(
+              linkNode.bounds.centerX,
+              linkNode.bounds.left + (linkNode.bounds.width * 0.35f).toInt(),
+            )
+          return ScreenDecision.TapProfileLink(
+            node = linkNode,
+            tapX = calibratedX,
+            tapY = linkNode.bounds.centerY,
+            targetHandle = targetHandle,
+          )
+        }
+      }
+      return ScreenDecision.TapVerifySubscription(
+        node = verifyButton,
+        tapX = verifyButton.bounds.centerX,
+        tapY = verifyButton.bounds.centerY,
+      )
+    }
+
+    // 4. Step 3: Task preview modal ("Commencer")
+    val startButton = findPrimaryActionButton(nodes, screenWidth, screenHeight) { label ->
+      label == "commencer" || label.startsWith("commencer ") || label.startsWith("commencer·")
+    }
+    if (startButton != null) {
+      return ScreenDecision.TapStartTask(
+        node = startButton,
+        tapX = startButton.bounds.centerX,
+        tapY = startButton.bounds.centerY,
+        targetHandle = targetHandle,
+      )
+    }
+
+    // 5. Step 2: Task List on pr.social/tasks ("Abonnement sur Instagram")
+    val taskRow = findTopSubscriptionTaskNode(nodes, screenHeight)
+    if (taskRow != null) {
+      return ScreenDecision.TapSubscriptionTask(
+        node = taskRow,
+        tapX = taskRow.bounds.centerX,
+        tapY = taskRow.bounds.centerY,
+      )
+    }
+
+    if (!hasPrSocialContent) {
+      return ScreenDecision.NavigateToTasksUrl(urlBar)
+    }
+
+    return ScreenDecision.WaitingForScreen("Chargement de pr.social/tasks…")
+  }
+
+  private fun findPrimaryActionButton(
+    nodes: List<UiNodeSnapshot>,
+    screenWidth: Int,
+    screenHeight: Int,
+    matcher: (String) -> Boolean,
+  ): UiNodeSnapshot? {
+    return nodes
+      .filter { node ->
+        val label = node.normalizedLabel()
+        matcher(label) &&
+          node.bounds.top >= (screenHeight * 0.45f).toInt() &&
+          node.bounds.bottom <= (screenHeight * 0.94f).toInt() &&
+          node.bounds.height >= 40
+      }
+      .maxByOrNull { candidate ->
+        var score = 0
+        if (candidate.isClickable) score += 100
+        if (candidate.bounds.width >= (screenWidth * 0.45f).toInt()) score += 80
+        score += candidate.bounds.top / 20
+        score
+      }
+  }
+
+  private fun findProfileLinkNode(
+    nodes: List<UiNodeSnapshot>,
+    screenWidth: Int,
+    screenHeight: Int,
+  ): UiNodeSnapshot? {
+    return nodes
+      .filter { node ->
+        val text = node.normalizedText()
+        val desc = node.normalizedDesc()
+        val combined = "$text $desc"
+        (combined.contains("instagram.com") || combined.contains("www.instagram")) &&
+          !combined.contains("abonnement sur instagram") &&
+          node.bounds.top >= (screenHeight * 0.30f).toInt() &&
+          node.bounds.bottom <= (screenHeight * 0.78f).toInt() &&
+          node.bounds.left < (screenWidth * 0.72f).toInt() &&
+          node.bounds.height >= 28
+      }
+      .minByOrNull { it.bounds.width } // Prefer the inner text/link node over full-row wrapper
+  }
+
+  private fun findTopSubscriptionTaskNode(
+    nodes: List<UiNodeSnapshot>,
+    screenHeight: Int,
+  ): UiNodeSnapshot? {
+    return nodes
+      .filter { node ->
+        val label = node.normalizedLabel()
+        (label.startsWith("abonnement sur instagram") || label == "abonnement sur instagram") &&
+          node.bounds.top >= (screenHeight * 0.22f).toInt() &&
+          node.bounds.bottom <= (screenHeight * 0.85f).toInt() &&
+          node.bounds.height >= 24
+      }
+      .minByOrNull { it.bounds.top }
+  }
+
+  private fun extractTargetHandle(nodes: List<UiNodeSnapshot>, screenHeight: Int): String? {
+    return nodes
+      .firstOrNull { node ->
+        val t = node.text?.trim().orEmpty()
+        t.startsWith("@") &&
+          t.length in 3..40 &&
+          !t.contains(" ") &&
+          node.bounds.top in (screenHeight * 0.25f).toInt()..(screenHeight * 0.55f).toInt()
+      }
+      ?.text
+      ?.trim()
+  }
+}

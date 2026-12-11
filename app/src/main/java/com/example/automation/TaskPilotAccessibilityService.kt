@@ -1,0 +1,546 @@
+package com.example.automation
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.Intent
+import android.graphics.Path
+import android.graphics.Rect
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+class TaskPilotAccessibilityService :
+  AccessibilityService(), AutomationCoordinator.ServiceControlBridge {
+
+  private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+  private var overlay: FloatingCounterOverlay? = null
+  private var automationLoopJob: Job? = null
+  private var overlayObserverJob: Job? = null
+
+  private var lastActionTimeMs = 0L
+  private var lastFollowTapTimeMs = 0L
+  private var waitingReasonCount = 0
+  private var verifiedThisTask = false
+  private var verifyTapRetries = 0
+  private var lastUrlNavigateTimeMs = 0L
+
+  override fun onServiceConnected() {
+    super.onServiceConnected()
+    AutomationCoordinator.init(applicationContext)
+
+    overlay =
+      FloatingCounterOverlay(applicationContext) {
+        val state = AutomationCoordinator.state.value
+        if (!state.isRunning) {
+          AutomationCoordinator.startAutomation()
+        } else {
+          AutomationCoordinator.togglePause()
+        }
+      }
+
+    AutomationCoordinator.attachService(this)
+
+    overlayObserverJob?.cancel()
+    overlayObserverJob =
+      serviceScope.launch {
+        AutomationCoordinator.state.collectLatest { state ->
+          overlay?.update(state)
+        }
+      }
+  }
+
+  override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+    // Event-driven wake-up is complemented by our deterministic polling loop
+  }
+
+  override fun onInterrupt() {
+    AutomationCoordinator.log(LogLevel.WARNING, "Service d'accessibilité interrompu.")
+  }
+
+  override fun onDestroy() {
+    automationLoopJob?.cancel()
+    overlayObserverJob?.cancel()
+    overlay?.hide()
+    AutomationCoordinator.detachService()
+    serviceScope.cancel()
+    super.onDestroy()
+  }
+
+  override fun onStartRequested() {
+    verifiedThisTask = false
+    verifyTapRetries = 0
+    waitingReasonCount = 0
+    launchBrowserToTasksUrl()
+    startLoopIfNeeded()
+  }
+
+  override fun onPauseToggled(paused: Boolean) {
+    if (!paused) {
+      startLoopIfNeeded()
+    }
+  }
+
+  override fun onStopRequested() {
+    automationLoopJob?.cancel()
+    automationLoopJob = null
+    verifiedThisTask = false
+    verifyTapRetries = 0
+  }
+
+  override fun onOpenBrowserRequested() {
+    launchBrowserToTasksUrl()
+  }
+
+  private fun startLoopIfNeeded() {
+    if (automationLoopJob?.isActive == true) return
+    automationLoopJob =
+      serviceScope.launch {
+        delay(1_000L)
+        while (isActive) {
+          val state = AutomationCoordinator.state.value
+          if (!state.isRunning) break
+          if (state.isPaused) {
+            delay(400L)
+            continue
+          }
+
+          if (state.phase == AutomationPhase.COOLDOWN_PAUSE) {
+            runCooldownTickLoop()
+            continue
+          }
+
+          runSingleTick(state)
+          delay(AutomationConfig.STEP_POLL_INTERVAL_MS)
+        }
+      }
+  }
+
+  private suspend fun runCooldownTickLoop() {
+    var remaining = AutomationCoordinator.state.value.cooldownRemainingMs
+    if (remaining <= 0L) {
+      remaining = AutomationConfig.COOLDOWN_DURATION_MS
+    }
+    AutomationCoordinator.log(
+      LogLevel.INFO,
+      "Cycle de ${AutomationCoordinator.state.value.maxLoopsPerCycle} boucles terminé — Pause de 35 minutes.",
+    )
+    while (remaining > 0L) {
+      val state = AutomationCoordinator.state.value
+      if (!state.isRunning) return
+      if (!state.isPaused) {
+        delay(1_000L)
+        remaining = (remaining - 1_000L).coerceAtLeast(0L)
+        AutomationCoordinator.updateCooldownRemaining(remaining)
+      } else {
+        delay(400L)
+      }
+    }
+    AutomationCoordinator.finishCooldownCycle()
+    AutomationCoordinator.log(LogLevel.SUCCESS, "Pause de 35 min terminée — Nouveau cycle lancé.")
+    verifiedThisTask = false
+    verifyTapRetries = 0
+    launchBrowserToTasksUrl()
+    delay(2_000L)
+  }
+
+  private suspend fun runSingleTick(state: AutomationState) {
+    val now = System.currentTimeMillis()
+    if (now - lastActionTimeMs < AutomationConfig.ACTION_COOLDOWN_MS) {
+      return
+    }
+
+    val root = rootInActiveWindow ?: return
+    val pkg = root.packageName?.toString().orEmpty()
+    val displayMetrics = resources.displayMetrics
+    val screenW = displayMetrics.widthPixels
+    val screenH = displayMetrics.heightPixels
+
+    val captured = captureTree(root)
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = pkg,
+        nodes = captured.snapshots,
+        screenWidth = screenW,
+        screenHeight = screenH,
+        hasFollowedCurrentTask = state.hasFollowedCurrentTask,
+      )
+
+    when (decision) {
+      is ScreenDecision.NavigateToTasksUrl -> {
+        waitingReasonCount = 0
+        if (now - lastUrlNavigateTimeMs < 5_000L) return
+        lastUrlNavigateTimeMs = now
+        AutomationCoordinator.updatePhase(AutomationPhase.OPENING_CHROME)
+        val pasted =
+          decision.urlBarNode?.let { urlSnapshot ->
+            captured.rawNodes[urlSnapshot.id]?.let { rawUrlBar ->
+              pasteUrlIntoChromeBar(rawUrlBar, screenW, screenH)
+            }
+          } ?: false
+        if (!pasted) {
+          launchBrowserToTasksUrl()
+        }
+        lastActionTimeMs = System.currentTimeMillis()
+        AutomationCoordinator.log(LogLevel.INFO, "Navigation vers pr.social/tasks…")
+      }
+
+      is ScreenDecision.TapSubscriptionTask -> {
+        waitingReasonCount = 0
+        verifiedThisTask = false
+        verifyTapRetries = 0
+        AutomationCoordinator.setHasFollowedCurrentTask(false)
+        AutomationCoordinator.updatePhase(AutomationPhase.SELECTING_TASK)
+        performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY)
+        lastActionTimeMs = System.currentTimeMillis()
+        AutomationCoordinator.log(LogLevel.INFO, "Tâche d'abonnement sélectionnée.")
+      }
+
+      is ScreenDecision.TapStartTask -> {
+        waitingReasonCount = 0
+        verifiedThisTask = false
+        verifyTapRetries = 0
+        AutomationCoordinator.setHasFollowedCurrentTask(false)
+        AutomationCoordinator.updatePhase(AutomationPhase.STARTING_TASK, decision.targetHandle)
+        performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY)
+        lastActionTimeMs = System.currentTimeMillis()
+        val handleInfo = decision.targetHandle?.let { " ($it)" }.orEmpty()
+        AutomationCoordinator.log(LogLevel.INFO, "Clic sur « Commencer »$handleInfo.")
+      }
+
+      is ScreenDecision.TapProfileLink -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.updatePhase(
+          AutomationPhase.OPENING_PROFILE_LINK,
+          decision.targetHandle ?: state.activeTargetHandle,
+        )
+        performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY)
+        lastActionTimeMs = System.currentTimeMillis()
+        AutomationCoordinator.log(LogLevel.INFO, "Ouverture du lien profil Instagram…")
+      }
+
+      is ScreenDecision.TapFollowButton -> {
+        waitingReasonCount = 0
+        // Prevent double-tap that would open Unfollow menu
+        if (now - lastFollowTapTimeMs < 2_500L) return
+        AutomationCoordinator.updatePhase(AutomationPhase.FOLLOWING_PROFILE)
+        performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY)
+        lastFollowTapTimeMs = System.currentTimeMillis()
+        lastActionTimeMs = lastFollowTapTimeMs
+        AutomationCoordinator.log(
+          LogLevel.INFO,
+          "Clic calibré sur « Suivre » (score ${decision.confidence}).",
+        )
+      }
+
+      is ScreenDecision.FollowVerified -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.setHasFollowedCurrentTask(true)
+        AutomationCoordinator.updatePhase(AutomationPhase.VERIFYING_FOLLOWED)
+        AutomationCoordinator.log(
+          LogLevel.SUCCESS,
+          "Statut vérifié : « ${decision.matchedLabel} » confirmé.",
+        )
+        delay(600L)
+        AutomationCoordinator.updatePhase(AutomationPhase.RETURNING_TO_CHROME)
+        val backed = performGlobalAction(GLOBAL_ACTION_BACK)
+        delay(1_100L)
+        val currentPkg = rootInActiveWindow?.packageName?.toString().orEmpty()
+        if (!backed || currentPkg == AutomationConfig.INSTAGRAM_PACKAGE) {
+          bringBrowserToFront(state.preferredBrowserPackage)
+        }
+        lastActionTimeMs = System.currentTimeMillis()
+      }
+
+      is ScreenDecision.TapVerifySubscription -> {
+        waitingReasonCount = 0
+        if (verifyTapRetries >= 3) {
+          AutomationCoordinator.log(
+            LogLevel.WARNING,
+            "Échec répété de « Vérifier mon abonnement » — passage à l'étape suivante.",
+          )
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          verifyTapRetries = 0
+          return
+        }
+        verifyTapRetries++
+        AutomationCoordinator.updatePhase(AutomationPhase.VERIFYING_SUBSCRIPTION)
+        performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY)
+        lastActionTimeMs = System.currentTimeMillis()
+        AutomationCoordinator.log(LogLevel.INFO, "Clic sur « Vérifier mon abonnement ».")
+      }
+
+      is ScreenDecision.WaitAndTapNextTask -> {
+        waitingReasonCount = 0
+        if (!verifiedThisTask) {
+          verifiedThisTask = true
+          AutomationCoordinator.recordVerifiedTask()
+          val updatedState = AutomationCoordinator.state.value
+          AutomationCoordinator.log(
+            LogLevel.SUCCESS,
+            "Abonnement vérifié ! Total : ${updatedState.verifiedCount} (boucle ${updatedState.currentCycleLoops}/${updatedState.maxLoopsPerCycle}).",
+          )
+        }
+
+        // Wait 5 seconds as specified in Step 8
+        AutomationCoordinator.updatePhase(AutomationPhase.WAITING_POST_VERIFY)
+        var remaining = AutomationConfig.POST_VERIFY_WAIT_MS
+        while (remaining > 0L) {
+          val cur = AutomationCoordinator.state.value
+          if (!cur.isRunning) return
+          if (!cur.isPaused) {
+            AutomationCoordinator.updatePostVerifyRemaining(remaining)
+            delay(250L)
+            remaining -= 250L
+          } else {
+            delay(350L)
+          }
+        }
+        AutomationCoordinator.updatePostVerifyRemaining(0L)
+
+        // Re-fetch fresh coordinates before clicking "Tâche suivante"
+        val freshRoot = rootInActiveWindow
+        val freshCaptured = freshRoot?.let { captureTree(it) }
+        val freshDecision =
+          freshCaptured?.let {
+            NodeCalibrator.analyzeScreen(
+              packageName = freshRoot.packageName?.toString().orEmpty(),
+              nodes = it.snapshots,
+              screenWidth = screenW,
+              screenHeight = screenH,
+              hasFollowedCurrentTask = false,
+            )
+          }
+
+        AutomationCoordinator.updatePhase(AutomationPhase.CLICKING_NEXT_TASK)
+        if (freshDecision is ScreenDecision.WaitAndTapNextTask && freshCaptured != null) {
+          performCalibratedClick(
+            freshCaptured.rawNodes,
+            freshDecision.node,
+            freshDecision.tapX,
+            freshDecision.tapY,
+          )
+        } else {
+          performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY)
+        }
+
+        AutomationCoordinator.setHasFollowedCurrentTask(false)
+        verifiedThisTask = false
+        verifyTapRetries = 0
+        lastActionTimeMs = System.currentTimeMillis()
+        AutomationCoordinator.log(LogLevel.INFO, "Clic sur « Tâche suivante ».")
+
+        checkCycleLimitReached()
+      }
+
+      is ScreenDecision.TapNextTaskImmediate -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.updatePhase(AutomationPhase.SKIPPING_FULL_TASK)
+        performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY)
+        AutomationCoordinator.recordSkippedFullTask()
+        AutomationCoordinator.setHasFollowedCurrentTask(false)
+        verifiedThisTask = false
+        verifyTapRetries = 0
+        lastActionTimeMs = System.currentTimeMillis()
+        val updatedState = AutomationCoordinator.state.value
+        AutomationCoordinator.log(
+          LogLevel.WARNING,
+          "« Toutes les places sont prises » → clic direct sur « Tâche suivante » (${updatedState.currentCycleLoops}/${updatedState.maxLoopsPerCycle}).",
+        )
+        checkCycleLimitReached()
+      }
+
+      is ScreenDecision.WaitingForScreen -> {
+        waitingReasonCount++
+        if (waitingReasonCount == 8 && pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+          // Gentle scroll down if tasks are below fold
+          performSwipeUp(screenW, screenH)
+          waitingReasonCount = 0
+        } else if (waitingReasonCount >= 18) {
+          waitingReasonCount = 0
+          AutomationCoordinator.log(LogLevel.INFO, decision.reason)
+        }
+      }
+    }
+  }
+
+  private fun checkCycleLimitReached() {
+    val current = AutomationCoordinator.state.value
+    if (current.currentCycleLoops >= current.maxLoopsPerCycle) {
+      AutomationCoordinator.beginCooldownCycle()
+    }
+  }
+
+  private fun pasteUrlIntoChromeBar(
+    urlBar: AccessibilityNodeInfo,
+    screenW: Int,
+    screenH: Int,
+  ): Boolean {
+    return runCatching {
+      urlBar.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+      val args = Bundle().apply {
+        putCharSequence(
+          AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+          AutomationConfig.TARGET_TASKS_URL,
+        )
+      }
+      val textSet = urlBar.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+      if (!textSet) return false
+
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        urlBar.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+      } else {
+        // Fallback: tap top suggestion row right below the omnibox
+        dispatchTap(screenW / 2, (screenH * 0.14f).toInt())
+      }
+      true
+    }.getOrDefault(false)
+  }
+
+  private fun launchBrowserToTasksUrl() {
+    val preferred = AutomationCoordinator.state.value.preferredBrowserPackage
+    val targetPkg = resolveInstalledBrowserPackage(preferred)
+    val intent =
+      Intent(Intent.ACTION_VIEW, Uri.parse(AutomationConfig.TARGET_TASKS_URL)).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        if (targetPkg != null) {
+          setPackage(targetPkg)
+        }
+      }
+    runCatching { startActivity(intent) }
+      .onFailure {
+        val fallback =
+          Intent(Intent.ACTION_VIEW, Uri.parse(AutomationConfig.TARGET_TASKS_URL)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          }
+        runCatching { startActivity(fallback) }
+      }
+  }
+
+  private fun bringBrowserToFront(preferred: String) {
+    val targetPkg = resolveInstalledBrowserPackage(preferred) ?: return
+    val launchIntent =
+      packageManager.getLaunchIntentForPackage(targetPkg)?.apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+      }
+    if (launchIntent != null) {
+      runCatching { startActivity(launchIntent) }
+    }
+  }
+
+  private fun resolveInstalledBrowserPackage(preferred: String): String? {
+    val candidates =
+      listOf(
+        preferred,
+        AutomationConfig.CHROME_PACKAGE,
+        AutomationConfig.BRAVE_PACKAGE,
+      ).distinct()
+    return candidates.firstOrNull { pkg ->
+      packageManager.getLaunchIntentForPackage(pkg) != null
+    }
+  }
+
+  private fun performCalibratedClick(
+    rawNodes: Map<Int, AccessibilityNodeInfo>,
+    snapshot: UiNodeSnapshot,
+    tapX: Int,
+    tapY: Int,
+  ) {
+    val rawNode = rawNodes[snapshot.id]
+    // For profile link, always use calibrated tapX/tapY gesture to avoid hitting the copy button on the right
+    val isLinkNode =
+      snapshot.text?.contains("instagram.com", ignoreCase = true) == true ||
+        snapshot.contentDescription?.contains("instagram.com", ignoreCase = true) == true
+
+    if (!isLinkNode && rawNode != null) {
+      var clickableTarget: AccessibilityNodeInfo? = rawNode
+      var hops = 0
+      while (clickableTarget != null && !clickableTarget.isClickable && hops < 3) {
+        clickableTarget = clickableTarget.parent
+        hops++
+      }
+      if (clickableTarget != null && clickableTarget.isClickable) {
+        val clicked = clickableTarget.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        if (clicked) return
+      }
+    }
+
+    dispatchTap(tapX, tapY)
+  }
+
+  private fun dispatchTap(x: Int, y: Int) {
+    if (x <= 0 || y <= 0) return
+    val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+    val stroke =
+      GestureDescription.StrokeDescription(
+        path,
+        0L,
+        AutomationConfig.TAP_GESTURE_DURATION_MS,
+      )
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    dispatchGesture(gesture, null, null)
+  }
+
+  private fun performSwipeUp(screenW: Int, screenH: Int) {
+    val path =
+      Path().apply {
+        moveTo(screenW * 0.5f, screenH * 0.68f)
+        lineTo(screenW * 0.5f, screenH * 0.34f)
+      }
+    val stroke = GestureDescription.StrokeDescription(path, 0L, 260L)
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    dispatchGesture(gesture, null, null)
+  }
+
+  private data class CapturedTree(
+    val snapshots: List<UiNodeSnapshot>,
+    val rawNodes: Map<Int, AccessibilityNodeInfo>,
+  )
+
+  private fun captureTree(root: AccessibilityNodeInfo): CapturedTree {
+    val snapshots = mutableListOf<UiNodeSnapshot>()
+    val rawMap = mutableMapOf<Int, AccessibilityNodeInfo>()
+    var counter = 0
+
+    fun traverse(node: AccessibilityNodeInfo, parentId: Int?, depth: Int) {
+      if (counter > 450) return
+      val id = counter++
+      val rect = Rect()
+      node.getBoundsInScreen(rect)
+      snapshots.add(
+        UiNodeSnapshot(
+          id = id,
+          parentId = parentId,
+          viewIdResourceName = node.viewIdResourceName,
+          className = node.className?.toString(),
+          text = node.text?.toString(),
+          contentDescription = node.contentDescription?.toString(),
+          bounds = NodeBounds(rect.left, rect.top, rect.right, rect.bottom),
+          isClickable = node.isClickable,
+          isVisibleToUser = node.isVisibleToUser,
+          isEnabled = node.isEnabled,
+          depth = depth,
+        ),
+      )
+      rawMap[id] = node
+      val childCount = node.childCount
+      for (i in 0 until childCount) {
+        val child = node.getChild(i) ?: continue
+        traverse(child, id, depth + 1)
+      }
+    }
+
+    traverse(root, null, 0)
+    return CapturedTree(snapshots, rawMap)
+  }
+}

@@ -1,0 +1,219 @@
+package com.example
+
+import com.example.automation.AutomationConfig
+import com.example.automation.NodeBounds
+import com.example.automation.NodeCalibrator
+import com.example.automation.ScreenDecision
+import com.example.automation.UiNodeSnapshot
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NodeCalibratorTest {
+
+  private val w = 1080
+  private val h = 2400
+
+  private fun node(
+    id: Int,
+    text: String? = null,
+    desc: String? = null,
+    viewId: String? = null,
+    left: Int = 50,
+    top: Int = 500,
+    right: Int = 1030,
+    bottom: Int = 600,
+    clickable: Boolean = true,
+  ) =
+    UiNodeSnapshot(
+      id = id,
+      parentId = null,
+      viewIdResourceName = viewId,
+      className = "android.widget.Button",
+      text = text,
+      contentDescription = desc,
+      bounds = NodeBounds(left, top, right, bottom),
+      isClickable = clickable,
+      isVisibleToUser = true,
+      isEnabled = true,
+      depth = 2,
+    )
+
+  @Test
+  fun `step 2 selects top subscription task from list`() {
+    val nodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.android.chrome:id/url_bar", top = 120, bottom = 220),
+        node(2, text = "Abonnement sur Instagram", top = 1050, bottom = 1130),
+        node(3, text = "Abonnement sur Instagram", top = 1260, bottom = 1340),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.CHROME_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapSubscriptionTask)
+    assertEquals(1090, (decision as ScreenDecision.TapSubscriptionTask).tapY)
+  }
+
+  @Test
+  fun `step 3 taps Commencer button`() {
+    val nodes =
+      listOf(
+        node(1, text = "@kerim03_celik", top = 980, bottom = 1040, clickable = false),
+        node(2, text = "Commencer · $0.0028", top = 1950, bottom = 2080),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.CHROME_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapStartTask)
+    assertEquals("@kerim03_celik", (decision as ScreenDecision.TapStartTask).targetHandle)
+  }
+
+  @Test
+  fun `step 4 taps left-center of instagram link avoiding copy button`() {
+    val nodes =
+      listOf(
+        node(1, text = "www.instagram.com...", left = 80, top = 1320, right = 980, bottom = 1440),
+        node(2, text = "Vérifier mon abonnement", top = 1850, bottom = 1980),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.CHROME_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapProfileLink)
+    val tap = decision as ScreenDecision.TapProfileLink
+    assertTrue("Tap X ${tap.tapX} must stay on left side away from copy button", tap.tapX < 450)
+  }
+
+  @Test
+  fun `step 5 picks primary Suivre button and ignores bottom Suggestions Suivre buttons`() {
+    val nodes =
+      listOf(
+        node(1, text = "publications", left = 340, top = 460, right = 540, bottom = 500, clickable = false),
+        node(2, text = "followers", left = 600, top = 460, right = 780, bottom = 500, clickable = false),
+        node(3, text = "suivi(e)s", left = 820, top = 460, right = 1000, bottom = 500, clickable = false),
+        node(4, text = "Suivre", left = 35, top = 610, right = 480, bottom = 700),
+        node(5, text = "Envoyer un message", left = 495, top = 610, right = 940, bottom = 700),
+        node(6, text = "Suggestions", left = 40, top = 770, right = 300, bottom = 820, clickable = false),
+        node(7, text = "Suivre", left = 60, top = 1280, right = 420, bottom = 1370),
+        node(8, text = "Suivre", left = 460, top = 1280, right = 820, bottom = 1370),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.INSTAGRAM_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapFollowButton)
+    val follow = decision as ScreenDecision.TapFollowButton
+    assertEquals(4, follow.node.id)
+    assertEquals(655, follow.tapY)
+  }
+
+  @Test
+  fun `step 6 verifies Suivre became Suivi(e) without confusing stats label`() {
+    val nodes =
+      listOf(
+        node(1, text = "publications", left = 340, top = 460, right = 540, bottom = 500, clickable = false),
+        node(2, text = "130\nsuivi(e)s", left = 820, top = 420, right = 1000, bottom = 500, clickable = false),
+        node(3, text = "Suivi(e) ", left = 35, top = 610, right = 480, bottom = 700),
+        node(4, text = "Envoyer un message", left = 495, top = 610, right = 940, bottom = 700),
+        node(5, text = "Suggestions", left = 40, top = 770, right = 300, bottom = 820, clickable = false),
+        node(6, text = "Suivre", left = 60, top = 1280, right = 420, bottom = 1370),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.INSTAGRAM_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.FollowVerified)
+  }
+
+  @Test
+  fun `step 7 clicks Verifier mon abonnement once follow is verified`() {
+    val nodes =
+      listOf(
+        node(1, text = "www.instagram.com...", left = 80, top = 1320, right = 980, bottom = 1440),
+        node(2, text = "Vérifier mon abonnement", top = 1850, bottom = 1980),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.CHROME_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = true,
+      )
+
+    assertTrue(decision is ScreenDecision.TapVerifySubscription)
+  }
+
+  @Test
+  fun `step 8 waits 5s then clicks Tache suivante on En verification screen`() {
+    val nodes =
+      listOf(
+        node(1, text = "En vérification", top = 1320, bottom = 1390, clickable = false),
+        node(2, text = "Tâche suivante", top = 1800, bottom = 1930),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.CHROME_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = true,
+      )
+
+    assertTrue(decision is ScreenDecision.WaitAndTapNextTask)
+  }
+
+  @Test
+  fun `special case clicks Tache suivante immediately when Toutes les places sont prises`() {
+    val nodes =
+      listOf(
+        node(1, text = "Toutes les places sont prises", top = 1760, bottom = 1860, clickable = false),
+        node(2, text = "Tâche suivante", top = 1940, bottom = 2070),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.CHROME_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapNextTaskImmediate)
+  }
+}

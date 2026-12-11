@@ -1,0 +1,6 @@
+{
+  "name": "TaskPilot",
+  "description": "Automatisation Android par accessibilité pour piloter Chrome sur pr.social/tasks avec reconnaissance calibrée, cycles de 50 tâches et compteur flottant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,85 @@
+package com.example.automation
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "taskpilot_prefs")
+
+data class PersistedSettings(
+  val verifiedCount: Int = 0,
+  val currentCycleLoops: Int = 0,
+  val skippedFullCount: Int = 0,
+  val totalCyclesCompleted: Int = 0,
+  val maxLoopsPerCycle: Int = AutomationConfig.DEFAULT_MAX_LOOPS_PER_CYCLE,
+  val preferredBrowserPackage: String = AutomationConfig.CHROME_PACKAGE,
+  val showOverlayWhenIdle: Boolean = true,
+)
+
+class AutomationRepository(private val context: Context) {
+
+  private object Keys {
+    val VERIFIED_COUNT = intPreferencesKey("verified_count")
+    val CURRENT_CYCLE_LOOPS = intPreferencesKey("current_cycle_loops")
+    val SKIPPED_FULL_COUNT = intPreferencesKey("skipped_full_count")
+    val TOTAL_CYCLES_COMPLETED = intPreferencesKey("total_cycles_completed")
+    val MAX_LOOPS_PER_CYCLE = intPreferencesKey("max_loops_per_cycle")
+    val PREFERRED_BROWSER = stringPreferencesKey("preferred_browser")
+    val SHOW_OVERLAY_WHEN_IDLE = booleanPreferencesKey("show_overlay_when_idle")
+  }
+
+  val settingsFlow: Flow<PersistedSettings> =
+    context.dataStore.data.map { prefs ->
+      PersistedSettings(
+        verifiedCount = prefs[Keys.VERIFIED_COUNT] ?: 0,
+        currentCycleLoops = prefs[Keys.CURRENT_CYCLE_LOOPS] ?: 0,
+        skippedFullCount = prefs[Keys.SKIPPED_FULL_COUNT] ?: 0,
+        totalCyclesCompleted = prefs[Keys.TOTAL_CYCLES_COMPLETED] ?: 0,
+        maxLoopsPerCycle = prefs[Keys.MAX_LOOPS_PER_CYCLE] ?: AutomationConfig.DEFAULT_MAX_LOOPS_PER_CYCLE,
+        preferredBrowserPackage = prefs[Keys.PREFERRED_BROWSER] ?: AutomationConfig.CHROME_PACKAGE,
+        showOverlayWhenIdle = prefs[Keys.SHOW_OVERLAY_WHEN_IDLE] ?: true,
+      )
+    }
+
+  suspend fun saveStats(
+    verifiedCount: Int,
+    currentCycleLoops: Int,
+    skippedFullCount: Int,
+    totalCyclesCompleted: Int,
+  ) {
+    context.dataStore.edit { prefs ->
+      prefs[Keys.VERIFIED_COUNT] = verifiedCount
+      prefs[Keys.CURRENT_CYCLE_LOOPS] = currentCycleLoops
+      prefs[Keys.SKIPPED_FULL_COUNT] = skippedFullCount
+      prefs[Keys.TOTAL_CYCLES_COMPLETED] = totalCyclesCompleted
+    }
+  }
+
+  suspend fun savePreferences(
+    maxLoopsPerCycle: Int,
+    preferredBrowserPackage: String,
+    showOverlayWhenIdle: Boolean,
+  ) {
+    context.dataStore.edit { prefs ->
+      prefs[Keys.MAX_LOOPS_PER_CYCLE] = maxLoopsPerCycle.coerceIn(1, 200)
+      prefs[Keys.PREFERRED_BROWSER] = preferredBrowserPackage
+      prefs[Keys.SHOW_OVERLAY_WHEN_IDLE] = showOverlayWhenIdle
+    }
+  }
+
+  suspend fun resetStats() {
+    context.dataStore.edit { prefs ->
+      prefs[Keys.VERIFIED_COUNT] = 0
+      prefs[Keys.CURRENT_CYCLE_LOOPS] = 0
+      prefs[Keys.SKIPPED_FULL_COUNT] = 0
+      prefs[Keys.TOTAL_CYCLES_COMPLETED] = 0
+    }
+  }
+}
