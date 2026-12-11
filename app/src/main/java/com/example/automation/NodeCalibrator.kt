@@ -282,10 +282,18 @@ object NodeCalibrator {
         val l = it.normalizedLabel()
         l.contains("abonnement sur instagram") ||
           l.contains("vérifier mon abonnement") ||
+          l.contains("verifier mon abonnement") ||
           l.contains("tâche suivante") ||
+          l.contains("tache suivante") ||
           l.contains("toutes les places sont prises") ||
+          l.contains("ouvrez le profil et suivez-le") ||
+          l.contains("confirmez votre abonnement") ||
+          l.contains("places restantes") ||
+          l.contains("le lien apparaît une fois") ||
           isStartActionLabel(l) ||
-          l.contains("les mieux payées")
+          l.contains("les mieux payées") ||
+          l.contains("pr.social") ||
+          l.contains(".social/tasks")
       }
 
     if (urlText.isNotEmpty() && !urlText.contains("pr.social") && !hasPrSocialContent) {

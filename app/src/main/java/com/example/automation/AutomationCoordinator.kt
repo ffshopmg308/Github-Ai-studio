@@ -45,6 +45,7 @@ object AutomationCoordinator {
           maxLoopsPerCycle = saved.maxLoopsPerCycle,
           preferredBrowserPackage = saved.preferredBrowserPackage,
           showOverlayWhenIdle = saved.showOverlayWhenIdle,
+          ocrEnabled = saved.ocrEnabled,
         )
       }
     }
@@ -192,12 +193,14 @@ object AutomationCoordinator {
     maxLoopsPerCycle: Int = _state.value.maxLoopsPerCycle,
     preferredBrowserPackage: String = _state.value.preferredBrowserPackage,
     showOverlayWhenIdle: Boolean = _state.value.showOverlayWhenIdle,
+    ocrEnabled: Boolean = _state.value.ocrEnabled,
   ) {
     _state.update {
       it.copy(
         maxLoopsPerCycle = maxLoopsPerCycle.coerceIn(1, 200),
         preferredBrowserPackage = preferredBrowserPackage,
         showOverlayWhenIdle = showOverlayWhenIdle,
+        ocrEnabled = ocrEnabled,
       )
     }
     scope.launch {
@@ -205,6 +208,7 @@ object AutomationCoordinator {
         maxLoopsPerCycle = _state.value.maxLoopsPerCycle,
         preferredBrowserPackage = _state.value.preferredBrowserPackage,
         showOverlayWhenIdle = _state.value.showOverlayWhenIdle,
+        ocrEnabled = _state.value.ocrEnabled,
       )
     }
   }

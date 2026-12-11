@@ -48,5 +48,6 @@ data class AutomationState(
   val activeTargetHandle: String? = null,
   val preferredBrowserPackage: String = AutomationConfig.CHROME_PACKAGE,
   val showOverlayWhenIdle: Boolean = true,
+  val ocrEnabled: Boolean = true,
   val logs: List<AutomationLogEntry> = emptyList(),
 )

@@ -53,6 +53,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     AutomationCoordinator.updatePreferences(showOverlayWhenIdle = show)
   }
 
+  fun setOcrEnabled(enabled: Boolean) {
+    AutomationCoordinator.updatePreferences(ocrEnabled = enabled)
+  }
+
   fun adjustMaxLoops(delta: Int) {
     val next = (state.value.maxLoopsPerCycle + delta).coerceIn(5, 100)
     AutomationCoordinator.updatePreferences(maxLoopsPerCycle = next)

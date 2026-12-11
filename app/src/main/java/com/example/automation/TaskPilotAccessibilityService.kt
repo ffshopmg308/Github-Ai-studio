@@ -25,12 +25,14 @@ class TaskPilotAccessibilityService :
   AccessibilityService(), AutomationCoordinator.ServiceControlBridge {
 
   private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+  private val ocrRecognizer = OcrScreenRecognizer()
   private var overlay: FloatingCounterOverlay? = null
   private var automationLoopJob: Job? = null
   private var overlayObserverJob: Job? = null
 
   private var lastActionTimeMs = 0L
   private var lastFollowTapTimeMs = 0L
+  private var lastScreenshotTimeMs = 0L
   private var waitingReasonCount = 0
   private var verifiedThisTask = false
   private var verifyTapRetries = 0
@@ -84,7 +86,6 @@ class TaskPilotAccessibilityService :
     verifyTapRetries = 0
     waitingReasonCount = 0
 
-    // If user is already inside Chrome or Brave (e.g. started from the floating overlay), stay there!
     val currentPkg = findTargetWindowRoot()?.packageName?.toString().orEmpty()
     if (currentPkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
       activeDetectedBrowserPkg = currentPkg
@@ -163,6 +164,15 @@ class TaskPilotAccessibilityService :
     delay(2_000L)
   }
 
+  private fun isHighSpecificityDecision(decision: ScreenDecision): Boolean =
+    decision is ScreenDecision.TapStartTask ||
+      decision is ScreenDecision.TapProfileLink ||
+      decision is ScreenDecision.TapFollowButton ||
+      decision is ScreenDecision.FollowVerified ||
+      decision is ScreenDecision.TapVerifySubscription ||
+      decision is ScreenDecision.WaitAndTapNextTask ||
+      decision is ScreenDecision.TapNextTaskImmediate
+
   private suspend fun runSingleTick(state: AutomationState) {
     val now = System.currentTimeMillis()
     if (now - lastActionTimeMs < AutomationConfig.ACTION_COOLDOWN_MS) {
@@ -180,7 +190,7 @@ class TaskPilotAccessibilityService :
     val screenH = displayMetrics.heightPixels
 
     val captured = captureTree(root)
-    val decision =
+    val treeDecision =
       NodeCalibrator.analyzeScreen(
         packageName = pkg,
         nodes = captured.snapshots,
@@ -189,14 +199,58 @@ class TaskPilotAccessibilityService :
         hasFollowedCurrentTask = state.hasFollowedCurrentTask,
       )
 
-    when (decision) {
+    var finalDecision = treeDecision
+    var detectionSource = "Arbre"
+
+    val shouldUseOcr =
+      state.ocrEnabled &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+        (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES ||
+          pkg == AutomationConfig.INSTAGRAM_PACKAGE ||
+          treeDecision is ScreenDecision.WaitingForScreen)
+
+    if (shouldUseOcr && (now - lastScreenshotTimeMs >= 1_050L)) {
+      lastScreenshotTimeMs = System.currentTimeMillis()
+      val ocrResult =
+        ocrRecognizer.captureAndAnalyze(
+          service = this,
+          packageName = pkg,
+          screenWidth = screenW,
+          screenHeight = screenH,
+          hasFollowedCurrentTask = state.hasFollowedCurrentTask,
+        )
+
+      if (ocrResult != null) {
+        val ocrDecision = ocrResult.decision
+        when {
+          isHighSpecificityDecision(ocrDecision) -> {
+            finalDecision = ocrDecision
+            detectionSource = "OCR"
+          }
+          isHighSpecificityDecision(treeDecision) -> {
+            finalDecision = treeDecision
+            detectionSource = "Arbre"
+          }
+          ocrDecision is ScreenDecision.TapSubscriptionTask -> {
+            finalDecision = ocrDecision
+            detectionSource = "OCR"
+          }
+          treeDecision is ScreenDecision.WaitingForScreen -> {
+            finalDecision = ocrDecision
+            detectionSource = "OCR"
+          }
+        }
+      }
+    }
+
+    when (finalDecision) {
       is ScreenDecision.NavigateToTasksUrl -> {
         waitingReasonCount = 0
         if (now - lastUrlNavigateTimeMs < 5_000L) return
         lastUrlNavigateTimeMs = now
         AutomationCoordinator.updatePhase(AutomationPhase.OPENING_CHROME)
         val pasted =
-          decision.urlBarNode?.let { urlSnapshot ->
+          finalDecision.urlBarNode?.let { urlSnapshot ->
             captured.rawNodes[urlSnapshot.id]?.let { rawUrlBar ->
               pasteUrlIntoChromeBar(rawUrlBar, screenW, screenH)
             }
@@ -214,9 +268,12 @@ class TaskPilotAccessibilityService :
         verifyTapRetries = 0
         AutomationCoordinator.setHasFollowedCurrentTask(false)
         AutomationCoordinator.updatePhase(AutomationPhase.SELECTING_TASK)
-        performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY, screenW, screenH)
+        performCalibratedClick(captured.rawNodes, finalDecision.node, finalDecision.tapX, finalDecision.tapY, screenW, screenH)
         lastActionTimeMs = System.currentTimeMillis()
-        AutomationCoordinator.log(LogLevel.INFO, "Tâche d'abonnement sélectionnée.")
+        AutomationCoordinator.log(
+          LogLevel.INFO,
+          "[$detectionSource] Tâche sélectionnée (${finalDecision.tapX}, ${finalDecision.tapY}).",
+        )
       }
 
       is ScreenDecision.TapStartTask -> {
@@ -224,34 +281,40 @@ class TaskPilotAccessibilityService :
         verifiedThisTask = false
         verifyTapRetries = 0
         AutomationCoordinator.setHasFollowedCurrentTask(false)
-        AutomationCoordinator.updatePhase(AutomationPhase.STARTING_TASK, decision.targetHandle)
-        performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY, screenW, screenH)
+        AutomationCoordinator.updatePhase(AutomationPhase.STARTING_TASK, finalDecision.targetHandle)
+        performCalibratedClick(captured.rawNodes, finalDecision.node, finalDecision.tapX, finalDecision.tapY, screenW, screenH)
         lastActionTimeMs = System.currentTimeMillis()
-        val handleInfo = decision.targetHandle?.let { " ($it)" }.orEmpty()
-        AutomationCoordinator.log(LogLevel.INFO, "Clic sur « Commencer »$handleInfo.")
+        val handleInfo = finalDecision.targetHandle?.let { " ($it)" }.orEmpty()
+        AutomationCoordinator.log(
+          LogLevel.INFO,
+          "[$detectionSource] Clic « Commencer »$handleInfo (${finalDecision.tapX}, ${finalDecision.tapY}).",
+        )
       }
 
       is ScreenDecision.TapProfileLink -> {
         waitingReasonCount = 0
         AutomationCoordinator.updatePhase(
           AutomationPhase.OPENING_PROFILE_LINK,
-          decision.targetHandle ?: state.activeTargetHandle,
+          finalDecision.targetHandle ?: state.activeTargetHandle,
         )
-        performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY, screenW, screenH)
+        performCalibratedClick(captured.rawNodes, finalDecision.node, finalDecision.tapX, finalDecision.tapY, screenW, screenH)
         lastActionTimeMs = System.currentTimeMillis()
-        AutomationCoordinator.log(LogLevel.INFO, "Ouverture du lien profil Instagram…")
+        AutomationCoordinator.log(
+          LogLevel.INFO,
+          "[$detectionSource] Ouverture du lien Instagram (${finalDecision.tapX}, ${finalDecision.tapY})…",
+        )
       }
 
       is ScreenDecision.TapFollowButton -> {
         waitingReasonCount = 0
         if (now - lastFollowTapTimeMs < 2_500L) return
         AutomationCoordinator.updatePhase(AutomationPhase.FOLLOWING_PROFILE)
-        performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY, screenW, screenH)
+        performCalibratedClick(captured.rawNodes, finalDecision.node, finalDecision.tapX, finalDecision.tapY, screenW, screenH)
         lastFollowTapTimeMs = System.currentTimeMillis()
         lastActionTimeMs = lastFollowTapTimeMs
         AutomationCoordinator.log(
           LogLevel.INFO,
-          "Clic calibré sur « Suivre » (score ${decision.confidence}).",
+          "[$detectionSource] Clic calibré « Suivre » (score ${finalDecision.confidence}).",
         )
       }
 
@@ -261,7 +324,7 @@ class TaskPilotAccessibilityService :
         AutomationCoordinator.updatePhase(AutomationPhase.VERIFYING_FOLLOWED)
         AutomationCoordinator.log(
           LogLevel.SUCCESS,
-          "Statut vérifié : « ${decision.matchedLabel} » confirmé.",
+          "[$detectionSource] Statut vérifié : « ${finalDecision.matchedLabel} » confirmé.",
         )
         delay(600L)
         AutomationCoordinator.updatePhase(AutomationPhase.RETURNING_TO_CHROME)
@@ -279,7 +342,7 @@ class TaskPilotAccessibilityService :
         if (verifyTapRetries >= 3) {
           AutomationCoordinator.log(
             LogLevel.WARNING,
-            "Échec répété de « Vérifier mon abonnement » — passage à l'étape suivante.",
+            "Échec répété de « Vérifier mon abonnement » — réinitialisation étape.",
           )
           AutomationCoordinator.setHasFollowedCurrentTask(false)
           verifyTapRetries = 0
@@ -287,9 +350,12 @@ class TaskPilotAccessibilityService :
         }
         verifyTapRetries++
         AutomationCoordinator.updatePhase(AutomationPhase.VERIFYING_SUBSCRIPTION)
-        performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY, screenW, screenH)
+        performCalibratedClick(captured.rawNodes, finalDecision.node, finalDecision.tapX, finalDecision.tapY, screenW, screenH)
         lastActionTimeMs = System.currentTimeMillis()
-        AutomationCoordinator.log(LogLevel.INFO, "Clic sur « Vérifier mon abonnement ».")
+        AutomationCoordinator.log(
+          LogLevel.INFO,
+          "[$detectionSource] Clic « Vérifier mon abonnement » (${finalDecision.tapX}, ${finalDecision.tapY}).",
+        )
       }
 
       is ScreenDecision.WaitAndTapNextTask -> {
@@ -319,9 +385,14 @@ class TaskPilotAccessibilityService :
         }
         AutomationCoordinator.updatePostVerifyRemaining(0L)
 
+        var nextTapX = finalDecision.tapX
+        var nextTapY = finalDecision.tapY
+        var nextNode = finalDecision.node
+        var nextRawNodes = captured.rawNodes
+
         val freshRoot = findTargetWindowRoot()
         val freshCaptured = freshRoot?.let { captureTree(it) }
-        val freshDecision =
+        val freshTreeDecision =
           freshCaptured?.let {
             NodeCalibrator.analyzeScreen(
               packageName = freshRoot.packageName?.toString().orEmpty(),
@@ -332,25 +403,37 @@ class TaskPilotAccessibilityService :
             )
           }
 
-        AutomationCoordinator.updatePhase(AutomationPhase.CLICKING_NEXT_TASK)
-        if (freshDecision is ScreenDecision.WaitAndTapNextTask && freshCaptured != null) {
-          performCalibratedClick(
-            freshCaptured.rawNodes,
-            freshDecision.node,
-            freshDecision.tapX,
-            freshDecision.tapY,
-            screenW,
-            screenH,
-          )
-        } else {
-          performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY, screenW, screenH)
+        if (freshTreeDecision is ScreenDecision.WaitAndTapNextTask && freshCaptured != null) {
+          nextTapX = freshTreeDecision.tapX
+          nextTapY = freshTreeDecision.tapY
+          nextNode = freshTreeDecision.node
+          nextRawNodes = freshCaptured.rawNodes
+        } else if (state.ocrEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+          lastScreenshotTimeMs = System.currentTimeMillis()
+          val freshOcr =
+            ocrRecognizer.captureAndAnalyze(
+              service = this,
+              packageName = freshRoot?.packageName?.toString().orEmpty(),
+              screenWidth = screenW,
+              screenHeight = screenH,
+              hasFollowedCurrentTask = false,
+            )
+          val ocrNext = freshOcr?.decision
+          if (ocrNext is ScreenDecision.WaitAndTapNextTask) {
+            nextTapX = ocrNext.tapX
+            nextTapY = ocrNext.tapY
+            nextNode = ocrNext.node
+          }
         }
+
+        AutomationCoordinator.updatePhase(AutomationPhase.CLICKING_NEXT_TASK)
+        performCalibratedClick(nextRawNodes, nextNode, nextTapX, nextTapY, screenW, screenH)
 
         AutomationCoordinator.setHasFollowedCurrentTask(false)
         verifiedThisTask = false
         verifyTapRetries = 0
         lastActionTimeMs = System.currentTimeMillis()
-        AutomationCoordinator.log(LogLevel.INFO, "Clic sur « Tâche suivante ».")
+        AutomationCoordinator.log(LogLevel.INFO, "Clic sur « Tâche suivante » ($nextTapX, $nextTapY).")
 
         checkCycleLimitReached()
       }
@@ -358,7 +441,7 @@ class TaskPilotAccessibilityService :
       is ScreenDecision.TapNextTaskImmediate -> {
         waitingReasonCount = 0
         AutomationCoordinator.updatePhase(AutomationPhase.SKIPPING_FULL_TASK)
-        performCalibratedClick(captured.rawNodes, decision.node, decision.tapX, decision.tapY, screenW, screenH)
+        performCalibratedClick(captured.rawNodes, finalDecision.node, finalDecision.tapX, finalDecision.tapY, screenW, screenH)
         AutomationCoordinator.recordSkippedFullTask()
         AutomationCoordinator.setHasFollowedCurrentTask(false)
         verifiedThisTask = false
@@ -367,7 +450,7 @@ class TaskPilotAccessibilityService :
         val updatedState = AutomationCoordinator.state.value
         AutomationCoordinator.log(
           LogLevel.WARNING,
-          "« Toutes les places sont prises » → clic direct sur « Tâche suivante » (${updatedState.currentCycleLoops}/${updatedState.maxLoopsPerCycle}).",
+          "[$detectionSource] « Toutes les places sont prises » → clic « Tâche suivante » (${updatedState.currentCycleLoops}/${updatedState.maxLoopsPerCycle}).",
         )
         checkCycleLimitReached()
       }
@@ -379,7 +462,7 @@ class TaskPilotAccessibilityService :
           waitingReasonCount = 0
         } else if (waitingReasonCount >= 18) {
           waitingReasonCount = 0
-          AutomationCoordinator.log(LogLevel.INFO, decision.reason)
+          AutomationCoordinator.log(LogLevel.INFO, finalDecision.reason)
         }
       }
     }
@@ -499,8 +582,6 @@ class TaskPilotAccessibilityService :
     screenW: Int,
     screenH: Int,
   ) {
-    // Always dispatch an OS touch gesture first at calibrated coordinates — in Chrome/Brave WebViews,
-    // React/Next.js button handlers reliably respond to real touch gestures even when ACTION_CLICK is ignored.
     val dispatched = dispatchTap(tapX, tapY, screenW, screenH)
     if (dispatched) return
 
@@ -555,7 +636,6 @@ class TaskPilotAccessibilityService :
       node.getBoundsInScreen(rect)
       val visible = node.isVisibleToUser
 
-      // Skip invisible subtrees deep in WebView/lists so modal portals at end of <body> are never truncated
       if (!visible && depth > 5) return
 
       val id = counter++

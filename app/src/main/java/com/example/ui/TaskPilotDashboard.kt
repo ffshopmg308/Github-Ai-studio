@@ -153,6 +153,7 @@ fun TaskPilotDashboard(viewModel: MainViewModel) {
             state = state,
             onSelectBrowser = { viewModel.selectBrowser(it) },
             onToggleOverlay = { viewModel.setShowOverlayWhenIdle(it) },
+            onToggleOcr = { viewModel.setOcrEnabled(it) },
             onAdjustLoops = { viewModel.adjustMaxLoops(it) },
             onResetStats = { viewModel.resetStats() },
           )
@@ -351,6 +352,7 @@ private fun CalibrationSettingsCard(
   state: AutomationState,
   onSelectBrowser: (String) -> Unit,
   onToggleOverlay: (Boolean) -> Unit,
+  onToggleOcr: (Boolean) -> Unit,
   onAdjustLoops: (Int) -> Unit,
   onResetStats: () -> Unit,
 ) {
@@ -397,6 +399,37 @@ private fun CalibrationSettingsCard(
               selectedLabelColor = ElectricOrange,
             ),
           modifier = Modifier.testTag("browser_brave_chip"),
+        )
+      }
+
+      HorizontalDivider(color = SlateBorder)
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = "Reconnaissance OCR + Couleur",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+          Text(
+            text = "Lit le texte à l'écran et repère les boutons orange/bleu",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Switch(
+          checked = state.ocrEnabled,
+          onCheckedChange = onToggleOcr,
+          colors =
+            SwitchDefaults.colors(
+              checkedThumbColor = Color.White,
+              checkedTrackColor = ElectricOrange,
+            ),
+          modifier = Modifier.testTag("ocr_enabled_switch"),
         )
       }
 

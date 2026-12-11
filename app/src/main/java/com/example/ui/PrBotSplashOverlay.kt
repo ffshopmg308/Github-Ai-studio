@@ -3,7 +3,11 @@ package com.example.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
@@ -15,6 +19,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -22,12 +27,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,10 +53,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.ui.theme.AlertRed
 import com.example.ui.theme.ElectricOrange
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.SpaceGroteskFontFamily
@@ -59,20 +73,68 @@ fun PrBotSplashOverlay(
   visible: Boolean,
   onSplashFinished: () -> Unit,
 ) {
-  val logoScale = remember { Animatable(0.55f) }
+  val logoScale = remember { Animatable(0.45f) }
   val logoAlpha = remember { Animatable(0f) }
   val titleAlpha = remember { Animatable(0f) }
-  val titleOffsetY = remember { Animatable(28f) }
+  val titleOffsetY = remember { Animatable(36f) }
   val barWidthFactor = remember { Animatable(0f) }
+  val messageAlpha = remember { Animatable(0f) }
+  val messageOffsetY = remember { Animatable(24f) }
+  val buttonAlpha = remember { Animatable(0f) }
+  val buttonScale = remember { Animatable(0.92f) }
   val creditAlpha = remember { Animatable(0f) }
-  val creditOffsetY = remember { Animatable(24f) }
+
+  val infiniteTransition = rememberInfiniteTransition(label = "splash_glow")
+  val glowPulse by
+    infiniteTransition.animateFloat(
+      initialValue = 0.85f,
+      targetValue = 1.15f,
+      animationSpec =
+        infiniteRepeatable(
+          animation = tween(1600, easing = FastOutSlowInEasing),
+          repeatMode = RepeatMode.Reverse,
+        ),
+      label = "glow_pulse",
+    )
 
   LaunchedEffect(Unit) {
     launch {
-      logoAlpha.animateTo(1f, animationSpec = tween(420, easing = FastOutSlowInEasing))
+      logoAlpha.animateTo(1f, animationSpec = tween(700, easing = FastOutSlowInEasing))
     }
     launch {
       logoScale.animateTo(
+        1f,
+        animationSpec =
+          spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessVeryLow,
+          ),
+      )
+    }
+    delay(450L)
+    launch {
+      titleAlpha.animateTo(1f, animationSpec = tween(700))
+    }
+    launch {
+      titleOffsetY.animateTo(0f, animationSpec = tween(700, easing = FastOutSlowInEasing))
+    }
+    delay(350L)
+    launch {
+      barWidthFactor.animateTo(1f, animationSpec = tween(750, easing = FastOutSlowInEasing))
+    }
+    delay(400L)
+    launch {
+      messageAlpha.animateTo(1f, animationSpec = tween(650))
+    }
+    launch {
+      messageOffsetY.animateTo(0f, animationSpec = tween(650, easing = FastOutSlowInEasing))
+    }
+    delay(350L)
+    launch {
+      buttonAlpha.animateTo(1f, animationSpec = tween(600))
+    }
+    launch {
+      buttonScale.animateTo(
         1f,
         animationSpec =
           spring(
@@ -81,25 +143,9 @@ fun PrBotSplashOverlay(
           ),
       )
     }
-    delay(220L)
     launch {
-      titleAlpha.animateTo(1f, animationSpec = tween(450))
+      creditAlpha.animateTo(1f, animationSpec = tween(650))
     }
-    launch {
-      titleOffsetY.animateTo(0f, animationSpec = tween(450, easing = FastOutSlowInEasing))
-    }
-    delay(180L)
-    launch {
-      barWidthFactor.animateTo(1f, animationSpec = tween(480, easing = FastOutSlowInEasing))
-    }
-    launch {
-      creditAlpha.animateTo(1f, animationSpec = tween(500))
-    }
-    launch {
-      creditOffsetY.animateTo(0f, animationSpec = tween(500, easing = FastOutSlowInEasing))
-    }
-    delay(1250L)
-    onSplashFinished()
   }
 
   AnimatedVisibility(
@@ -116,11 +162,11 @@ fun PrBotSplashOverlay(
                 Brush.radialGradient(
                   colors =
                     listOf(
-                      ElectricOrange.copy(alpha = 0.24f * logoAlpha.value),
+                      ElectricOrange.copy(alpha = 0.25f * logoAlpha.value),
                       Color.Transparent,
                     ),
-                  center = Offset(size.width * 0.5f, size.height * 0.43f),
-                  radius = size.width * 0.58f,
+                  center = Offset(size.width * 0.5f, size.height * 0.39f),
+                  radius = size.width * 0.56f * glowPulse,
                 ),
             )
           }
@@ -129,23 +175,23 @@ fun PrBotSplashOverlay(
           .padding(horizontal = 24.dp),
     ) {
       Column(
-        modifier = Modifier.align(Alignment.Center).offset(y = (-20).dp),
+        modifier = Modifier.align(Alignment.Center).offset(y = (-42).dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
       ) {
         Box(
           modifier =
-            Modifier.size(104.dp)
+            Modifier.size(110.dp)
               .scale(logoScale.value)
               .alpha(logoAlpha.value)
-              .clip(RoundedCornerShape(28.dp))
+              .clip(RoundedCornerShape(30.dp))
               .border(
                 width = 1.5.dp,
                 brush =
                   Brush.linearGradient(
-                    colors = listOf(ElectricOrange, WarmAmber.copy(alpha = 0.45f)),
+                    colors = listOf(ElectricOrange, WarmAmber.copy(alpha = 0.5f)),
                   ),
-                shape = RoundedCornerShape(28.dp),
+                shape = RoundedCornerShape(30.dp),
               ),
           contentAlignment = Alignment.Center,
         ) {
@@ -156,14 +202,14 @@ fun PrBotSplashOverlay(
           )
         }
 
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(26.dp))
 
         Text(
           text = "PR BOT",
           fontFamily = SpaceGroteskFontFamily,
           fontWeight = FontWeight.Bold,
-          fontSize = 40.sp,
-          letterSpacing = 3.sp,
+          fontSize = 42.sp,
+          letterSpacing = 3.5.sp,
           color = TextPrimary,
           modifier =
             Modifier.offset { IntOffset(0, titleOffsetY.value.toInt()) }
@@ -175,8 +221,8 @@ fun PrBotSplashOverlay(
 
         Box(
           modifier =
-            Modifier.width((96f * barWidthFactor.value).dp)
-              .height(3.dp)
+            Modifier.width((108f * barWidthFactor.value).dp)
+              .height(3.5.dp)
               .clip(CircleShape)
               .background(
                 Brush.horizontalGradient(
@@ -198,17 +244,61 @@ fun PrBotSplashOverlay(
       Column(
         modifier =
           Modifier.align(Alignment.BottomCenter)
-            .padding(bottom = 28.dp)
-            .offset { IntOffset(0, creditOffsetY.value.toInt()) }
-            .alpha(creditAlpha.value),
+            .widthIn(max = 460.dp)
+            .fillMaxWidth()
+            .padding(bottom = 26.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp),
       ) {
+        Text(
+          text = "Nomeko gratosy pr lesany de mba manomeza gratosy",
+          style = MaterialTheme.typography.bodyLarge,
+          fontWeight = FontWeight.SemiBold,
+          color = AlertRed,
+          textAlign = TextAlign.Center,
+          modifier =
+            Modifier.offset { IntOffset(0, messageOffsetY.value.toInt()) }
+              .alpha(messageAlpha.value)
+              .testTag("splash_red_message"),
+        )
+
+        Button(
+          onClick = onSplashFinished,
+          enabled = buttonAlpha.value > 0.3f,
+          colors =
+            ButtonDefaults.buttonColors(
+              containerColor = ElectricOrange,
+              contentColor = Color.White,
+              disabledContainerColor = ElectricOrange.copy(alpha = 0.5f),
+              disabledContentColor = Color.White.copy(alpha = 0.7f),
+            ),
+          shape = RoundedCornerShape(16.dp),
+          modifier =
+            Modifier.fillMaxWidth()
+              .height(54.dp)
+              .scale(buttonScale.value)
+              .alpha(buttonAlpha.value)
+              .testTag("enter_bot_button"),
+        ) {
+          Text(
+            text = "Entrer dans le bot",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+          )
+          Spacer(Modifier.width(8.dp))
+          Icon(
+            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+            contentDescription = null,
+            modifier = Modifier.size(20.dp),
+          )
+        }
+
         Text(
           text = "Développé par Joh Nah",
           style = MaterialTheme.typography.labelLarge,
           color = TextSecondary,
           letterSpacing = 0.6.sp,
-          modifier = Modifier.testTag("splash_developer_credit"),
+          modifier = Modifier.alpha(creditAlpha.value).testTag("splash_developer_credit"),
         )
       }
     }

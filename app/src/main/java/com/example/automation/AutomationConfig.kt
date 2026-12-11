@@ -20,6 +20,6 @@ object AutomationConfig {
   const val COOLDOWN_DURATION_MS = 35L * 60L * 1000L // 35 minutes
   const val POST_VERIFY_WAIT_MS = 5_000L // 5 seconds
   const val ACTION_COOLDOWN_MS = 1_600L // Debounce between automated actions
-  const val STEP_POLL_INTERVAL_MS = 850L
+  const val STEP_POLL_INTERVAL_MS = 1_150L // >= 1s to respect Android takeScreenshot rate limit
   const val TAP_GESTURE_DURATION_MS = 65L
 }

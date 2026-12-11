@@ -21,6 +21,7 @@ data class PersistedSettings(
   val maxLoopsPerCycle: Int = AutomationConfig.DEFAULT_MAX_LOOPS_PER_CYCLE,
   val preferredBrowserPackage: String = AutomationConfig.CHROME_PACKAGE,
   val showOverlayWhenIdle: Boolean = true,
+  val ocrEnabled: Boolean = true,
 )
 
 class AutomationRepository(private val context: Context) {
@@ -33,6 +34,7 @@ class AutomationRepository(private val context: Context) {
     val MAX_LOOPS_PER_CYCLE = intPreferencesKey("max_loops_per_cycle")
     val PREFERRED_BROWSER = stringPreferencesKey("preferred_browser")
     val SHOW_OVERLAY_WHEN_IDLE = booleanPreferencesKey("show_overlay_when_idle")
+    val OCR_ENABLED = booleanPreferencesKey("ocr_enabled")
   }
 
   val settingsFlow: Flow<PersistedSettings> =
@@ -45,6 +47,7 @@ class AutomationRepository(private val context: Context) {
         maxLoopsPerCycle = prefs[Keys.MAX_LOOPS_PER_CYCLE] ?: AutomationConfig.DEFAULT_MAX_LOOPS_PER_CYCLE,
         preferredBrowserPackage = prefs[Keys.PREFERRED_BROWSER] ?: AutomationConfig.CHROME_PACKAGE,
         showOverlayWhenIdle = prefs[Keys.SHOW_OVERLAY_WHEN_IDLE] ?: true,
+        ocrEnabled = prefs[Keys.OCR_ENABLED] ?: true,
       )
     }
 
@@ -66,11 +69,13 @@ class AutomationRepository(private val context: Context) {
     maxLoopsPerCycle: Int,
     preferredBrowserPackage: String,
     showOverlayWhenIdle: Boolean,
+    ocrEnabled: Boolean,
   ) {
     context.dataStore.edit { prefs ->
       prefs[Keys.MAX_LOOPS_PER_CYCLE] = maxLoopsPerCycle.coerceIn(1, 200)
       prefs[Keys.PREFERRED_BROWSER] = preferredBrowserPackage
       prefs[Keys.SHOW_OVERLAY_WHEN_IDLE] = showOverlayWhenIdle
+      prefs[Keys.OCR_ENABLED] = ocrEnabled
     }
   }
 
