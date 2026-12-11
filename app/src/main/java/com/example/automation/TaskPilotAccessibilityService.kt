@@ -85,9 +85,11 @@ class TaskPilotAccessibilityService :
     verifiedThisTask = false
     verifyTapRetries = 0
     waitingReasonCount = 0
+    activeDetectedBrowserPkg = null
 
+    val preferred = AutomationCoordinator.state.value.preferredBrowserPackage
     val currentPkg = findTargetWindowRoot()?.packageName?.toString().orEmpty()
-    if (currentPkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+    if (AutomationConfig.isPackageInPreferredFamily(currentPkg, preferred)) {
       activeDetectedBrowserPkg = currentPkg
     } else {
       launchBrowserToTasksUrl()
@@ -104,6 +106,7 @@ class TaskPilotAccessibilityService :
   override fun onStopRequested() {
     automationLoopJob?.cancel()
     automationLoopJob = null
+    activeDetectedBrowserPkg = null
     verifiedThisTask = false
     verifyTapRetries = 0
   }
@@ -532,8 +535,11 @@ class TaskPilotAccessibilityService :
   }
 
   private fun launchBrowserToTasksUrl() {
-    val preferred = activeDetectedBrowserPkg ?: AutomationCoordinator.state.value.preferredBrowserPackage
+    val preferred = AutomationCoordinator.state.value.preferredBrowserPackage
     val targetPkg = resolveInstalledBrowserPackage(preferred)
+    val browserName = AutomationConfig.displayNameForPackage(targetPkg ?: preferred)
+    AutomationCoordinator.log(LogLevel.INFO, "Ouverture de $browserName → pr.social/tasks")
+
     val intent =
       Intent(Intent.ACTION_VIEW, Uri.parse(AutomationConfig.TARGET_TASKS_URL)).apply {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -563,15 +569,7 @@ class TaskPilotAccessibilityService :
   }
 
   private fun resolveInstalledBrowserPackage(preferred: String): String? {
-    val candidates =
-      listOf(
-        preferred,
-        AutomationConfig.CHROME_PACKAGE,
-        AutomationConfig.BRAVE_PACKAGE,
-      ).distinct()
-    return candidates.firstOrNull { pkg ->
-      packageManager.getLaunchIntentForPackage(pkg) != null
-    }
+    return AutomationConfig.resolveBrowserPackage(applicationContext, preferred)
   }
 
   private fun performCalibratedClick(

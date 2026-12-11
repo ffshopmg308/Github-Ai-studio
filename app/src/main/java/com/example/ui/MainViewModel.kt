@@ -72,10 +72,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   fun openBrowserPreview(context: Context) {
     val preferred = state.value.preferredBrowserPackage
-    val targetPkg =
-      listOf(preferred, AutomationConfig.CHROME_PACKAGE, AutomationConfig.BRAVE_PACKAGE)
-        .distinct()
-        .firstOrNull { context.packageManager.getLaunchIntentForPackage(it) != null }
+    val targetPkg = AutomationConfig.resolveBrowserPackage(context, preferred)
 
     val intent =
       Intent(Intent.ACTION_VIEW, Uri.parse(AutomationConfig.TARGET_TASKS_URL)).apply {

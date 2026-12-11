@@ -80,6 +80,7 @@ fun TaskPilotDashboard(viewModel: MainViewModel) {
     topBar = {
       TopAppBar(
         title = {
+          val browserName = AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)
           Column {
             Text(
               text = "PR BOT",
@@ -87,13 +88,14 @@ fun TaskPilotDashboard(viewModel: MainViewModel) {
               color = MaterialTheme.colorScheme.onBackground,
             )
             Text(
-              text = "Pilote Chrome • pr.social/tasks",
+              text = "Pilote $browserName • pr.social/tasks",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
         },
         actions = {
+          val browserName = AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)
           FilledTonalButton(
             onClick = { viewModel.openBrowserPreview(context) },
             colors =
@@ -106,11 +108,11 @@ fun TaskPilotDashboard(viewModel: MainViewModel) {
           ) {
             Icon(
               imageVector = Icons.Rounded.OpenInBrowser,
-              contentDescription = "Ouvrir Chrome",
+              contentDescription = "Ouvrir $browserName",
               modifier = Modifier.size(18.dp),
             )
             Spacer(Modifier.width(6.dp))
-            Text("Chrome", style = MaterialTheme.typography.labelLarge)
+            Text(browserName, style = MaterialTheme.typography.labelLarge)
           }
         },
         colors = TopAppBarDefaults.topAppBarColors(containerColor = ObsidianBg),
