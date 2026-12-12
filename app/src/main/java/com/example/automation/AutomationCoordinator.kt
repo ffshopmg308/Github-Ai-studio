@@ -31,9 +31,12 @@ object AutomationCoordinator {
   }
 
   fun init(context: Context) {
+    val appCtx = context.applicationContext
+    val igLiteInstalled = AutomationConfig.isInstagramLiteInstalled(appCtx)
+    _state.update { it.copy(isInstagramLiteInstalled = igLiteInstalled) }
     if (initialized) return
     initialized = true
-    val repo = AutomationRepository(context.applicationContext)
+    val repo = AutomationRepository(appCtx)
     repository = repo
     scope.launch {
       val saved = repo.settingsFlow.first()
@@ -47,17 +50,24 @@ object AutomationCoordinator {
           maxLoopsPerCycle = saved.maxLoopsPerCycle,
           preferredBrowserPackage = saved.preferredBrowserPackage,
           showOverlayWhenIdle = saved.showOverlayWhenIdle,
-          ocrEnabled = saved.ocrEnabled,
+          ocrEnabled = if (it.isOcrSupportedOnDevice) saved.ocrEnabled else false,
           humanModeEnabled = saved.humanModeEnabled,
+          useInstagramLiteIfAvailable = saved.useInstagramLiteIfAvailable,
+          navigationReturnMode = saved.navigationReturnMode,
         )
       }
     }
   }
 
+  fun refreshDeviceEnvironment(context: Context) {
+    val igLiteInstalled = AutomationConfig.isInstagramLiteInstalled(context.applicationContext)
+    _state.update { it.copy(isInstagramLiteInstalled = igLiteInstalled) }
+  }
+
   fun attachService(bridge: ServiceControlBridge) {
     serviceBridge = bridge
     _state.update { it.copy(isAccessibilityEnabled = true) }
-    log(LogLevel.INFO, "Service d'accessibilité connecté.")
+    log(LogLevel.INFO, "Service d'accessibilité connecté (${AutomationConfig.androidCompatibilitySummary()}).")
   }
 
   fun detachService() {
@@ -95,16 +105,7 @@ object AutomationCoordinator {
         showOverlayWhenIdle = false,
       )
     }
-    scope.launch {
-      val s = _state.value
-      repository?.savePreferences(
-        maxLoopsPerCycle = s.maxLoopsPerCycle,
-        preferredBrowserPackage = s.preferredBrowserPackage,
-        showOverlayWhenIdle = false,
-        ocrEnabled = s.ocrEnabled,
-        humanModeEnabled = s.humanModeEnabled,
-      )
-    }
+    persistPreferences()
     serviceBridge?.onRefreshOverlayRequested()
     log(LogLevel.INFO, "Menu flottant fermé (réactivable depuis le tableau de bord).")
   }
@@ -116,16 +117,7 @@ object AutomationCoordinator {
         showOverlayWhenIdle = true,
       )
     }
-    scope.launch {
-      val s = _state.value
-      repository?.savePreferences(
-        maxLoopsPerCycle = s.maxLoopsPerCycle,
-        preferredBrowserPackage = s.preferredBrowserPackage,
-        showOverlayWhenIdle = true,
-        ocrEnabled = s.ocrEnabled,
-        humanModeEnabled = s.humanModeEnabled,
-      )
-    }
+    persistPreferences()
     serviceBridge?.onRefreshOverlayRequested()
   }
 
@@ -146,7 +138,7 @@ object AutomationCoordinator {
         phase = AutomationPhase.OPENING_CHROME,
       )
     }
-    log(LogLevel.INFO, "Démarrage de l'automatisation (cycle max ${current.maxLoopsPerCycle} boucles).")
+    log(LogLevel.INFO, "Démarrage (boucle ${current.currentCycleLoops}/${current.maxLoopsPerCycle} tâches vérifiées).")
     serviceBridge?.onStartRequested()
   }
 
@@ -225,6 +217,9 @@ object AutomationCoordinator {
     _state.update { it.copy(cooldownRemainingMs = remainingMs.coerceAtLeast(0L)) }
   }
 
+  /**
+   * Only verified tasks increment currentCycleLoops (1/50 -> 50/50).
+   */
   fun recordVerifiedTask() {
     _state.update {
       val added = if (it.pendingRewardUsd > 0.0) it.pendingRewardUsd else 0.0
@@ -238,11 +233,13 @@ object AutomationCoordinator {
     persistStats()
   }
 
+  /**
+   * "Toutes les places sont prises" increments skippedFullCount only — NOT currentCycleLoops.
+   */
   fun recordSkippedFullTask() {
     _state.update {
       it.copy(
         skippedFullCount = it.skippedFullCount + 1,
-        currentCycleLoops = it.currentCycleLoops + 1,
         pendingRewardUsd = 0.0,
       )
     }
@@ -280,6 +277,8 @@ object AutomationCoordinator {
     showOverlayWhenIdle: Boolean = _state.value.showOverlayWhenIdle,
     ocrEnabled: Boolean = _state.value.ocrEnabled,
     humanModeEnabled: Boolean = _state.value.humanModeEnabled,
+    useInstagramLiteIfAvailable: Boolean = _state.value.useInstagramLiteIfAvailable,
+    navigationReturnMode: NavigationReturnMode = _state.value.navigationReturnMode,
   ) {
     _state.update {
       it.copy(
@@ -287,19 +286,13 @@ object AutomationCoordinator {
         preferredBrowserPackage = preferredBrowserPackage,
         showOverlayWhenIdle = showOverlayWhenIdle,
         isHudClosedByUser = if (showOverlayWhenIdle) false else it.isHudClosedByUser,
-        ocrEnabled = ocrEnabled,
+        ocrEnabled = if (it.isOcrSupportedOnDevice) ocrEnabled else false,
         humanModeEnabled = humanModeEnabled,
+        useInstagramLiteIfAvailable = useInstagramLiteIfAvailable,
+        navigationReturnMode = navigationReturnMode,
       )
     }
-    scope.launch {
-      repository?.savePreferences(
-        maxLoopsPerCycle = _state.value.maxLoopsPerCycle,
-        preferredBrowserPackage = _state.value.preferredBrowserPackage,
-        showOverlayWhenIdle = _state.value.showOverlayWhenIdle,
-        ocrEnabled = _state.value.ocrEnabled,
-        humanModeEnabled = _state.value.humanModeEnabled,
-      )
-    }
+    persistPreferences()
   }
 
   fun resetStats() {
@@ -328,6 +321,21 @@ object AutomationCoordinator {
     _state.update { state ->
       val updated = (listOf(entry) + state.logs).take(60)
       state.copy(logs = updated, hudTelemetry = message)
+    }
+  }
+
+  private fun persistPreferences() {
+    val s = _state.value
+    scope.launch {
+      repository?.savePreferences(
+        maxLoopsPerCycle = s.maxLoopsPerCycle,
+        preferredBrowserPackage = s.preferredBrowserPackage,
+        showOverlayWhenIdle = s.showOverlayWhenIdle,
+        ocrEnabled = s.ocrEnabled,
+        humanModeEnabled = s.humanModeEnabled,
+        useInstagramLiteIfAvailable = s.useInstagramLiteIfAvailable,
+        navigationReturnMode = s.navigationReturnMode,
+      )
     }
   }
 

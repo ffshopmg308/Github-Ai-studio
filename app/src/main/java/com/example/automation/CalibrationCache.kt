@@ -45,9 +45,14 @@ object CalibrationCache {
     cacheHitCount++
   }
 
-  fun matchesOrangeBand(cachedPoint: Pair<Int, Int>?, orangeBandCenterY: Int): Boolean {
+  fun matchesOrangeBand(
+    cachedPoint: Pair<Int, Int>?,
+    orangeBandCenterY: Int,
+    screenHeight: Int = 2400,
+  ): Boolean {
     val cached = cachedPoint ?: return false
-    return abs(cached.second - orangeBandCenterY) <= 60
+    val tolerance = (screenHeight * 0.028f).toInt().coerceAtLeast(32)
+    return abs(cached.second - orangeBandCenterY) <= tolerance
   }
 
   fun clear() {

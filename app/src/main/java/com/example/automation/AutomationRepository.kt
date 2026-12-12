@@ -23,8 +23,10 @@ data class PersistedSettings(
   val maxLoopsPerCycle: Int = AutomationConfig.DEFAULT_MAX_LOOPS_PER_CYCLE,
   val preferredBrowserPackage: String = AutomationConfig.CHROME_PACKAGE,
   val showOverlayWhenIdle: Boolean = true,
-  val ocrEnabled: Boolean = true,
+  val ocrEnabled: Boolean = AutomationConfig.isOcrSupportedOnDevice(),
   val humanModeEnabled: Boolean = true,
+  val useInstagramLiteIfAvailable: Boolean = true,
+  val navigationReturnMode: NavigationReturnMode = NavigationReturnMode.THREE_BUTTON_RECENTS,
 )
 
 class AutomationRepository(private val context: Context) {
@@ -40,10 +42,16 @@ class AutomationRepository(private val context: Context) {
     val SHOW_OVERLAY_WHEN_IDLE = booleanPreferencesKey("show_overlay_when_idle")
     val OCR_ENABLED = booleanPreferencesKey("ocr_enabled")
     val HUMAN_MODE_ENABLED = booleanPreferencesKey("human_mode_enabled")
+    val USE_INSTAGRAM_LITE = booleanPreferencesKey("use_instagram_lite")
+    val NAVIGATION_RETURN_MODE = stringPreferencesKey("navigation_return_mode")
   }
 
   val settingsFlow: Flow<PersistedSettings> =
     context.dataStore.data.map { prefs ->
+      val savedNav = prefs[Keys.NAVIGATION_RETURN_MODE]
+      val navMode =
+        NavigationReturnMode.entries.firstOrNull { it.name == savedNav }
+          ?: NavigationReturnMode.THREE_BUTTON_RECENTS
       PersistedSettings(
         verifiedCount = prefs[Keys.VERIFIED_COUNT] ?: 0,
         currentCycleLoops = prefs[Keys.CURRENT_CYCLE_LOOPS] ?: 0,
@@ -53,8 +61,12 @@ class AutomationRepository(private val context: Context) {
         maxLoopsPerCycle = prefs[Keys.MAX_LOOPS_PER_CYCLE] ?: AutomationConfig.DEFAULT_MAX_LOOPS_PER_CYCLE,
         preferredBrowserPackage = prefs[Keys.PREFERRED_BROWSER] ?: AutomationConfig.CHROME_PACKAGE,
         showOverlayWhenIdle = prefs[Keys.SHOW_OVERLAY_WHEN_IDLE] ?: true,
-        ocrEnabled = prefs[Keys.OCR_ENABLED] ?: true,
+        ocrEnabled =
+          if (AutomationConfig.isOcrSupportedOnDevice()) (prefs[Keys.OCR_ENABLED] ?: true)
+          else false,
         humanModeEnabled = prefs[Keys.HUMAN_MODE_ENABLED] ?: true,
+        useInstagramLiteIfAvailable = prefs[Keys.USE_INSTAGRAM_LITE] ?: true,
+        navigationReturnMode = navMode,
       )
     }
 
@@ -80,6 +92,8 @@ class AutomationRepository(private val context: Context) {
     showOverlayWhenIdle: Boolean,
     ocrEnabled: Boolean,
     humanModeEnabled: Boolean,
+    useInstagramLiteIfAvailable: Boolean,
+    navigationReturnMode: NavigationReturnMode,
   ) {
     context.dataStore.edit { prefs ->
       prefs[Keys.MAX_LOOPS_PER_CYCLE] = maxLoopsPerCycle.coerceIn(1, 200)
@@ -87,6 +101,8 @@ class AutomationRepository(private val context: Context) {
       prefs[Keys.SHOW_OVERLAY_WHEN_IDLE] = showOverlayWhenIdle
       prefs[Keys.OCR_ENABLED] = ocrEnabled
       prefs[Keys.HUMAN_MODE_ENABLED] = humanModeEnabled
+      prefs[Keys.USE_INSTAGRAM_LITE] = useInstagramLiteIfAvailable
+      prefs[Keys.NAVIGATION_RETURN_MODE] = navigationReturnMode.name
     }
   }
 

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -20,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -37,6 +39,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -48,17 +53,22 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.automation.AutomationConfig
 import com.example.automation.AutomationPhase
 import com.example.automation.AutomationState
+import com.example.automation.NavigationReturnMode
 import com.example.ui.theme.AlertRed
 import com.example.ui.theme.ElectricOrange
 import com.example.ui.theme.ObsidianBg
@@ -73,6 +83,7 @@ import com.example.ui.theme.WarmAmber
 fun TaskPilotDashboard(viewModel: MainViewModel) {
   val state by viewModel.state.collectAsStateWithLifecycle()
   val context = LocalContext.current
+  var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
   Scaffold(
     containerColor = ObsidianBg,
@@ -91,6 +102,8 @@ fun TaskPilotDashboard(viewModel: MainViewModel) {
               text = "Pilote $browserName • pr.social/tasks",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
             )
           }
         },
@@ -112,75 +125,127 @@ fun TaskPilotDashboard(viewModel: MainViewModel) {
               modifier = Modifier.size(18.dp),
             )
             Spacer(Modifier.width(6.dp))
-            Text(browserName, style = MaterialTheme.typography.labelLarge)
+            Text(browserName, style = MaterialTheme.typography.labelLarge, maxLines = 1)
           }
         },
         colors = TopAppBarDefaults.topAppBarColors(containerColor = ObsidianBg),
       )
+    },
+    bottomBar = {
+      NavigationBar(
+        containerColor = SlateSurface,
+        windowInsets = WindowInsets.navigationBars,
+      ) {
+        NavigationBarItem(
+          selected = selectedTab == 0,
+          onClick = { selectedTab = 0 },
+          icon = { Icon(Icons.Rounded.Tune, contentDescription = "Contrôle") },
+          label = { Text("Contrôle") },
+          colors =
+            NavigationBarItemDefaults.colors(
+              selectedIconColor = ElectricOrange,
+              selectedTextColor = ElectricOrange,
+              indicatorColor = ElectricOrange.copy(alpha = 0.16f),
+              unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+              unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            ),
+          modifier = Modifier.testTag("tab_control"),
+        )
+        NavigationBarItem(
+          selected = selectedTab == 1,
+          onClick = { selectedTab = 1 },
+          icon = { Icon(Icons.Rounded.MenuBook, contentDescription = "Tutoriels") },
+          label = { Text("Tutoriels") },
+          colors =
+            NavigationBarItemDefaults.colors(
+              selectedIconColor = ElectricOrange,
+              selectedTextColor = ElectricOrange,
+              indicatorColor = ElectricOrange.copy(alpha = 0.16f),
+              unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+              unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            ),
+          modifier = Modifier.testTag("tab_tutorials"),
+        )
+      }
     },
   ) { innerPadding ->
     Box(
       modifier = Modifier.fillMaxSize().padding(innerPadding),
       contentAlignment = Alignment.TopCenter,
     ) {
-      LazyColumn(
-        modifier = Modifier.widthIn(max = 680.dp).fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-      ) {
-        item {
-          AccessibilityBannerCard(
-            isEnabled = state.isAccessibilityEnabled,
-            onEnableClick = { viewModel.openAccessibilitySettings(context) },
-          )
-        }
+      if (selectedTab == 1) {
+        TutorialsTabContent(
+          state = state,
+          onOpenAccessibilitySettings = { viewModel.openAccessibilitySettings(context) },
+          onOpenOverlaySettings = { viewModel.openOverlaySettings(context) },
+          onOpenSystemSettings = { viewModel.openSystemSettings(context) },
+        )
+      } else {
+        LazyColumn(
+          modifier = Modifier.widthIn(max = 680.dp).fillMaxSize(),
+          contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+          verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+          item { DeviceCompatibilityBannerCard(state = state) }
 
-        item {
-          OverlayPermissionBannerCard(
-            isGranted = state.isOverlayPermissionGranted,
-            onEnableClick = { viewModel.openOverlaySettings(context) },
-          )
-        }
-
-        item { HeroTelemetryCard(state = state) }
-
-        item {
-          ControlActionBar(
-            state = state,
-            onStart = { viewModel.startAutomation() },
-            onTogglePause = { viewModel.togglePause() },
-            onStop = { viewModel.stopAutomation() },
-          )
-        }
-
-        item { MetricsStrip(state = state) }
-
-        item { CalibratedPipelineCard(currentPhase = state.phase) }
-
-        item {
-          CalibrationSettingsCard(
-            state = state,
-            onSelectBrowser = { viewModel.selectBrowser(it) },
-            onToggleOverlay = { viewModel.setShowOverlayWhenIdle(it) },
-            onToggleOcr = { viewModel.setOcrEnabled(it) },
-            onToggleHumanMode = { viewModel.setHumanModeEnabled(it) },
-            onAdjustLoops = { viewModel.adjustMaxLoops(it) },
-            onResetStats = { viewModel.resetStats() },
-          )
-        }
-
-        item { LiveLogsCard(state = state) }
-
-        item {
-          Box(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-            contentAlignment = Alignment.Center,
-          ) {
-            Text(
-              text = "Développé par Joh Nah",
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
+          item {
+            AccessibilityBannerCard(
+              isEnabled = state.isAccessibilityEnabled,
+              onEnableClick = { viewModel.openAccessibilitySettings(context) },
             )
+          }
+
+          if (AutomationConfig.isOverlayPermissionSupported(state.androidSdkInt)) {
+            item {
+              OverlayPermissionBannerCard(
+                isGranted = state.isOverlayPermissionGranted,
+                onEnableClick = { viewModel.openOverlaySettings(context) },
+              )
+            }
+          }
+
+          item { HeroTelemetryCard(state = state) }
+
+          item {
+            ControlActionBar(
+              state = state,
+              onStart = { viewModel.startAutomation() },
+              onTogglePause = { viewModel.togglePause() },
+              onStop = { viewModel.stopAutomation() },
+            )
+          }
+
+          item { MetricsStrip(state = state) }
+
+          item { CalibratedPipelineCard(currentPhase = state.phase) }
+
+          item {
+            CalibrationSettingsCard(
+              state = state,
+              onSelectBrowser = { viewModel.selectBrowser(it) },
+              onSelectNavigationMode = { viewModel.setNavigationReturnMode(it) },
+              onToggleInstagramLite = { viewModel.setUseInstagramLiteIfAvailable(it) },
+              onToggleOverlay = { viewModel.setShowOverlayWhenIdle(it) },
+              onToggleOcr = { viewModel.setOcrEnabled(it) },
+              onToggleHumanMode = { viewModel.setHumanModeEnabled(it) },
+              onAdjustLoops = { viewModel.adjustMaxLoops(it) },
+              onResetStats = { viewModel.resetStats() },
+            )
+          }
+
+          item { LiveLogsCard(state = state) }
+
+          item {
+            Box(
+              modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+              contentAlignment = Alignment.Center,
+            ) {
+              Text(
+                text = "Développé par Joh Nah",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
           }
         }
       }
@@ -222,7 +287,7 @@ private fun ControlActionBar(
           modifier = Modifier.size(22.dp),
         )
         Spacer(Modifier.width(8.dp))
-        Text("Démarrer l'automatisation", fontWeight = FontWeight.Bold)
+        Text("Démarrer l'automatisation", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
       }
     } else {
       Button(
@@ -292,7 +357,7 @@ private fun CalibratedPipelineCard(currentPhase: AutomationPhase) {
           modifier = Modifier.size(20.dp),
         )
         Text(
-          text = "Séquence calibrée (1 tâche = 1 boucle)",
+          text = "Séquence calibrée (1 tâche vérifiée = 1 boucle)",
           style = MaterialTheme.typography.titleMedium,
           color = MaterialTheme.colorScheme.onSurface,
         )
@@ -302,8 +367,8 @@ private fun CalibratedPipelineCard(currentPhase: AutomationPhase) {
 
       PipelineStepRow(
         stepNumber = 1,
-        title = "Ouvrir Chrome → pr.social/tasks",
-        detail = "Lance Chrome et injecte https://pr.social/tasks",
+        title = "Ouvrir navigateur → pr.social/tasks",
+        detail = "Lance Brave ou Chrome selon votre sélection",
         isActive = currentPhase == AutomationPhase.OPENING_CHROME,
       )
       PipelineStepRow(
@@ -321,19 +386,19 @@ private fun CalibratedPipelineCard(currentPhase: AutomationPhase) {
       PipelineStepRow(
         stepNumber = 4,
         title = "Ouvrir le lien profil donné",
-        detail = "Ciblage gauche (évite l'icône copier à droite)",
+        detail = "Ciblage gauche (évite l'icône copier) → IG Lite ou navigateur",
         isActive = currentPhase == AutomationPhase.OPENING_PROFILE_LINK,
       )
       PipelineStepRow(
         stepNumber = 5,
         title = "Cliquer « Suivre » (haut du profil)",
-        detail = "Filtré au-dessus de « Suggestions », aligné avec Message",
+        detail = "Filtré au-dessus de « Suggestions », demi ou pleine largeur",
         isActive = currentPhase == AutomationPhase.FOLLOWING_PROFILE,
       )
       PipelineStepRow(
         stepNumber = 6,
-        title = "Vérifier « Suivre » → « Suivi(e) »",
-        detail = "Confirme l'état suivi avant de revenir sur Chrome",
+        title = "Vérifier « Suivi(e) » → Retour 3 boutons",
+        detail = "Passe par Récents (▢) vers Brave/Chrome après IG Lite/IG",
         isActive =
           currentPhase == AutomationPhase.VERIFYING_FOLLOWED ||
             currentPhase == AutomationPhase.RETURNING_TO_CHROME,
@@ -341,13 +406,13 @@ private fun CalibratedPipelineCard(currentPhase: AutomationPhase) {
       PipelineStepRow(
         stepNumber = 7,
         title = "Cliquer « Vérifier mon abonnement »",
-        detail = "Valide la tâche sur pr.social/tasks",
+        detail = "Uniquement après passage réel sur le profil",
         isActive = currentPhase == AutomationPhase.VERIFYING_SUBSCRIPTION,
       )
       PipelineStepRow(
         stepNumber = 8,
         title = "Attendre 5 s → « Tâche suivante »",
-        detail = "Ou clic direct si « Toutes les places sont prises »",
+        detail = "Les « Places prises » sont sautées sans compter dans la boucle",
         isActive =
           currentPhase == AutomationPhase.WAITING_POST_VERIFY ||
             currentPhase == AutomationPhase.CLICKING_NEXT_TASK ||
@@ -361,6 +426,8 @@ private fun CalibratedPipelineCard(currentPhase: AutomationPhase) {
 private fun CalibrationSettingsCard(
   state: AutomationState,
   onSelectBrowser: (String) -> Unit,
+  onSelectNavigationMode: (NavigationReturnMode) -> Unit,
+  onToggleInstagramLite: (Boolean) -> Unit,
   onToggleOverlay: (Boolean) -> Unit,
   onToggleOcr: (Boolean) -> Unit,
   onToggleHumanMode: (Boolean) -> Unit,
@@ -415,6 +482,74 @@ private fun CalibrationSettingsCard(
 
       HorizontalDivider(color = SlateBorder)
 
+      Text(
+        text = "Mode de retour (Navigation 3 boutons)",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+          selected = state.navigationReturnMode == NavigationReturnMode.THREE_BUTTON_RECENTS,
+          onClick = { onSelectNavigationMode(NavigationReturnMode.THREE_BUTTON_RECENTS) },
+          label = { Text("Récents (▢)", maxLines = 1) },
+          colors =
+            FilterChipDefaults.filterChipColors(
+              selectedContainerColor = ElectricOrange.copy(alpha = 0.2f),
+              selectedLabelColor = ElectricOrange,
+            ),
+          modifier = Modifier.testTag("nav_recents_chip"),
+        )
+        FilterChip(
+          selected = state.navigationReturnMode == NavigationReturnMode.THREE_BUTTON_BACK,
+          onClick = { onSelectNavigationMode(NavigationReturnMode.THREE_BUTTON_BACK) },
+          label = { Text("Retour (◁)", maxLines = 1) },
+          colors =
+            FilterChipDefaults.filterChipColors(
+              selectedContainerColor = ElectricOrange.copy(alpha = 0.2f),
+              selectedLabelColor = ElectricOrange,
+            ),
+          modifier = Modifier.testTag("nav_back_chip"),
+        )
+      }
+
+      HorizontalDivider(color = SlateBorder)
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = "Utiliser Instagram Lite (si installé)",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+          Text(
+            text =
+              if (state.isInstagramLiteInstalled) {
+                "Installé ✓ — suivi dans IG Lite puis retour par Applis récentes"
+              } else {
+                "Non installé — continuera dans le navigateur automatiquement"
+              },
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Switch(
+          checked = state.useInstagramLiteIfAvailable,
+          onCheckedChange = onToggleInstagramLite,
+          colors =
+            SwitchDefaults.colors(
+              checkedThumbColor = Color.White,
+              checkedTrackColor = ElectricOrange,
+            ),
+          modifier = Modifier.testTag("ig_lite_switch"),
+        )
+      }
+
+      HorizontalDivider(color = SlateBorder)
+
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -427,13 +562,19 @@ private fun CalibrationSettingsCard(
             color = MaterialTheme.colorScheme.onSurface,
           )
           Text(
-            text = "Lit le texte à l'écran et repère les boutons orange/bleu",
+            text =
+              if (state.isOcrSupportedOnDevice) {
+                "Lit le texte à l'écran et repère les boutons orange/bleu"
+              } else {
+                "Indisponible avant Android 11 (mode Arbre avancé actif)"
+              },
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
         }
         Switch(
-          checked = state.ocrEnabled,
+          checked = state.effectiveOcrEnabled,
+          enabled = state.isOcrSupportedOnDevice,
           onCheckedChange = onToggleOcr,
           colors =
             SwitchDefaults.colors(
@@ -484,12 +625,12 @@ private fun CalibrationSettingsCard(
       ) {
         Column(modifier = Modifier.weight(1f)) {
           Text(
-            text = "Boucles par cycle",
+            text = "Boucles par cycle (tâches vérifiées)",
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurface,
           )
           Text(
-            text = "Pause auto de 35 min après ${state.maxLoopsPerCycle} boucles",
+            text = "Pause auto de 35 min après ${state.maxLoopsPerCycle} tâches vérifiées",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )

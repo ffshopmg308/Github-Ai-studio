@@ -1,6 +1,14 @@
 # Historique des versions — PR BOT
 
-## v0.1.2 (Stable)
+## v0.1.3 (Stable)
+- Correctif critique sur le lien `www.instagram.com` et suppression de la vérification directe sans passage sur Instagram (plus de faux positifs « Suivi(e) » sur `pr.social/tasks`).
+- Ajout du support **Instagram Lite** avec retour par **navigation 3 boutons / Applications récentes (`▢`)** vers Brave ou Chrome selon le choix utilisateur (repli automatique vers le navigateur si Instagram Lite est absent).
+- Le compteur de boucle (`1/50`) compte désormais uniquement les tâches vérifiées (les « Places prises » ne comptent plus dans le cycle).
+- Adaptation automatique selon la version Android (**Mode Complet 11+** vs **Mode Compatibilité 8–10** avec arbre d'accessibilité approfondi) et dimensions d'écran réelles proportionnelles sur tout téléphone.
+- Protection renforcée contre les faux clics (bios, modales déjà ouvertes, clavier, zone du HUD).
+- Ajout d'un onglet **Tutoriels** complet directement dans l'application.
+
+## v0.1.2
 - Ajout du bouton de fermeture **`✕`** sur le menu flottant OSD (réactivable depuis l'app), plus affichage en direct des **GAINS ($ USD)**, du **TAUX de réussite (%)** et des hits d'auto-calibration (`⚡`).
 - Gestion sécurisée des pop-ups *« Ouvrir dans Instagram »* / *« Quitter Brave »* (sans jamais toucher *« Utiliser Instagram Lite »*) et mise en pause automatique sur alerte Instagram (*« Réessayer plus tard »*, *« Action bloquée »*, reconnexion).
 - Mode **anti-détection humain** (micro-variations de délais et de clics) et **cache d'auto-calibration** par session.

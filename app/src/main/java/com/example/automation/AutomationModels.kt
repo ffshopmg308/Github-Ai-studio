@@ -1,14 +1,16 @@
 package com.example.automation
 
+import android.os.Build
+
 enum class AutomationPhase(val label: String) {
   IDLE("En attente"),
-  OPENING_CHROME("Ouverture de Chrome"),
+  OPENING_CHROME("Ouverture du navigateur"),
   SELECTING_TASK("Sélection d'une tâche d'abonnement"),
   STARTING_TASK("Clic sur « Commencer »"),
   OPENING_PROFILE_LINK("Ouverture du lien profil"),
   FOLLOWING_PROFILE("Clic sur « Suivre » (profil)"),
   VERIFYING_FOLLOWED("Vérification « Suivi(e) »"),
-  RETURNING_TO_CHROME("Retour vers Chrome"),
+  RETURNING_TO_CHROME("Retour via Récents / 3 boutons"),
   VERIFYING_SUBSCRIPTION("Clic sur « Vérifier mon abonnement »"),
   WAITING_POST_VERIFY("Attente 5 s avant tâche suivante"),
   CLICKING_NEXT_TASK("Clic sur « Tâche suivante »"),
@@ -16,6 +18,17 @@ enum class AutomationPhase(val label: String) {
   COOLDOWN_PAUSE("Pause 35 min (50 boucles atteintes)"),
   PAUSED("En pause"),
   ERROR("Intervention requise"),
+}
+
+enum class NavigationReturnMode(val label: String, val description: String) {
+  THREE_BUTTON_RECENTS(
+    label = "Navigation 3 boutons (Récents)",
+    description = "Ouvre les Applis récentes (bouton ▢) et clique Brave/Chrome",
+  ),
+  THREE_BUTTON_BACK(
+    label = "Navigation 3 boutons (Retour)",
+    description = "Utilise le bouton Retour (◁) puis ramène le navigateur si besoin",
+  ),
 }
 
 enum class LogLevel {
@@ -37,6 +50,12 @@ data class AutomationState(
   val isPaused: Boolean = false,
   val isAccessibilityEnabled: Boolean = false,
   val isOverlayPermissionGranted: Boolean = false,
+  val androidSdkInt: Int = Build.VERSION.SDK_INT,
+  val androidRelease: String = Build.VERSION.RELEASE ?: "?",
+  val isOcrSupportedOnDevice: Boolean = AutomationConfig.isOcrSupportedOnDevice(),
+  val isInstagramLiteInstalled: Boolean = false,
+  val useInstagramLiteIfAvailable: Boolean = true,
+  val navigationReturnMode: NavigationReturnMode = NavigationReturnMode.THREE_BUTTON_RECENTS,
   val phase: AutomationPhase = AutomationPhase.IDLE,
   val verifiedCount: Int = 0,
   val currentCycleLoops: Int = 0,
@@ -51,7 +70,7 @@ data class AutomationState(
   val activeTargetHandle: String? = null,
   val preferredBrowserPackage: String = AutomationConfig.CHROME_PACKAGE,
   val showOverlayWhenIdle: Boolean = true,
-  val ocrEnabled: Boolean = true,
+  val ocrEnabled: Boolean = AutomationConfig.isOcrSupportedOnDevice(),
   val humanModeEnabled: Boolean = true,
   val isHudClosedByUser: Boolean = false,
   val hudTelemetry: String = "Prêt — en attente de démarrage",
@@ -65,4 +84,7 @@ data class AutomationState(
       val total = verifiedCount + skippedFullCount
       return if (total <= 0) 100 else ((verifiedCount * 100f) / total).toInt().coerceIn(0, 100)
     }
+
+  val effectiveOcrEnabled: Boolean
+    get() = isOcrSupportedOnDevice && ocrEnabled
 }

@@ -589,4 +589,108 @@ class NodeCalibratorTest {
 
     assertTrue(decision is ScreenDecision.AlertInstagramBlockedOrLogin)
   }
+
+  @Test
+  fun `pr social modal with Abonnement sur Instagram never triggers premature FollowVerified or Verify`() {
+    val nodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "Abonnement sur Instagram", top = 620, bottom = 690, clickable = false),
+        node(3, text = "Confirmez votre abonnement", top = 1100, bottom = 1160, clickable = false),
+        node(4, text = "www.instagram.com/noahjt0_", left = 90, top = 1280, right = 880, bottom = 1360),
+        node(5, text = "Vérifier mon abonnement", top = 1850, bottom = 1980),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapProfileLink)
+  }
+
+  @Test
+  fun `finds Instagram profile link on compact 720x1280 Android 8-10 screen`() {
+    val smallW = 720
+    val smallH = 1280
+    val nodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.android.chrome:id/url_bar", left = 40, top = 70, right = 680, bottom = 130),
+        node(2, text = "Confirmez votre abonnement", left = 40, top = 600, right = 680, bottom = 640, clickable = false),
+        node(3, text = "https://www.instagram.com/testuser", left = 48, top = 690, right = 600, bottom = 730),
+        node(4, text = "Vérifier mon abonnement", left = 40, top = 960, right = 680, bottom = 1040),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.CHROME_PACKAGE,
+        nodes = nodes,
+        screenWidth = smallW,
+        screenHeight = smallH,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapProfileLink)
+    val tap = decision as ScreenDecision.TapProfileLink
+    assertTrue(tap.tapX < (smallW * 0.68f).toInt())
+  }
+
+  @Test
+  fun `supports Instagram Lite profile follow and Recents browser card selection`() {
+    val igLiteNodes =
+      listOf(
+        node(1, text = "120 publications", left = 250, top = 420, right = 490, bottom = 465, clickable = false),
+        node(2, text = "540 followers", left = 530, top = 420, right = 760, bottom = 465, clickable = false),
+        node(3, text = "Suivre", left = 45, top = 620, right = 500, bottom = 700),
+      )
+    val followDecision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.INSTAGRAM_LITE_PACKAGE,
+        nodes = igLiteNodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+    assertTrue(followDecision is ScreenDecision.TapFollowButton)
+
+    val recentsNodes =
+      listOf(
+        node(1, text = "Instagram Lite", left = 100, top = 380, right = 420, bottom = 440, clickable = false),
+        node(2, text = "Brave", left = 540, top = 380, right = 880, bottom = 440, clickable = false),
+      )
+    val card =
+      NodeCalibrator.findBrowserInRecents(
+        nodes = recentsNodes,
+        preferredBrowserPackage = AutomationConfig.BRAVE_PACKAGE,
+        screenWidth = w,
+        screenHeight = h,
+      )
+    assertTrue(card != null)
+    assertEquals("Brave", card?.browserName)
+  }
+
+  @Test
+  fun `never taps background task row when modal text is already open`() {
+    val nodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "Abonnement sur Instagram", top = 700, bottom = 780),
+        node(3, text = "Confirmez votre abonnement", top = 1200, bottom = 1260, clickable = false),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.WaitingForScreen)
+  }
 }

@@ -3,6 +3,7 @@ package com.example.automation
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 
 object AutomationConfig {
   const val TARGET_TASKS_URL = "https://pr.social/tasks"
@@ -11,6 +12,9 @@ object AutomationConfig {
   const val BRAVE_BETA_PACKAGE = "com.brave.browser_beta"
   const val BRAVE_NIGHTLY_PACKAGE = "com.brave.browser_nightly"
   const val INSTAGRAM_PACKAGE = "com.instagram.android"
+  const val INSTAGRAM_LITE_PACKAGE = "com.instagram.lite"
+
+  val INSTAGRAM_PACKAGES = setOf(INSTAGRAM_PACKAGE, INSTAGRAM_LITE_PACKAGE)
 
   val CHROME_VARIANTS = listOf(CHROME_PACKAGE, "com.chrome.beta", "com.chrome.dev")
   val BRAVE_VARIANTS = listOf(BRAVE_PACKAGE, BRAVE_BETA_PACKAGE, BRAVE_NIGHTLY_PACKAGE)
@@ -23,10 +27,28 @@ object AutomationConfig {
   const val POST_VERIFY_WAIT_MS = 5_000L // 5 seconds
   const val ACTION_COOLDOWN_MS = 1_500L // Debounce between automated actions
   const val HUMAN_JITTER_MAX_MS = 650L // Random extra human-like delay
-  const val TAP_JITTER_X_PX = 7
-  const val TAP_JITTER_Y_PX = 4
   const val STEP_POLL_INTERVAL_MS = 1_150L // >= 1s to respect Android takeScreenshot rate limit
   const val TAP_GESTURE_DURATION_MS = 65L
+
+  fun isOcrSupportedOnDevice(sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
+    sdkInt >= Build.VERSION_CODES.R
+
+  fun isOverlayPermissionSupported(sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
+    sdkInt >= Build.VERSION_CODES.O
+
+  fun androidCompatibilitySummary(sdkInt: Int = Build.VERSION.SDK_INT, release: String = Build.VERSION.RELEASE): String {
+    return if (isOcrSupportedOnDevice(sdkInt)) {
+      "Android $release (API $sdkInt) • Mode Complet (Arbre + OCR + Couleur)"
+    } else {
+      "Android $release (API $sdkInt) • Mode Compatibilité (Arbre avancé)"
+    }
+  }
+
+  fun isInstagramLiteInstalled(context: Context): Boolean {
+    val pm = context.packageManager
+    val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/")).setPackage(INSTAGRAM_LITE_PACKAGE)
+    return pm.resolveActivity(viewIntent, 0) != null || pm.getLaunchIntentForPackage(INSTAGRAM_LITE_PACKAGE) != null
+  }
 
   fun isPackageInPreferredFamily(packageName: String, preferred: String): Boolean {
     return if (preferred == BRAVE_PACKAGE) {
@@ -40,6 +62,8 @@ object AutomationConfig {
     when (packageName) {
       in BRAVE_VARIANTS -> "Brave"
       in CHROME_VARIANTS -> "Chrome"
+      INSTAGRAM_LITE_PACKAGE -> "Instagram Lite"
+      INSTAGRAM_PACKAGE -> "Instagram"
       else -> "Navigateur"
     }
 

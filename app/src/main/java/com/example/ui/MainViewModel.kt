@@ -11,6 +11,7 @@ import androidx.lifecycle.AndroidViewModel
 import com.example.automation.AutomationConfig
 import com.example.automation.AutomationCoordinator
 import com.example.automation.AutomationState
+import com.example.automation.NavigationReturnMode
 import com.example.automation.TaskPilotAccessibilityService
 import kotlinx.coroutines.flow.StateFlow
 
@@ -26,7 +27,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   fun refreshAccessibilityStatus() {
     val app = getApplication<Application>()
     val enabled = isAccessibilityServiceEnabled(app)
-    val overlayGranted = Settings.canDrawOverlays(app)
+    val overlayGranted =
+      if (AutomationConfig.isOverlayPermissionSupported()) Settings.canDrawOverlays(app) else true
+    AutomationCoordinator.refreshDeviceEnvironment(app)
     AutomationCoordinator.setAccessibilityEnabled(enabled)
     AutomationCoordinator.setOverlayPermissionGranted(overlayGranted)
     if (enabled) {
@@ -53,6 +56,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   fun selectBrowser(packageName: String) {
     AutomationCoordinator.updatePreferences(preferredBrowserPackage = packageName)
+  }
+
+  fun setNavigationReturnMode(mode: NavigationReturnMode) {
+    AutomationCoordinator.updatePreferences(navigationReturnMode = mode)
+  }
+
+  fun setUseInstagramLiteIfAvailable(enabled: Boolean) {
+    AutomationCoordinator.updatePreferences(useInstagramLiteIfAvailable = enabled)
   }
 
   fun setShowOverlayWhenIdle(show: Boolean) {
@@ -100,6 +111,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
           }
         runCatching { context.startActivity(generic) }
       }
+  }
+
+  fun openSystemSettings(context: Context) {
+    val intent =
+      Intent(Settings.ACTION_SETTINGS).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+    runCatching { context.startActivity(intent) }
   }
 
   fun openBrowserPreview(context: Context) {

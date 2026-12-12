@@ -243,6 +243,69 @@ fun OverlayPermissionBannerCard(
 }
 
 @Composable
+fun DeviceCompatibilityBannerCard(state: AutomationState) {
+  val isFullMode = state.isOcrSupportedOnDevice
+  val accentColor = if (isFullMode) SkyCyan else WarmAmber
+
+  Surface(
+    shape = RoundedCornerShape(18.dp),
+    color = SlateSurface,
+    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    Column(
+      modifier = Modifier.padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Text(
+          text = "Android ${state.androidRelease} (API ${state.androidSdkInt})",
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.Bold,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+        Surface(
+          shape = CircleShape,
+          color = accentColor.copy(alpha = 0.14f),
+          border = BorderStroke(1.dp, accentColor.copy(alpha = 0.4f)),
+        ) {
+          Text(
+            text = if (isFullMode) "Mode Complet 11+" else "Compatibilité 8–10",
+            style = MaterialTheme.typography.labelSmall,
+            color = accentColor,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+          )
+        }
+      }
+      Text(
+        text =
+          if (isFullMode) {
+            "Arbre d'accessibilité + OCR ML Kit + détection couleur actifs sur cet appareil."
+          } else {
+            "OCR indisponible avant Android 11 : mode Arbre avancé activé. Installez Instagram Lite pour une fiabilité maximale sur Android 8–10."
+          },
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      Text(
+        text =
+          if (state.isInstagramLiteInstalled) {
+            "Instagram Lite : détecté ✓ (bascule via Applis récentes 3 boutons)"
+          } else {
+            "Instagram Lite : non installé (fonctionne directement dans le navigateur)"
+          },
+        style = MaterialTheme.typography.labelSmall,
+        color = if (state.isInstagramLiteInstalled) TelemetryGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+  }
+}
+
+@Composable
 fun HeroTelemetryCard(state: AutomationState) {
   val progress =
     (state.currentCycleLoops.toFloat() / state.maxLoopsPerCycle.coerceAtLeast(1).toFloat())

@@ -33,6 +33,9 @@ class OcrScreenRecognizer {
     screenWidth: Int,
     screenHeight: Int,
     hasFollowedCurrentTask: Boolean,
+    preferInstagramLite: Boolean = false,
+    isReturningViaRecents: Boolean = false,
+    preferredBrowserPackage: String = AutomationConfig.CHROME_PACKAGE,
     recentlyTappedFollow: Boolean = false,
     ignoreOverlayRect: Rect? = null,
   ): OcrAnalysisResult? {
@@ -41,17 +44,38 @@ class OcrScreenRecognizer {
     val bitmap = captureSoftwareBitmap(service) ?: return null
     return try {
       val visionText = recognizeText(bitmap) ?: return null
+      val actualW = bitmap.width.coerceAtLeast(screenWidth)
+      val actualH = bitmap.height.coerceAtLeast(screenHeight)
+      val pad = (actualW * 0.010f).toInt().coerceAtLeast(6)
       val paddedIgnore =
         ignoreOverlayRect?.let {
-          Rect(it.left - 10, it.top - 10, it.right + 10, it.bottom + 10)
+          Rect(it.left - pad, it.top - pad, it.right + pad, it.bottom + pad)
         }
       val ocrNodes =
         extractUiNodesFromOcr(
           visionText = visionText,
-          screenWidth = screenWidth,
-          screenHeight = screenHeight,
+          screenWidth = actualW,
+          screenHeight = actualH,
           ignoreRect = paddedIgnore,
         )
+
+      if (isReturningViaRecents) {
+        val recentsHit =
+          NodeCalibrator.findBrowserInRecents(
+            nodes = ocrNodes,
+            preferredBrowserPackage = preferredBrowserPackage,
+            screenWidth = actualW,
+            screenHeight = actualH,
+          )
+        if (recentsHit != null) {
+          return OcrAnalysisResult(
+            decision = recentsHit,
+            recognizedLineCount = ocrNodes.size,
+            orangeButtonY = null,
+          )
+        }
+      }
+
       val orangeBand = findOrangeActionButtonBand(bitmap, paddedIgnore)
       val decision =
         decideFromOcrAndColor(
@@ -59,9 +83,10 @@ class OcrScreenRecognizer {
           ocrNodes = ocrNodes,
           bitmap = bitmap,
           orangeBand = orangeBand,
-          screenWidth = screenWidth,
-          screenHeight = screenHeight,
+          screenWidth = actualW,
+          screenHeight = actualH,
           hasFollowedCurrentTask = hasFollowedCurrentTask,
+          preferInstagramLite = preferInstagramLite,
           recentlyTappedFollow = recentlyTappedFollow,
           ignoreRect = paddedIgnore,
         )
@@ -190,9 +215,16 @@ class OcrScreenRecognizer {
   private fun findOrangeActionButtonBand(bitmap: Bitmap, ignoreRect: Rect?): ButtonBand? {
     val w = bitmap.width
     val h = bitmap.height
-    val startY = (h * 0.65f).toInt()
-    val endY = (h * 0.91f).toInt()
-    val sampleXs = intArrayOf((w * 0.25f).toInt(), (w * 0.50f).toInt(), (w * 0.75f).toInt())
+    val startY = (h * 0.62f).toInt()
+    val endY = (h * 0.92f).toInt()
+    val sampleXs =
+      intArrayOf(
+        (w * 0.20f).toInt(),
+        (w * 0.35f).toInt(),
+        (w * 0.50f).toInt(),
+        (w * 0.65f).toInt(),
+        (w * 0.80f).toInt(),
+      )
 
     var bandStart = -1
     var bestBand: ButtonBand? = null
@@ -200,17 +232,20 @@ class OcrScreenRecognizer {
     var y = startY
     while (y < endY) {
       var orangeHits = 0
+      var visibleSamples = 0
       for (x in sampleXs) {
         if (ignoreRect?.contains(x, y) == true) continue
+        visibleSamples++
         if (isPrSocialOrange(bitmap.getPixel(x, y))) {
           orangeHits++
         }
       }
-      if (orangeHits >= 2) {
+      val minNeeded = if (visibleSamples >= 4) 4 else maxOf(2, visibleSamples - 1)
+      if (orangeHits >= minNeeded) {
         if (bandStart == -1) bandStart = y
       } else if (bandStart != -1) {
         val bandHeight = y - bandStart
-        if (bandHeight >= (h * 0.025f).toInt()) {
+        if (bandHeight >= (h * 0.024f).toInt()) {
           val candidate = ButtonBand(bandStart, y)
           if (bestBand == null || (candidate.bottom - candidate.top) > (bestBand.bottom - bestBand.top)) {
             bestBand = candidate
@@ -222,7 +257,7 @@ class OcrScreenRecognizer {
     }
     if (bandStart != -1) {
       val bandHeight = endY - bandStart
-      if (bandHeight >= (h * 0.025f).toInt()) {
+      if (bandHeight >= (h * 0.024f).toInt()) {
         val candidate = ButtonBand(bandStart, endY)
         if (bestBand == null || (candidate.bottom - candidate.top) > (bestBand.bottom - bestBand.top)) {
           bestBand = candidate
@@ -237,11 +272,6 @@ class OcrScreenRecognizer {
       get() = top + (bottom - top) / 2
   }
 
-  /**
-   * Detects the primary blue Instagram "Suivre" pill button in either:
-   * - Half-width layout ([6%..42%] width, next to "Contacter" / "Envoyer un message")
-   * - Full-width layout ([4%..85%] width, when no message button is present)
-   */
   private fun findInstagramBlueFollowButtonBand(
     bitmap: Bitmap,
     minY: Int,
@@ -252,7 +282,7 @@ class OcrScreenRecognizer {
     val h = bitmap.height
     val startY = minY.coerceIn(0, h - 1)
     val endY = maxY.coerceIn(startY, h - 1)
-    if (endY - startY < (h * 0.025f).toInt()) return null
+    if (endY - startY < (h * 0.022f).toInt()) return null
 
     val leftXs = intArrayOf((w * 0.07f).toInt(), (w * 0.12f).toInt(), (w * 0.17f).toInt())
     val midRightXs = intArrayOf((w * 0.34f).toInt(), (w * 0.39f).toInt())
@@ -297,7 +327,7 @@ class OcrScreenRecognizer {
         if (isFullWidthRow) fullWidthHits++
       } else if (bandStart != -1) {
         val bandHeight = y - bandStart
-        if (bandHeight >= (h * 0.022f).toInt() && bestBand == null) {
+        if (bandHeight >= (h * 0.020f).toInt() && bestBand == null) {
           bestBand = BlueButtonBand(bandStart, y, isFullWidth = fullWidthHits * 2 >= bandRows)
         }
         bandStart = -1
@@ -306,11 +336,34 @@ class OcrScreenRecognizer {
     }
     if (bandStart != -1) {
       val bandHeight = endY - bandStart
-      if (bandHeight >= (h * 0.022f).toInt() && bestBand == null) {
+      if (bandHeight >= (h * 0.020f).toInt() && bestBand == null) {
         bestBand = BlueButtonBand(bandStart, endY, isFullWidth = fullWidthHits * 2 >= bandRows.coerceAtLeast(1))
       }
     }
     return bestBand
+  }
+
+  private fun hasBluePillAroundPoint(bitmap: Bitmap, cx: Int, cy: Int): Boolean {
+    val w = bitmap.width
+    val h = bitmap.height
+    val dx = (w * 0.05f).toInt().coerceAtLeast(18)
+    val dy = (h * 0.008f).toInt().coerceAtLeast(8)
+    val sampleOffsets =
+      listOf(
+        -dx to 0,
+        dx to 0,
+        -dx to -dy,
+        dx to dy,
+        0 to -dy,
+        0 to dy,
+      )
+    var hits = 0
+    for ((ox, oy) in sampleOffsets) {
+      val px = (cx + ox).coerceIn(0, w - 1)
+      val py = (cy + oy).coerceIn(0, h - 1)
+      if (isInstagramBlue(bitmap.getPixel(px, py))) hits++
+    }
+    return hits >= 2
   }
 
   private fun hasFullWidthNeutralButtonBand(
@@ -323,7 +376,7 @@ class OcrScreenRecognizer {
     val h = bitmap.height
     val startY = minY.coerceIn(0, h - 1)
     val endY = maxY.coerceIn(startY, h - 1)
-    if (endY - startY < (h * 0.022f).toInt()) return false
+    if (endY - startY < (h * 0.020f).toInt()) return false
     val xs = intArrayOf((w * 0.08f).toInt(), (w * 0.14f).toInt(), (w * 0.74f).toInt(), (w * 0.80f).toInt())
     var consecutive = 0
     var y = startY
@@ -336,7 +389,7 @@ class OcrScreenRecognizer {
       }
       if (hits >= 3) {
         consecutive += 3
-        if (consecutive >= (h * 0.022f).toInt()) return true
+        if (consecutive >= (h * 0.020f).toInt()) return true
       } else {
         consecutive = 0
       }
@@ -376,6 +429,7 @@ class OcrScreenRecognizer {
     screenWidth: Int,
     screenHeight: Int,
     hasFollowedCurrentTask: Boolean,
+    preferInstagramLite: Boolean,
     recentlyTappedFollow: Boolean,
     ignoreRect: Rect?,
   ): ScreenDecision {
@@ -387,18 +441,31 @@ class OcrScreenRecognizer {
         screenWidth = screenWidth,
         screenHeight = screenHeight,
         hasFollowedCurrentTask = hasFollowedCurrentTask,
+        preferInstagramLite = preferInstagramLite,
       )
 
-    if (textDecision is ScreenDecision.TapFollowButton ||
-      textDecision is ScreenDecision.FollowVerified ||
+    val hasPrSocialModal = NodeCalibrator.hasPrSocialModalMarkers(ocrNodes)
+
+    if (textDecision is ScreenDecision.TapFollowButton) {
+      val alignedWithMsg =
+        ocrNodes.any {
+          val l = NodeCalibrator.normalize(it.text)
+          (l == "contacter" || l == "envoyer un message" || l == "message") &&
+            abs(it.bounds.centerY - textDecision.tapY) <= (screenHeight * 0.032f).toInt()
+        }
+      if (alignedWithMsg || hasBluePillAroundPoint(bitmap, textDecision.tapX, textDecision.tapY)) {
+        if (CalibrationCache.followButton?.let { abs(it.second - textDecision.tapY) <= (screenHeight * 0.032f).toInt() } == true) {
+          CalibrationCache.recordCacheHit()
+        }
+        return textDecision
+      }
+      // If textDecision was plain text inside a bio without blue pill or message button alignment, don't misclick!
+    }
+
+    if (textDecision is ScreenDecision.FollowVerified ||
       textDecision is ScreenDecision.TapOpenInInstagramPrompt ||
       textDecision is ScreenDecision.AlertInstagramBlockedOrLogin
     ) {
-      if (textDecision is ScreenDecision.TapFollowButton &&
-        CalibrationCache.followButton?.let { abs(it.second - textDecision.tapY) <= 75 } == true
-      ) {
-        CalibrationCache.recordCacheHit()
-      }
       return textDecision
     }
 
@@ -410,7 +477,7 @@ class OcrScreenRecognizer {
 
       when (textDecision) {
         is ScreenDecision.TapStartTask -> {
-          if (CalibrationCache.matchesOrangeBand(CalibrationCache.startButton, centeredY)) {
+          if (CalibrationCache.matchesOrangeBand(CalibrationCache.startButton, centeredY, screenHeight)) {
             CalibrationCache.recordCacheHit()
           }
           return textDecision.copy(
@@ -419,20 +486,23 @@ class OcrScreenRecognizer {
             rewardUsd = textDecision.rewardUsd ?: rewardUsd,
           )
         }
+        is ScreenDecision.TapProfileLink -> {
+          return textDecision.copy(rewardUsd = textDecision.rewardUsd ?: rewardUsd)
+        }
         is ScreenDecision.TapVerifySubscription -> {
-          if (CalibrationCache.matchesOrangeBand(CalibrationCache.verifyButton, centeredY)) {
+          if (CalibrationCache.matchesOrangeBand(CalibrationCache.verifyButton, centeredY, screenHeight)) {
             CalibrationCache.recordCacheHit()
           }
           return textDecision.copy(tapX = centeredX, tapY = centeredY)
         }
         is ScreenDecision.WaitAndTapNextTask -> {
-          if (CalibrationCache.matchesOrangeBand(CalibrationCache.nextTaskButton, centeredY)) {
+          if (CalibrationCache.matchesOrangeBand(CalibrationCache.nextTaskButton, centeredY, screenHeight)) {
             CalibrationCache.recordCacheHit()
           }
           return textDecision.copy(tapX = centeredX, tapY = centeredY)
         }
         is ScreenDecision.TapNextTaskImmediate -> {
-          if (CalibrationCache.matchesOrangeBand(CalibrationCache.nextTaskButton, centeredY)) {
+          if (CalibrationCache.matchesOrangeBand(CalibrationCache.nextTaskButton, centeredY, screenHeight)) {
             CalibrationCache.recordCacheHit()
           }
           return textDecision.copy(tapX = centeredX, tapY = centeredY)
@@ -448,7 +518,7 @@ class OcrScreenRecognizer {
             t.startsWith("@") &&
               t.length in 3..40 &&
               !t.contains(" ") &&
-              it.bounds.top in (screenHeight * 0.25f).toInt()..(screenHeight * 0.55f).toInt()
+              it.bounds.top in (screenHeight * 0.22f).toInt()..(screenHeight * 0.58f).toInt()
           }
           ?.text
           ?.trim()
@@ -476,7 +546,7 @@ class OcrScreenRecognizer {
           allText.contains("vérification prend généralement") ||
           allText.contains("ouvrir « mes tâches") ||
           (allText.contains("mes tâches") && allText.contains("tâche suivante")) ||
-          (CalibrationCache.matchesOrangeBand(CalibrationCache.nextTaskButton, centeredY) &&
+          (CalibrationCache.matchesOrangeBand(CalibrationCache.nextTaskButton, centeredY, screenHeight) &&
             allText.contains("vérification")) -> {
             CalibrationCache.recordCacheHit()
             return ScreenDecision.WaitAndTapNextTask(synthButton, centeredX, centeredY)
@@ -486,22 +556,17 @@ class OcrScreenRecognizer {
           allText.contains("le lien ne fonctionne pas") ||
           (allText.contains("en cours") && allText.contains("confirmez votre abonnement")) ||
           (hasFollowedCurrentTask &&
-            CalibrationCache.matchesOrangeBand(CalibrationCache.verifyButton, centeredY) &&
+            CalibrationCache.matchesOrangeBand(CalibrationCache.verifyButton, centeredY, screenHeight) &&
             (allText.contains("annuler") || allText.contains("confirmez"))) -> {
           if (!hasFollowedCurrentTask) {
             val linkNode =
               ocrNodes.firstOrNull {
                 val n = NodeCalibrator.normalize(it.text)
-                (n.contains("instagram.com") || n.contains("www.instagram") || n.contains("instagram.c")) &&
-                  !n.contains("abonnement sur instagram") &&
-                  it.bounds.top in (screenHeight * 0.35f).toInt()..(screenHeight * 0.72f).toInt()
+                NodeCalibrator.looksLikeInstagramUrlText(n) &&
+                  it.bounds.top in (screenHeight * 0.22f).toInt()..(orangeBand.top - (screenHeight * 0.02f).toInt())
               }
             if (linkNode != null) {
-              val calibratedX =
-                minOf(
-                  linkNode.bounds.centerX,
-                  linkNode.bounds.left + (linkNode.bounds.width * 0.35f).toInt(),
-                )
+              val calibratedX = NodeCalibrator.calibratedProfileLinkTapX(linkNode, screenWidth)
               return ScreenDecision.TapProfileLink(
                 node = linkNode,
                 tapX = calibratedX,
@@ -512,7 +577,7 @@ class OcrScreenRecognizer {
             }
             return ScreenDecision.WaitingForScreen("Attente du lien profil Instagram…")
           }
-          if (CalibrationCache.matchesOrangeBand(CalibrationCache.verifyButton, centeredY)) {
+          if (CalibrationCache.matchesOrangeBand(CalibrationCache.verifyButton, centeredY, screenHeight)) {
             CalibrationCache.recordCacheHit()
           }
           return ScreenDecision.TapVerifySubscription(synthButton, centeredX, centeredY)
@@ -522,9 +587,9 @@ class OcrScreenRecognizer {
           allText.contains("places restantes") ||
           (allText.contains("récompense") && allText.contains("confirmez votre abonnement")) ||
           (!hasFollowedCurrentTask &&
-            CalibrationCache.matchesOrangeBand(CalibrationCache.startButton, centeredY) &&
+            CalibrationCache.matchesOrangeBand(CalibrationCache.startButton, centeredY, screenHeight) &&
             (allText.contains("récompense") || allText.contains("places"))) -> {
-            if (CalibrationCache.matchesOrangeBand(CalibrationCache.startButton, centeredY)) {
+            if (CalibrationCache.matchesOrangeBand(CalibrationCache.startButton, centeredY, screenHeight)) {
               CalibrationCache.recordCacheHit()
             }
             return ScreenDecision.TapStartTask(synthButton, centeredX, centeredY, targetHandle, rewardUsd)
@@ -532,21 +597,22 @@ class OcrScreenRecognizer {
       }
     }
 
-    // 3. Instagram color + layout assisted detection (works in both Instagram app AND Brave WebView)
+    // 3. Instagram color + layout assisted detection (ONLY when NOT on a pr.social modal!)
     val isIgContext =
-      packageName == AutomationConfig.INSTAGRAM_PACKAGE ||
-        ocrNodes.any {
-          val l = NodeCalibrator.normalize(it.text)
-          l.contains("instagram.com") ||
-            l.contains("envoyer un message") ||
-            l == "contacter" ||
-            l == "publications" ||
-            l.endsWith("publications") ||
-            l == "followers" ||
-            l.endsWith("followers") ||
-            l.contains("suggestions pour vous") ||
-            l.contains("utiliser instagram lite")
-        }
+      !hasPrSocialModal &&
+        (packageName in AutomationConfig.INSTAGRAM_PACKAGES ||
+          ocrNodes.any {
+            val l = NodeCalibrator.normalize(it.text)
+            (it.bounds.top < (screenHeight * 0.18f).toInt() && l.contains("instagram.com")) ||
+              l.contains("envoyer un message") ||
+              l == "contacter" ||
+              l == "publications" ||
+              l.endsWith("publications") ||
+              l == "followers" ||
+              l.endsWith("followers") ||
+              l.contains("suggestions pour vous") ||
+              l.contains("utiliser instagram lite")
+          })
 
     if (isIgContext) {
       val suggestionsTop =
@@ -558,7 +624,7 @@ class OcrScreenRecognizer {
               t == "voir tout" ||
               t.startsWith("suggested")
           }
-          .minOfOrNull { it.bounds.top } ?: (screenHeight * 0.72f).toInt()
+          .minOfOrNull { it.bounds.top } ?: (screenHeight * 0.74f).toInt()
 
       val statsBottom =
         ocrNodes
@@ -571,10 +637,10 @@ class OcrScreenRecognizer {
               t == "suivi(e)s" ||
               t.endsWith("suivi(e)s")
           }
-          .maxOfOrNull { it.bounds.bottom } ?: (screenHeight * 0.25f).toInt()
+          .maxOfOrNull { it.bounds.bottom } ?: (screenHeight * 0.24f).toInt()
 
-      val minFollowY = maxOf(statsBottom + 10, (screenHeight * 0.24f).toInt())
-      val maxFollowY = minOf(suggestionsTop - 8, (screenHeight * 0.72f).toInt())
+      val minFollowY = maxOf(statsBottom + (screenHeight * 0.005f).toInt(), (screenHeight * 0.22f).toInt())
+      val maxFollowY = minOf(suggestionsTop - (screenHeight * 0.004f).toInt(), (screenHeight * 0.74f).toInt())
 
       // 3a. Look directly for the blue "Suivre" pill button band (half-width OR full-width)
       val blueBand = findInstagramBlueFollowButtonBand(bitmap, minFollowY, maxFollowY, ignoreRect)
@@ -604,6 +670,7 @@ class OcrScreenRecognizer {
       }
 
       // 3b. Check row aligned with Contacter / Message / Envoyer un message OR full-width followed state
+      val rowTolerance = (screenHeight * 0.032f).toInt()
       val msgNode =
         ocrNodes.firstOrNull {
           val l = NodeCalibrator.normalize(it.text)
@@ -631,14 +698,12 @@ class OcrScreenRecognizer {
 
         val leftLabel =
           ocrNodes.firstOrNull {
-            it.bounds.left < (screenWidth * 0.62f).toInt() &&
-              abs(it.bounds.centerY - msgNode.bounds.centerY) < 75 &&
-              NodeCalibrator.normalize(it.text).let { n ->
-                n.startsWith("suivi") || n.startsWith("sulv") || n.startsWith("follow") || n.startsWith("abonn")
-              }
+            it.bounds.left < (screenWidth * 0.64f).toInt() &&
+              abs(it.bounds.centerY - msgNode.bounds.centerY) < rowTolerance &&
+              NodeCalibrator.isFollowedButtonLabel(NodeCalibrator.normalize(it.text))
           }
 
-        if (leftLabel != null && !NodeCalibrator.normalize(leftLabel.text).endsWith("suivi(e)s")) {
+        if (leftLabel != null) {
           return ScreenDecision.FollowVerified(leftLabel.text ?: "Suivi(e)")
         }
 
@@ -646,15 +711,11 @@ class OcrScreenRecognizer {
           return ScreenDecision.FollowVerified("Suivi(e) (couleur validée)")
         }
       } else {
-        // Profile without Contacter button: check OCR text or full-width neutral gray bar
         val wideFollowedLabel =
           ocrNodes.firstOrNull {
             it.bounds.top in minFollowY..maxFollowY &&
-              it.bounds.left < (screenWidth * 0.62f).toInt() &&
-              NodeCalibrator.normalize(it.text).let { n ->
-                !n.endsWith("suivi(e)s") &&
-                  (n.startsWith("suivi") || n.startsWith("sulv") || n.startsWith("follow") || n.startsWith("abonn"))
-              }
+              it.bounds.left < (screenWidth * 0.64f).toInt() &&
+              NodeCalibrator.isFollowedButtonLabel(NodeCalibrator.normalize(it.text))
           }
         if (wideFollowedLabel != null) {
           return ScreenDecision.FollowVerified(wideFollowedLabel.text ?: "Suivi(e)")
