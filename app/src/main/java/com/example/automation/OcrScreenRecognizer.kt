@@ -389,7 +389,16 @@ class OcrScreenRecognizer {
         hasFollowedCurrentTask = hasFollowedCurrentTask,
       )
 
-    if (textDecision is ScreenDecision.TapFollowButton || textDecision is ScreenDecision.FollowVerified) {
+    if (textDecision is ScreenDecision.TapFollowButton ||
+      textDecision is ScreenDecision.FollowVerified ||
+      textDecision is ScreenDecision.TapOpenInInstagramPrompt ||
+      textDecision is ScreenDecision.AlertInstagramBlockedOrLogin
+    ) {
+      if (textDecision is ScreenDecision.TapFollowButton &&
+        CalibrationCache.followButton?.let { abs(it.second - textDecision.tapY) <= 75 } == true
+      ) {
+        CalibrationCache.recordCacheHit()
+      }
       return textDecision
     }
 
@@ -397,16 +406,37 @@ class OcrScreenRecognizer {
     if (orangeBand != null) {
       val centeredX = screenWidth / 2
       val centeredY = orangeBand.centerY
+      val rewardUsd = NodeCalibrator.extractRewardUsd(ocrNodes, screenHeight)
 
       when (textDecision) {
-        is ScreenDecision.TapStartTask ->
+        is ScreenDecision.TapStartTask -> {
+          if (CalibrationCache.matchesOrangeBand(CalibrationCache.startButton, centeredY)) {
+            CalibrationCache.recordCacheHit()
+          }
+          return textDecision.copy(
+            tapX = centeredX,
+            tapY = centeredY,
+            rewardUsd = textDecision.rewardUsd ?: rewardUsd,
+          )
+        }
+        is ScreenDecision.TapVerifySubscription -> {
+          if (CalibrationCache.matchesOrangeBand(CalibrationCache.verifyButton, centeredY)) {
+            CalibrationCache.recordCacheHit()
+          }
           return textDecision.copy(tapX = centeredX, tapY = centeredY)
-        is ScreenDecision.TapVerifySubscription ->
+        }
+        is ScreenDecision.WaitAndTapNextTask -> {
+          if (CalibrationCache.matchesOrangeBand(CalibrationCache.nextTaskButton, centeredY)) {
+            CalibrationCache.recordCacheHit()
+          }
           return textDecision.copy(tapX = centeredX, tapY = centeredY)
-        is ScreenDecision.WaitAndTapNextTask ->
+        }
+        is ScreenDecision.TapNextTaskImmediate -> {
+          if (CalibrationCache.matchesOrangeBand(CalibrationCache.nextTaskButton, centeredY)) {
+            CalibrationCache.recordCacheHit()
+          }
           return textDecision.copy(tapX = centeredX, tapY = centeredY)
-        is ScreenDecision.TapNextTaskImmediate ->
-          return textDecision.copy(tapX = centeredX, tapY = centeredY)
+        }
         else -> Unit
       }
 
@@ -445,12 +475,19 @@ class OcrScreenRecognizer {
         allText.contains("en vérification") ||
           allText.contains("vérification prend généralement") ||
           allText.contains("ouvrir « mes tâches") ||
-          allText.contains("mes tâches") && allText.contains("tâche suivante") ->
-          return ScreenDecision.WaitAndTapNextTask(synthButton, centeredX, centeredY)
+          (allText.contains("mes tâches") && allText.contains("tâche suivante")) ||
+          (CalibrationCache.matchesOrangeBand(CalibrationCache.nextTaskButton, centeredY) &&
+            allText.contains("vérification")) -> {
+            CalibrationCache.recordCacheHit()
+            return ScreenDecision.WaitAndTapNextTask(synthButton, centeredX, centeredY)
+          }
 
         allText.contains("annuler la tâche") ||
           allText.contains("le lien ne fonctionne pas") ||
-          (allText.contains("en cours") && allText.contains("confirmez votre abonnement")) -> {
+          (allText.contains("en cours") && allText.contains("confirmez votre abonnement")) ||
+          (hasFollowedCurrentTask &&
+            CalibrationCache.matchesOrangeBand(CalibrationCache.verifyButton, centeredY) &&
+            (allText.contains("annuler") || allText.contains("confirmez"))) -> {
           if (!hasFollowedCurrentTask) {
             val linkNode =
               ocrNodes.firstOrNull {
@@ -465,17 +502,33 @@ class OcrScreenRecognizer {
                   linkNode.bounds.centerX,
                   linkNode.bounds.left + (linkNode.bounds.width * 0.35f).toInt(),
                 )
-              return ScreenDecision.TapProfileLink(linkNode, calibratedX, linkNode.bounds.centerY, targetHandle)
+              return ScreenDecision.TapProfileLink(
+                node = linkNode,
+                tapX = calibratedX,
+                tapY = linkNode.bounds.centerY,
+                targetHandle = targetHandle,
+                rewardUsd = rewardUsd,
+              )
             }
             return ScreenDecision.WaitingForScreen("Attente du lien profil Instagram…")
+          }
+          if (CalibrationCache.matchesOrangeBand(CalibrationCache.verifyButton, centeredY)) {
+            CalibrationCache.recordCacheHit()
           }
           return ScreenDecision.TapVerifySubscription(synthButton, centeredX, centeredY)
         }
 
         allText.contains("le lien apparaît une fois") ||
           allText.contains("places restantes") ||
-          (allText.contains("récompense") && allText.contains("confirmez votre abonnement")) ->
-          return ScreenDecision.TapStartTask(synthButton, centeredX, centeredY, targetHandle)
+          (allText.contains("récompense") && allText.contains("confirmez votre abonnement")) ||
+          (!hasFollowedCurrentTask &&
+            CalibrationCache.matchesOrangeBand(CalibrationCache.startButton, centeredY) &&
+            (allText.contains("récompense") || allText.contains("places"))) -> {
+            if (CalibrationCache.matchesOrangeBand(CalibrationCache.startButton, centeredY)) {
+              CalibrationCache.recordCacheHit()
+            }
+            return ScreenDecision.TapStartTask(synthButton, centeredX, centeredY, targetHandle, rewardUsd)
+          }
       }
     }
 

@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -33,6 +34,8 @@ class TaskPilotAccessibilityService :
   private var lastActionTimeMs = 0L
   private var lastFollowTapTimeMs = 0L
   private var lastLinkTapTimeMs = 0L
+  private var lastPromptTapTimeMs = 0L
+  private var nextActionJitterMs = 0L
   private var awaitingInstagramUntilMs = 0L
   private var lastScreenshotTimeMs = 0L
   private var waitingReasonCount = 0
@@ -59,6 +62,9 @@ class TaskPilotAccessibilityService :
         },
         onStopClick = {
           AutomationCoordinator.stopAutomation()
+        },
+        onCloseClick = {
+          AutomationCoordinator.closeOverlayFromHud()
         },
       )
 
@@ -97,6 +103,8 @@ class TaskPilotAccessibilityService :
     waitingReasonCount = 0
     lastFollowTapTimeMs = 0L
     lastLinkTapTimeMs = 0L
+    lastPromptTapTimeMs = 0L
+    nextActionJitterMs = 0L
     awaitingInstagramUntilMs = 0L
     activeDetectedBrowserPkg = null
 
@@ -124,6 +132,8 @@ class TaskPilotAccessibilityService :
     verifyTapRetries = 0
     followReturnAttempts = 0
     lastFollowTapTimeMs = 0L
+    lastPromptTapTimeMs = 0L
+    nextActionJitterMs = 0L
   }
 
   override fun onOpenBrowserRequested() {
@@ -189,15 +199,26 @@ class TaskPilotAccessibilityService :
   private fun isHighSpecificityDecision(decision: ScreenDecision): Boolean =
     decision is ScreenDecision.TapStartTask ||
       decision is ScreenDecision.TapProfileLink ||
+      decision is ScreenDecision.TapOpenInInstagramPrompt ||
       decision is ScreenDecision.TapFollowButton ||
       decision is ScreenDecision.FollowVerified ||
       decision is ScreenDecision.TapVerifySubscription ||
       decision is ScreenDecision.WaitAndTapNextTask ||
-      decision is ScreenDecision.TapNextTaskImmediate
+      decision is ScreenDecision.TapNextTaskImmediate ||
+      decision is ScreenDecision.AlertInstagramBlockedOrLogin
+
+  private fun refreshNextActionJitter(humanModeEnabled: Boolean) {
+    nextActionJitterMs =
+      if (humanModeEnabled) Random.nextLong(0L, AutomationConfig.HUMAN_JITTER_MAX_MS + 1L)
+      else 0L
+  }
 
   private suspend fun runSingleTick(state: AutomationState) {
     val now = System.currentTimeMillis()
-    if (now - lastActionTimeMs < AutomationConfig.ACTION_COOLDOWN_MS) {
+    val requiredCooldown =
+      AutomationConfig.ACTION_COOLDOWN_MS +
+        if (state.humanModeEnabled) nextActionJitterMs else 0L
+    if (now - lastActionTimeMs < requiredCooldown) {
       return
     }
 
@@ -316,9 +337,12 @@ class TaskPilotAccessibilityService :
         lastFollowTapTimeMs = 0L
         awaitingInstagramUntilMs = 0L
         AutomationCoordinator.setHasFollowedCurrentTask(false)
+        AutomationCoordinator.setPendingRewardUsd(finalDecision.rewardUsd)
         AutomationCoordinator.updatePhase(AutomationPhase.STARTING_TASK, finalDecision.targetHandle)
         performCalibratedClick(captured.rawNodes, finalDecision.node, finalDecision.tapX, finalDecision.tapY, screenW, screenH)
+        CalibrationCache.recordStart(finalDecision.tapX, finalDecision.tapY)
         lastActionTimeMs = System.currentTimeMillis()
+        refreshNextActionJitter(state.humanModeEnabled)
         val handleInfo = finalDecision.targetHandle?.let { " ($it)" }.orEmpty()
         AutomationCoordinator.log(
           LogLevel.INFO,
@@ -330,18 +354,37 @@ class TaskPilotAccessibilityService :
         waitingReasonCount = 0
         followReturnAttempts = 0
         if (now - lastLinkTapTimeMs < 4_500L) return
+        AutomationCoordinator.setPendingRewardUsd(finalDecision.rewardUsd)
         AutomationCoordinator.updatePhase(
           AutomationPhase.OPENING_PROFILE_LINK,
           finalDecision.targetHandle ?: state.activeTargetHandle,
         )
         performCalibratedClick(captured.rawNodes, finalDecision.node, finalDecision.tapX, finalDecision.tapY, screenW, screenH)
+        CalibrationCache.recordProfileLink(finalDecision.tapX, finalDecision.tapY)
         val clickedAt = System.currentTimeMillis()
         lastLinkTapTimeMs = clickedAt
         lastActionTimeMs = clickedAt
+        refreshNextActionJitter(state.humanModeEnabled)
         awaitingInstagramUntilMs = clickedAt + 14_000L
         AutomationCoordinator.log(
           LogLevel.INFO,
           "[$detectionSource] Lien Instagram tapé (${finalDecision.tapX}, ${finalDecision.tapY}) — attente d'Instagram…",
+        )
+      }
+
+      is ScreenDecision.TapOpenInInstagramPrompt -> {
+        waitingReasonCount = 0
+        if (now - lastPromptTapTimeMs < 2_500L) return
+        AutomationCoordinator.updatePhase(AutomationPhase.OPENING_PROFILE_LINK)
+        performCalibratedClick(captured.rawNodes, finalDecision.node, finalDecision.tapX, finalDecision.tapY, screenW, screenH)
+        val clickedAt = System.currentTimeMillis()
+        lastPromptTapTimeMs = clickedAt
+        lastActionTimeMs = clickedAt
+        refreshNextActionJitter(state.humanModeEnabled)
+        awaitingInstagramUntilMs = clickedAt + 14_000L
+        AutomationCoordinator.log(
+          LogLevel.INFO,
+          "[$detectionSource] Pop-up « ${finalDecision.promptLabel} » confirmé → ouverture Instagram.",
         )
       }
 
@@ -351,8 +394,10 @@ class TaskPilotAccessibilityService :
         if (now - lastFollowTapTimeMs < 2_500L) return
         AutomationCoordinator.updatePhase(AutomationPhase.FOLLOWING_PROFILE)
         performCalibratedClick(captured.rawNodes, finalDecision.node, finalDecision.tapX, finalDecision.tapY, screenW, screenH)
+        CalibrationCache.recordFollow(finalDecision.tapX, finalDecision.tapY)
         lastFollowTapTimeMs = System.currentTimeMillis()
         lastActionTimeMs = lastFollowTapTimeMs
+        refreshNextActionJitter(state.humanModeEnabled)
         AutomationCoordinator.log(
           LogLevel.INFO,
           "[$detectionSource] Clic calibré « Suivre » (${finalDecision.tapX}, ${finalDecision.tapY}).",
@@ -402,7 +447,9 @@ class TaskPilotAccessibilityService :
         verifyTapRetries++
         AutomationCoordinator.updatePhase(AutomationPhase.VERIFYING_SUBSCRIPTION)
         performCalibratedClick(captured.rawNodes, finalDecision.node, finalDecision.tapX, finalDecision.tapY, screenW, screenH)
+        CalibrationCache.recordVerify(finalDecision.tapX, finalDecision.tapY)
         lastActionTimeMs = System.currentTimeMillis()
+        refreshNextActionJitter(state.humanModeEnabled)
         AutomationCoordinator.log(
           LogLevel.INFO,
           "[$detectionSource] Clic « Vérifier mon abonnement » (${finalDecision.tapX}, ${finalDecision.tapY}).",
@@ -417,7 +464,7 @@ class TaskPilotAccessibilityService :
           val updatedState = AutomationCoordinator.state.value
           AutomationCoordinator.log(
             LogLevel.SUCCESS,
-            "Abonnement vérifié ! Total : ${updatedState.verifiedCount} (boucle ${updatedState.currentCycleLoops}/${updatedState.maxLoopsPerCycle}).",
+            "Abonnement vérifié ! Total : ${updatedState.verifiedCount} • Gains : ${updatedState.formattedEarningsUsd} (${updatedState.currentCycleLoops}/${updatedState.maxLoopsPerCycle}).",
           )
         }
 
@@ -481,6 +528,7 @@ class TaskPilotAccessibilityService :
 
         AutomationCoordinator.updatePhase(AutomationPhase.CLICKING_NEXT_TASK)
         performCalibratedClick(nextRawNodes, nextNode, nextTapX, nextTapY, screenW, screenH)
+        CalibrationCache.recordNextTask(nextTapX, nextTapY)
 
         AutomationCoordinator.setHasFollowedCurrentTask(false)
         verifiedThisTask = false
@@ -488,6 +536,7 @@ class TaskPilotAccessibilityService :
         followReturnAttempts = 0
         lastFollowTapTimeMs = 0L
         lastActionTimeMs = System.currentTimeMillis()
+        refreshNextActionJitter(state.humanModeEnabled)
         AutomationCoordinator.log(LogLevel.INFO, "Clic sur « Tâche suivante » ($nextTapX, $nextTapY).")
 
         checkCycleLimitReached()
@@ -499,17 +548,24 @@ class TaskPilotAccessibilityService :
         lastFollowTapTimeMs = 0L
         AutomationCoordinator.updatePhase(AutomationPhase.SKIPPING_FULL_TASK)
         performCalibratedClick(captured.rawNodes, finalDecision.node, finalDecision.tapX, finalDecision.tapY, screenW, screenH)
+        CalibrationCache.recordNextTask(finalDecision.tapX, finalDecision.tapY)
         AutomationCoordinator.recordSkippedFullTask()
         AutomationCoordinator.setHasFollowedCurrentTask(false)
         verifiedThisTask = false
         verifyTapRetries = 0
         lastActionTimeMs = System.currentTimeMillis()
+        refreshNextActionJitter(state.humanModeEnabled)
         val updatedState = AutomationCoordinator.state.value
         AutomationCoordinator.log(
           LogLevel.WARNING,
           "[$detectionSource] « Toutes les places sont prises » → clic « Tâche suivante » (${updatedState.currentCycleLoops}/${updatedState.maxLoopsPerCycle}).",
         )
         checkCycleLimitReached()
+      }
+
+      is ScreenDecision.AlertInstagramBlockedOrLogin -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.pauseForAlert(finalDecision.reason)
       }
 
       is ScreenDecision.WaitingForScreen -> {
@@ -667,8 +723,15 @@ class TaskPilotAccessibilityService :
   }
 
   private fun dispatchTap(x: Int, y: Int, screenW: Int, screenH: Int): Boolean {
-    val clampedX = x.coerceIn(2, (screenW - 2).coerceAtLeast(2))
-    val clampedY = y.coerceIn(2, (screenH - 2).coerceAtLeast(2))
+    val humanMode = AutomationCoordinator.state.value.humanModeEnabled
+    val jitterX =
+      if (humanMode) Random.nextInt(-AutomationConfig.TAP_JITTER_X_PX, AutomationConfig.TAP_JITTER_X_PX + 1)
+      else 0
+    val jitterY =
+      if (humanMode) Random.nextInt(-AutomationConfig.TAP_JITTER_Y_PX, AutomationConfig.TAP_JITTER_Y_PX + 1)
+      else 0
+    val clampedX = (x + jitterX).coerceIn(2, (screenW - 2).coerceAtLeast(2))
+    val clampedY = (y + jitterY).coerceIn(2, (screenH - 2).coerceAtLeast(2))
     val path = Path().apply { moveTo(clampedX.toFloat(), clampedY.toFloat()) }
     val stroke =
       GestureDescription.StrokeDescription(

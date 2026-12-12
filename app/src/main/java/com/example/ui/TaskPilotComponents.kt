@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.AttachMoney
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Info
@@ -289,7 +290,7 @@ fun HeroTelemetryCard(state: AutomationState) {
         ) {
           Column {
             Text(
-              text = "TÂCHES RÉUSSIES",
+              text = "TÂCHES RÉUSSIES & GAINS",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -297,6 +298,11 @@ fun HeroTelemetryCard(state: AutomationState) {
               text = "Vérifiées : ${state.verifiedCount}",
               style = MaterialTheme.typography.displaySmall,
               color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+              text = "Gains estimés : ${state.formattedEarningsUsd} • Réussite : ${state.successRatePercent}%",
+              style = MaterialTheme.typography.labelMedium,
+              color = TelemetryGreen,
             )
           }
 
@@ -413,31 +419,45 @@ fun HeroTelemetryCard(state: AutomationState) {
 
 @Composable
 fun MetricsStrip(state: AutomationState) {
-  Row(
-    modifier = Modifier.fillMaxWidth(),
-    horizontalArrangement = Arrangement.spacedBy(10.dp),
-  ) {
-    MetricTile(
-      title = "Vérifiées",
-      value = "${state.verifiedCount}",
-      icon = Icons.Rounded.Verified,
-      accent = TelemetryGreen,
-      modifier = Modifier.weight(1f),
-    )
-    MetricTile(
-      title = "Boucles",
-      value = "${state.currentCycleLoops}/${state.maxLoopsPerCycle}",
-      icon = Icons.Rounded.Loop,
-      accent = SkyCyan,
-      modifier = Modifier.weight(1f),
-    )
-    MetricTile(
-      title = "Places prises",
-      value = "${state.skippedFullCount}",
-      icon = Icons.Rounded.SkipNext,
-      accent = WarmAmber,
-      modifier = Modifier.weight(1f),
-    )
+  Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      MetricTile(
+        title = "Gains estimés",
+        value = state.formattedEarningsUsd,
+        icon = Icons.Rounded.AttachMoney,
+        accent = TelemetryGreen,
+        modifier = Modifier.weight(1f),
+      )
+      MetricTile(
+        title = "Taux de réussite",
+        value = "${state.successRatePercent}%",
+        icon = Icons.Rounded.Verified,
+        accent = TelemetryGreen,
+        modifier = Modifier.weight(1f),
+      )
+    }
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      MetricTile(
+        title = "Boucles cycle",
+        value = "${state.currentCycleLoops}/${state.maxLoopsPerCycle}",
+        icon = Icons.Rounded.Loop,
+        accent = SkyCyan,
+        modifier = Modifier.weight(1f),
+      )
+      MetricTile(
+        title = "Places prises",
+        value = "${state.skippedFullCount}",
+        icon = Icons.Rounded.SkipNext,
+        accent = WarmAmber,
+        modifier = Modifier.weight(1f),
+      )
+    }
   }
 }
 

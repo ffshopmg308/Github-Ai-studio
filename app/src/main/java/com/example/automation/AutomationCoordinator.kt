@@ -43,10 +43,12 @@ object AutomationCoordinator {
           currentCycleLoops = saved.currentCycleLoops,
           skippedFullCount = saved.skippedFullCount,
           totalCyclesCompleted = saved.totalCyclesCompleted,
+          totalEarnedUsd = saved.totalEarnedUsd,
           maxLoopsPerCycle = saved.maxLoopsPerCycle,
           preferredBrowserPackage = saved.preferredBrowserPackage,
           showOverlayWhenIdle = saved.showOverlayWhenIdle,
           ocrEnabled = saved.ocrEnabled,
+          humanModeEnabled = saved.humanModeEnabled,
         )
       }
     }
@@ -86,6 +88,47 @@ object AutomationCoordinator {
     serviceBridge?.onRefreshOverlayRequested()
   }
 
+  fun closeOverlayFromHud() {
+    _state.update {
+      it.copy(
+        isHudClosedByUser = true,
+        showOverlayWhenIdle = false,
+      )
+    }
+    scope.launch {
+      val s = _state.value
+      repository?.savePreferences(
+        maxLoopsPerCycle = s.maxLoopsPerCycle,
+        preferredBrowserPackage = s.preferredBrowserPackage,
+        showOverlayWhenIdle = false,
+        ocrEnabled = s.ocrEnabled,
+        humanModeEnabled = s.humanModeEnabled,
+      )
+    }
+    serviceBridge?.onRefreshOverlayRequested()
+    log(LogLevel.INFO, "Menu flottant fermé (réactivable depuis le tableau de bord).")
+  }
+
+  fun reopenOverlayFromDashboard() {
+    _state.update {
+      it.copy(
+        isHudClosedByUser = false,
+        showOverlayWhenIdle = true,
+      )
+    }
+    scope.launch {
+      val s = _state.value
+      repository?.savePreferences(
+        maxLoopsPerCycle = s.maxLoopsPerCycle,
+        preferredBrowserPackage = s.preferredBrowserPackage,
+        showOverlayWhenIdle = true,
+        ocrEnabled = s.ocrEnabled,
+        humanModeEnabled = s.humanModeEnabled,
+      )
+    }
+    serviceBridge?.onRefreshOverlayRequested()
+  }
+
   fun startAutomation() {
     val current = _state.value
     if (!current.isAccessibilityEnabled) {
@@ -96,7 +139,9 @@ object AutomationCoordinator {
       it.copy(
         isRunning = true,
         isPaused = false,
+        isHudClosedByUser = false,
         hasFollowedCurrentTask = false,
+        pendingRewardUsd = 0.0,
         activeTargetHandle = null,
         phase = AutomationPhase.OPENING_CHROME,
       )
@@ -122,6 +167,17 @@ object AutomationCoordinator {
     serviceBridge?.onPauseToggled(nextPaused)
   }
 
+  fun pauseForAlert(reason: String) {
+    _state.update {
+      it.copy(
+        isPaused = true,
+        phase = AutomationPhase.ERROR,
+      )
+    }
+    log(LogLevel.ERROR, reason)
+    serviceBridge?.onPauseToggled(true)
+  }
+
   fun stopAutomation() {
     _state.update {
       it.copy(
@@ -130,6 +186,7 @@ object AutomationCoordinator {
         cooldownRemainingMs = 0L,
         postVerifyRemainingMs = 0L,
         hasFollowedCurrentTask = false,
+        pendingRewardUsd = 0.0,
         activeTargetHandle = null,
         phase = AutomationPhase.IDLE,
       )
@@ -154,6 +211,12 @@ object AutomationCoordinator {
     _state.update { it.copy(hasFollowedCurrentTask = followed) }
   }
 
+  fun setPendingRewardUsd(rewardUsd: Double?) {
+    if (rewardUsd != null && rewardUsd in 0.0001..5.0) {
+      _state.update { it.copy(pendingRewardUsd = rewardUsd) }
+    }
+  }
+
   fun updatePostVerifyRemaining(remainingMs: Long) {
     _state.update { it.copy(postVerifyRemainingMs = remainingMs.coerceAtLeast(0L)) }
   }
@@ -164,9 +227,12 @@ object AutomationCoordinator {
 
   fun recordVerifiedTask() {
     _state.update {
+      val added = if (it.pendingRewardUsd > 0.0) it.pendingRewardUsd else 0.0
       it.copy(
         verifiedCount = it.verifiedCount + 1,
         currentCycleLoops = it.currentCycleLoops + 1,
+        totalEarnedUsd = it.totalEarnedUsd + added,
+        pendingRewardUsd = 0.0,
       )
     }
     persistStats()
@@ -177,6 +243,7 @@ object AutomationCoordinator {
       it.copy(
         skippedFullCount = it.skippedFullCount + 1,
         currentCycleLoops = it.currentCycleLoops + 1,
+        pendingRewardUsd = 0.0,
       )
     }
     persistStats()
@@ -199,6 +266,7 @@ object AutomationCoordinator {
         currentCycleLoops = 0,
         cooldownRemainingMs = 0L,
         hasFollowedCurrentTask = false,
+        pendingRewardUsd = 0.0,
         activeTargetHandle = null,
         phase = AutomationPhase.OPENING_CHROME,
       )
@@ -211,13 +279,16 @@ object AutomationCoordinator {
     preferredBrowserPackage: String = _state.value.preferredBrowserPackage,
     showOverlayWhenIdle: Boolean = _state.value.showOverlayWhenIdle,
     ocrEnabled: Boolean = _state.value.ocrEnabled,
+    humanModeEnabled: Boolean = _state.value.humanModeEnabled,
   ) {
     _state.update {
       it.copy(
         maxLoopsPerCycle = maxLoopsPerCycle.coerceIn(1, 200),
         preferredBrowserPackage = preferredBrowserPackage,
         showOverlayWhenIdle = showOverlayWhenIdle,
+        isHudClosedByUser = if (showOverlayWhenIdle) false else it.isHudClosedByUser,
         ocrEnabled = ocrEnabled,
+        humanModeEnabled = humanModeEnabled,
       )
     }
     scope.launch {
@@ -226,6 +297,7 @@ object AutomationCoordinator {
         preferredBrowserPackage = _state.value.preferredBrowserPackage,
         showOverlayWhenIdle = _state.value.showOverlayWhenIdle,
         ocrEnabled = _state.value.ocrEnabled,
+        humanModeEnabled = _state.value.humanModeEnabled,
       )
     }
   }
@@ -237,10 +309,12 @@ object AutomationCoordinator {
         currentCycleLoops = 0,
         skippedFullCount = 0,
         totalCyclesCompleted = 0,
+        totalEarnedUsd = 0.0,
+        pendingRewardUsd = 0.0,
       )
     }
     scope.launch { repository?.resetStats() }
-    log(LogLevel.INFO, "Compteurs réinitialisés.")
+    log(LogLevel.INFO, "Compteurs et gains réinitialisés.")
   }
 
   fun log(level: LogLevel, message: String) {
@@ -265,6 +339,7 @@ object AutomationCoordinator {
         currentCycleLoops = snapshot.currentCycleLoops,
         skippedFullCount = snapshot.skippedFullCount,
         totalCyclesCompleted = snapshot.totalCyclesCompleted,
+        totalEarnedUsd = snapshot.totalEarnedUsd,
       )
     }
   }

@@ -28,6 +28,7 @@ class FloatingCounterOverlay(
   private val serviceContext: Context,
   private val onTogglePauseClick: () -> Unit,
   private val onStopClick: () -> Unit = {},
+  private val onCloseClick: () -> Unit = {},
 ) {
   private var activeWindowManager: WindowManager? = null
   private var containerView: LinearLayout? = null
@@ -36,12 +37,14 @@ class FloatingCounterOverlay(
   private var expandButton: TextView? = null
   private var stopButton: TextView? = null
   private var actionButton: TextView? = null
+  private var closeButton: TextView? = null
 
   // Compact summary row (always visible)
   private var metricsRow: LinearLayout? = null
+  private var earningsValueText: TextView? = null
   private var verifiedValueText: TextView? = null
   private var cycleValueText: TextView? = null
-  private var skippedValueText: TextView? = null
+  private var rateValueText: TextView? = null
 
   // Expanded MSI Afterburner OSD telemetry section
   private var expandedContainer: LinearLayout? = null
@@ -205,11 +208,19 @@ class FloatingCounterOverlay(
         (layoutParams as LinearLayout.LayoutParams).marginStart = dp(4)
       }
 
+    val closeBtn =
+      makeHudButton(uiCtx, label = "✕", bgHex = "#2A161B", fgHex = "#FCA5A5") {
+        onCloseClick()
+      }.apply {
+        (layoutParams as LinearLayout.LayoutParams).marginStart = dp(4)
+      }
+
     headerRow.addView(dot)
     headerRow.addView(title)
     headerRow.addView(collapseBtn)
     headerRow.addView(stopBtn)
     headerRow.addView(pauseBtn)
+    headerRow.addView(closeBtn)
     root.addView(headerRow)
 
     // Telemetry metrics bar (MSI Afterburner counters)
@@ -220,12 +231,14 @@ class FloatingCounterOverlay(
         setPadding(0, dp(6), 0, dp(4))
       }
 
-    val verifiedCol = makeMetricBadge(uiCtx, "VÉRIFIÉES", "0", "#22C55E")
+    val earningsCol = makeMetricBadge(uiCtx, "GAINS", "$0.0000", "#4ADE80")
+    val verifiedCol = makeMetricBadge(uiCtx, "VÉRIF.", "0", "#22C55E")
     val cycleCol = makeMetricBadge(uiCtx, "BOUCLE", "0/50", "#38BDF8")
-    val skippedCol = makeMetricBadge(uiCtx, "PRISES", "0", "#F59E0B")
+    val rateCol = makeMetricBadge(uiCtx, "TAUX", "100%", "#F59E0B")
+    metrics.addView(earningsCol.first)
     metrics.addView(verifiedCol.first)
     metrics.addView(cycleCol.first)
-    metrics.addView(skippedCol.first)
+    metrics.addView(rateCol.first)
     root.addView(metrics)
 
     // Expanded telemetry details + live event feed
@@ -306,7 +319,7 @@ class FloatingCounterOverlay(
 
     root.addView(expanded)
 
-    val panelWidth = if (isExpanded) dp(246) else dp(196)
+    val panelWidth = if (isExpanded) dp(256) else dp(224)
     val params =
       WindowManager.LayoutParams(
         panelWidth,
@@ -364,10 +377,12 @@ class FloatingCounterOverlay(
       expandButton = collapseBtn
       stopButton = stopBtn
       actionButton = pauseBtn
+      closeButton = closeBtn
       metricsRow = metrics
+      earningsValueText = earningsCol.second
       verifiedValueText = verifiedCol.second
       cycleValueText = cycleCol.second
-      skippedValueText = skippedCol.second
+      rateValueText = rateCol.second
       expandedContainer = expanded
       stepValueText = stepLine
       targetValueText = targetLine
@@ -419,15 +434,18 @@ class FloatingCounterOverlay(
       TextView(uiCtx).apply {
         text = label
         setTextColor(Color.parseColor("#64748B"))
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 8f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 7.5f)
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        maxLines = 1
       }
     val valView =
       TextView(uiCtx).apply {
         text = initialValue
         setTextColor(Color.parseColor(valueColorHex))
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
       }
     col.addView(lbl)
     col.addView(valView)
@@ -439,7 +457,7 @@ class FloatingCounterOverlay(
     expandButton?.text = if (isExpanded) "−" else "+"
     val root = containerView ?: return
     val params = layoutParams ?: return
-    params.width = if (isExpanded) dp(246) else dp(196)
+    params.width = if (isExpanded) dp(256) else dp(224)
     runCatching { activeWindowManager?.updateViewLayout(root, params) }
   }
 
@@ -450,7 +468,7 @@ class FloatingCounterOverlay(
 
   fun update(state: AutomationState) {
     lastState = state
-    if (!state.isRunning && !state.showOverlayWhenIdle) {
+    if (state.isHudClosedByUser || (!state.isRunning && !state.showOverlayWhenIdle)) {
       hide()
       return
     }
@@ -464,13 +482,15 @@ class FloatingCounterOverlay(
       show()
     }
 
+    earningsValueText?.text = state.formattedEarningsUsd
     verifiedValueText?.text = "${state.verifiedCount}"
     cycleValueText?.text = "${state.currentCycleLoops}/${state.maxLoopsPerCycle}"
-    skippedValueText?.text = "${state.skippedFullCount}"
+    rateValueText?.text = "${state.successRatePercent}%"
 
     val stepLabel =
       when {
         !state.isRunning -> "PRÊT (En attente)"
+        state.isPaused && state.phase == AutomationPhase.ERROR -> "ALERTE IG (Pause)"
         state.isPaused -> "EN PAUSE"
         state.phase == AutomationPhase.COOLDOWN_PAUSE ->
           "REPOS ${formatDuration(state.cooldownRemainingMs)}"
@@ -482,7 +502,9 @@ class FloatingCounterOverlay(
 
     val browserTag = AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)
     val handleTag = state.activeTargetHandle ?: "—"
-    targetValueText?.text = "CIBLE : $handleTag • $browserTag"
+    val cacheTag =
+      if (CalibrationCache.cacheHitCount > 0) " • ⚡${CalibrationCache.cacheHitCount}" else ""
+    targetValueText?.text = "CIBLE : $handleTag • $browserTag$cacheTag"
 
     telemetryText?.text = "FLUX  : ${state.hudTelemetry}"
 
@@ -534,10 +556,12 @@ class FloatingCounterOverlay(
     expandButton = null
     stopButton = null
     actionButton = null
+    closeButton = null
     metricsRow = null
+    earningsValueText = null
     verifiedValueText = null
     cycleValueText = null
-    skippedValueText = null
+    rateValueText = null
     expandedContainer = null
     stepValueText = null
     targetValueText = null

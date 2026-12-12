@@ -163,6 +163,7 @@ fun TaskPilotDashboard(viewModel: MainViewModel) {
             onSelectBrowser = { viewModel.selectBrowser(it) },
             onToggleOverlay = { viewModel.setShowOverlayWhenIdle(it) },
             onToggleOcr = { viewModel.setOcrEnabled(it) },
+            onToggleHumanMode = { viewModel.setHumanModeEnabled(it) },
             onAdjustLoops = { viewModel.adjustMaxLoops(it) },
             onResetStats = { viewModel.resetStats() },
           )
@@ -362,6 +363,7 @@ private fun CalibrationSettingsCard(
   onSelectBrowser: (String) -> Unit,
   onToggleOverlay: (Boolean) -> Unit,
   onToggleOcr: (Boolean) -> Unit,
+  onToggleHumanMode: (Boolean) -> Unit,
   onAdjustLoops: (Int) -> Unit,
   onResetStats: () -> Unit,
 ) {
@@ -439,6 +441,37 @@ private fun CalibrationSettingsCard(
               checkedTrackColor = ElectricOrange,
             ),
           modifier = Modifier.testTag("ocr_enabled_switch"),
+        )
+      }
+
+      HorizontalDivider(color = SlateBorder)
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = "Mode anti-détection humain",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+          Text(
+            text = "Micro-variations aléatoires de délais et coordonnées de clic",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Switch(
+          checked = state.humanModeEnabled,
+          onCheckedChange = onToggleHumanMode,
+          colors =
+            SwitchDefaults.colors(
+              checkedThumbColor = Color.White,
+              checkedTrackColor = ElectricOrange,
+            ),
+          modifier = Modifier.testTag("human_mode_switch"),
         )
       }
 

@@ -43,6 +43,8 @@ data class AutomationState(
   val maxLoopsPerCycle: Int = AutomationConfig.DEFAULT_MAX_LOOPS_PER_CYCLE,
   val skippedFullCount: Int = 0,
   val totalCyclesCompleted: Int = 0,
+  val totalEarnedUsd: Double = 0.0,
+  val pendingRewardUsd: Double = 0.0,
   val cooldownRemainingMs: Long = 0L,
   val postVerifyRemainingMs: Long = 0L,
   val hasFollowedCurrentTask: Boolean = false,
@@ -50,6 +52,17 @@ data class AutomationState(
   val preferredBrowserPackage: String = AutomationConfig.CHROME_PACKAGE,
   val showOverlayWhenIdle: Boolean = true,
   val ocrEnabled: Boolean = true,
+  val humanModeEnabled: Boolean = true,
+  val isHudClosedByUser: Boolean = false,
   val hudTelemetry: String = "Prêt — en attente de démarrage",
   val logs: List<AutomationLogEntry> = emptyList(),
-)
+) {
+  val formattedEarningsUsd: String
+    get() = String.format(java.util.Locale.US, "$%.4f", totalEarnedUsd)
+
+  val successRatePercent: Int
+    get() {
+      val total = verifiedCount + skippedFullCount
+      return if (total <= 0) 100 else ((verifiedCount * 100f) / total).toInt().coerceIn(0, 100)
+    }
+}

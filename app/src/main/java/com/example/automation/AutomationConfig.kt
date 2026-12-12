@@ -21,7 +21,10 @@ object AutomationConfig {
   const val DEFAULT_MAX_LOOPS_PER_CYCLE = 50
   const val COOLDOWN_DURATION_MS = 35L * 60L * 1000L // 35 minutes
   const val POST_VERIFY_WAIT_MS = 5_000L // 5 seconds
-  const val ACTION_COOLDOWN_MS = 1_600L // Debounce between automated actions
+  const val ACTION_COOLDOWN_MS = 1_500L // Debounce between automated actions
+  const val HUMAN_JITTER_MAX_MS = 650L // Random extra human-like delay
+  const val TAP_JITTER_X_PX = 7
+  const val TAP_JITTER_Y_PX = 4
   const val STEP_POLL_INTERVAL_MS = 1_150L // >= 1s to respect Android takeScreenshot rate limit
   const val TAP_GESTURE_DURATION_MS = 65L
 

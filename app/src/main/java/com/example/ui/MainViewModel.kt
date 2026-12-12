@@ -56,12 +56,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun setShowOverlayWhenIdle(show: Boolean) {
-    AutomationCoordinator.updatePreferences(showOverlayWhenIdle = show)
-    AutomationCoordinator.refreshOverlay()
+    if (show) {
+      AutomationCoordinator.reopenOverlayFromDashboard()
+    } else {
+      AutomationCoordinator.updatePreferences(showOverlayWhenIdle = false)
+      AutomationCoordinator.refreshOverlay()
+    }
   }
 
   fun setOcrEnabled(enabled: Boolean) {
     AutomationCoordinator.updatePreferences(ocrEnabled = enabled)
+  }
+
+  fun setHumanModeEnabled(enabled: Boolean) {
+    AutomationCoordinator.updatePreferences(humanModeEnabled = enabled)
   }
 
   fun adjustMaxLoops(delta: Int) {

@@ -1,13 +1,17 @@
 # Historique des versions — PR BOT
 
-## v0.1.1 (Stable)
+## v0.1.2 (Stable)
+- Ajout du bouton de fermeture **`✕`** sur le menu flottant OSD (réactivable depuis l'app), plus affichage en direct des **GAINS ($ USD)**, du **TAUX de réussite (%)** et des hits d'auto-calibration (`⚡`).
+- Gestion sécurisée des pop-ups *« Ouvrir dans Instagram »* / *« Quitter Brave »* (sans jamais toucher *« Utiliser Instagram Lite »*) et mise en pause automatique sur alerte Instagram (*« Réessayer plus tard »*, *« Action bloquée »*, reconnexion).
+- Mode **anti-détection humain** (micro-variations de délais et de clics) et **cache d'auto-calibration** par session.
+- Suivi persistant des **gains estimés ($)** et du **taux de réussite (%)** sur le tableau de bord et le HUD.
+
+## v0.1.1
 - Ajout de la permission **« Superposer aux autres applis »** + carte d'activation directe sur le tableau de bord et double mode d'affichage (Superposition + Accessibilité) pour fiabiliser le HUD sur Android 11–16.
 - Menu flottant style **MSI Afterburner (OSD)** repliable/déplaçable avec étape active (`[1/8]` → `[8/8]`), compteurs, cible `@compte` et journal temps réel (exclu automatiquement de l'OCR).
-- Détection hybride (Arbre + OCR ML Kit + couleur) pour **Brave**, **Chrome** et l'app Instagram (boutons « Suivre » demi-largeur et pleine largeur, bios longues, statut « Suivi(e) ⌄ »).
-- Attente dédiée sur `instagram.com` sans rebond ni défilement parasite et respect strict du navigateur choisi.
 
 ## v0.1.0
-- Introduction du HUD OSD style MSI Afterburner, détection demi/pleine largeur et correction du rebond `pr.social/tasks`.
+- Détection hybride (Arbre + OCR ML Kit + couleur) pour **Brave**, **Chrome** et l'app Instagram (boutons « Suivre » demi-largeur et pleine largeur, bios longues, statut « Suivi(e) ⌄ »), attente dédiée sur `instagram.com` et respect strict du navigateur choisi.
 
 ## v0.0.3 (Archive / Secours)
 - Pouvait basculer vers Chrome malgré la sélection de Brave.

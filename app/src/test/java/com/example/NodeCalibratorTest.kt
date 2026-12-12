@@ -505,4 +505,88 @@ class NodeCalibratorTest {
 
     assertTrue(decision is ScreenDecision.FollowVerified)
   }
+
+  @Test
+  fun `extractRewardUsd reads task reward in modal and ignores top balance`() {
+    val nodes =
+      listOf(
+        node(1, text = "$0.16", top = 280, bottom = 330, clickable = false), // top balance bar < 30%
+        node(2, text = "Commencer · $0.0043", top = 1950, bottom = 2080),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapStartTask)
+    val start = decision as ScreenDecision.TapStartTask
+    assertEquals(0.0043, start.rewardUsd ?: 0.0, 0.00001)
+  }
+
+  @Test
+  fun `auto confirms explicit Ouvrir dans Instagram dialog`() {
+    val nodes =
+      listOf(
+        node(1, text = "Quitter Brave pour ouvrir dans Instagram ?", top = 1050, bottom = 1140, clickable = false),
+        node(2, text = "Annuler", left = 120, top = 1240, right = 480, bottom = 1320),
+        node(3, text = "Ouvrir", left = 540, top = 1240, right = 920, bottom = 1320),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapOpenInInstagramPrompt)
+    assertEquals(3, (decision as ScreenDecision.TapOpenInInstagramPrompt).node.id)
+  }
+
+  @Test
+  fun `never clicks Utiliser Instagram Lite banner as an open prompt`() {
+    val nodes =
+      listOf(
+        node(1, text = "instagram.com/vanillaswingers", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "Utiliser Instagram Lite", top = 1920, bottom = 2020),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.WaitingForScreen)
+  }
+
+  @Test
+  fun `detects Instagram rate limit alert and pauses automation safely`() {
+    val nodes =
+      listOf(
+        node(1, text = "Réessayer plus tard", top = 1050, bottom = 1120, clickable = false),
+        node(2, text = "Nous limitons la fréquence de certaines actions pour protéger notre communauté.", top = 1150, bottom = 1280, clickable = false),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.INSTAGRAM_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.AlertInstagramBlockedOrLogin)
+  }
 }

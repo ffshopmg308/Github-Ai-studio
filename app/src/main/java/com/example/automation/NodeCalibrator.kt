@@ -16,6 +16,7 @@ sealed class ScreenDecision {
     val tapX: Int,
     val tapY: Int,
     val targetHandle: String?,
+    val rewardUsd: Double? = null,
   ) : ScreenDecision()
 
   data class TapProfileLink(
@@ -23,6 +24,14 @@ sealed class ScreenDecision {
     val tapX: Int,
     val tapY: Int,
     val targetHandle: String?,
+    val rewardUsd: Double? = null,
+  ) : ScreenDecision()
+
+  data class TapOpenInInstagramPrompt(
+    val node: UiNodeSnapshot,
+    val tapX: Int,
+    val tapY: Int,
+    val promptLabel: String,
   ) : ScreenDecision()
 
   data class TapFollowButton(
@@ -51,6 +60,8 @@ sealed class ScreenDecision {
     val tapX: Int,
     val tapY: Int,
   ) : ScreenDecision()
+
+  data class AlertInstagramBlockedOrLogin(val reason: String) : ScreenDecision()
 
   data class WaitingForScreen(val reason: String) : ScreenDecision()
 }
@@ -137,6 +148,10 @@ object NodeCalibrator {
 
     if (looksLikeInstagramProfile) {
       return analyzeInstagramProfile(visibleNodes, screenWidth, screenHeight)
+    }
+
+    findOpenInInstagramPrompt(packageName, visibleNodes, hasFollowedCurrentTask)?.let {
+      return it
     }
 
     val isBrowser =
@@ -265,6 +280,10 @@ object NodeCalibrator {
       )
     }
 
+    detectInstagramAlert(nodes)?.let { alertReason ->
+      return ScreenDecision.AlertInstagramBlockedOrLogin(alertReason)
+    }
+
     return ScreenDecision.WaitingForScreen("Bouton « Suivre » du profil non encore visible…")
   }
 
@@ -356,6 +375,7 @@ object NodeCalibrator {
     }
 
     val targetHandle = extractTargetHandle(nodes, screenHeight)
+    val rewardUsd = extractRewardUsd(nodes, screenHeight)
 
     // 1. Special Case: "Toutes les places sont prises" -> Click "Tâche suivante" immediately
     val hasNoSpots =
@@ -414,6 +434,7 @@ object NodeCalibrator {
             tapX = calibratedX,
             tapY = linkNode.bounds.centerY,
             targetHandle = targetHandle,
+            rewardUsd = rewardUsd,
           )
         }
         return ScreenDecision.WaitingForScreen("Attente du lien profil Instagram…")
@@ -436,6 +457,7 @@ object NodeCalibrator {
         tapX = startButton.bounds.centerX,
         tapY = startButton.bounds.centerY,
         targetHandle = targetHandle,
+        rewardUsd = rewardUsd,
       )
     }
 
@@ -558,5 +580,105 @@ object NodeCalibrator {
       }
       ?.text
       ?.trim()
+  }
+
+  private val rewardRegex = Regex("""(?:\$\s*([0-9]+(?:[.,][0-9]{1,5})?)|([0-9]+(?:[.,][0-9]{1,5})?)\s*\$)""")
+
+  fun extractRewardUsd(nodes: List<UiNodeSnapshot>, screenHeight: Int): Double? {
+    val candidates =
+      nodes
+        .filter { it.bounds.top >= (screenHeight * 0.30f).toInt() }
+        .mapNotNull { node ->
+          val raw = node.text ?: node.contentDescription ?: return@mapNotNull null
+          val match = rewardRegex.find(raw) ?: return@mapNotNull null
+          val numStr = (match.groupValues[1].ifEmpty { match.groupValues[2] }).replace(',', '.')
+          val value = numStr.toDoubleOrNull() ?: return@mapNotNull null
+          if (value in 0.0001..5.0) value else null
+        }
+    return candidates.firstOrNull()
+  }
+
+  private fun findOpenInInstagramPrompt(
+    packageName: String,
+    nodes: List<UiNodeSnapshot>,
+    hasFollowedCurrentTask: Boolean,
+  ): ScreenDecision.TapOpenInInstagramPrompt? {
+    if (hasFollowedCurrentTask) return null
+    val isResolver =
+      packageName == "android" ||
+        packageName == "com.android.intentresolver" ||
+        packageName == "com.huawei.android.internal.app"
+    val isBrowser = packageName in AutomationConfig.SUPPORTED_BROWSER_PACKAGES
+    if (!isResolver && !isBrowser) return null
+
+    // Never confuse pr.social task cards with an external app prompt
+    val hasPrSocialModal =
+      nodes.any {
+        val l = it.normalizedLabel()
+        l.contains("abonnement sur instagram") ||
+          l.contains("confirmez votre abonnement") ||
+          l.contains("vérifier mon abonnement") ||
+          isStartActionLabel(l)
+      }
+    if (hasPrSocialModal) return null
+
+    val hasExplicitInstagramPrompt =
+      nodes.any {
+        val l = it.normalizedLabel()
+        l.contains("ouvrir dans instagram") ||
+          l.contains("ouvrir dans l'application instagram") ||
+          l.contains("open in instagram") ||
+          l.contains("use the instagram app") ||
+          l.contains("quitter brave") ||
+          l.contains("quitter chrome") ||
+          l.contains("application externe") ||
+          (isResolver && l.contains("instagram"))
+      }
+    if (!hasExplicitInstagramPrompt) return null
+
+    val button =
+      nodes.firstOrNull { node ->
+        val l = node.normalizedLabel()
+        val forbidden =
+          l.contains("lite") ||
+            l.contains("installer") ||
+            l.contains("télécharger") ||
+            l.contains("annuler") ||
+            l.contains("plus tard") ||
+            l.contains("jamais")
+        val allowed =
+          l == "ouvrir" ||
+            l == "continuer" ||
+            l == "une seule fois" ||
+            l == "just once" ||
+            l == "ouvrir l'app" ||
+            l == "ouvrir dans l'app" ||
+            l == "open"
+        allowed && !forbidden && node.isClickable && node.bounds.height >= 24
+      } ?: return null
+
+    return ScreenDecision.TapOpenInInstagramPrompt(
+      node = button,
+      tapX = button.bounds.centerX,
+      tapY = button.bounds.centerY,
+      promptLabel = button.text ?: button.contentDescription ?: "Ouvrir Instagram",
+    )
+  }
+
+  private fun detectInstagramAlert(nodes: List<UiNodeSnapshot>): String? {
+    val all = nodes.joinToString(" ") { it.normalizedLabel() }
+    return when {
+      all.contains("action bloquée") || all.contains("action blocked") ->
+        "Alerte Instagram : action bloquée temporairement — pause de sécurité."
+      all.contains("nous limitons la fréquence") ||
+        all.contains("réessayer plus tard") ||
+        all.contains("try again later") ->
+        "Limite Instagram détectée (« Réessayer plus tard ») — pause de sécurité."
+      all.contains("connectez-vous à instagram") ||
+        all.contains("connectez-vous pour continuer") ||
+        all.contains("log in to continue") ->
+        "Session Instagram déconnectée — reconnecte-toi sur Instagram."
+      else -> null
+    }
   }
 }
