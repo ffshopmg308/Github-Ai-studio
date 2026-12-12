@@ -828,4 +828,49 @@ class NodeCalibratorTest {
     assertTrue(decision is ScreenDecision.WaitAndTapNextTask)
     assertEquals(false, (decision as ScreenDecision.WaitAndTapNextTask).isConfirmedVerification)
   }
+
+  @Test
+  fun `stays in full web mode and ignores mobile web Ouvrir dans Instagram banner`() {
+    val nodes =
+      listOf(
+        node(1, text = "instagram.com/testuser", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "Ouvrir dans l'application Instagram", top = 1750, bottom = 1830, clickable = false),
+        node(3, text = "Ouvrir", left = 120, top = 1860, right = 960, bottom = 1960),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+        preferInstagramLite = true,
+      )
+
+    assertTrue(decision is ScreenDecision.WaitingForScreen)
+  }
+
+  @Test
+  fun `selects Instagram Lite when Android resolver chooser is opened by browser`() {
+    val nodes =
+      listOf(
+        node(1, text = "Ouvrir avec", top = 1200, bottom = 1260, clickable = false),
+        node(2, text = "Instagram", left = 100, top = 1360, right = 420, bottom = 1480),
+        node(3, text = "Instagram Lite", left = 480, top = 1360, right = 860, bottom = 1480),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = "android",
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+        preferInstagramLite = true,
+      )
+
+    assertTrue(decision is ScreenDecision.TapOpenInInstagramPrompt)
+    assertEquals("Instagram Lite", (decision as ScreenDecision.TapOpenInInstagramPrompt).promptLabel)
+  }
 }

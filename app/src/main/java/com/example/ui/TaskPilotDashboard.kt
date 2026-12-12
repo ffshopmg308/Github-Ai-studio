@@ -521,16 +521,16 @@ private fun CalibrationSettingsCard(
       ) {
         Column(modifier = Modifier.weight(1f)) {
           Text(
-            text = "Utiliser Instagram Lite (si installé)",
+            text = "Privilégier Instagram Lite (via navigateur)",
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurface,
           )
           Text(
             text =
               if (state.isInstagramLiteInstalled) {
-                "Installé ✓ — suivi dans IG Lite puis retour par Applis récentes"
+                "Installé ✓ — si le navigateur redirige, choisit IG Lite puis revient par Récents (désactiver liens externes pour rester 100% Web)"
               } else {
-                "Non installé — continuera dans le navigateur automatiquement"
+                "Non installé — le navigateur gère directement l'ouverture"
               },
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

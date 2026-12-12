@@ -1004,16 +1004,19 @@ object NodeCalibrator {
     }
 
     val hasExplicitInstagramPrompt =
-      nodes.any {
-        val l = it.normalizedLabel()
-        l.contains("ouvrir dans instagram") ||
-          l.contains("ouvrir dans l'application instagram") ||
-          l.contains("open in instagram") ||
-          l.contains("use the instagram app") ||
+      if (isResolver) {
+        nodes.any { it.normalizedLabel().contains("instagram") }
+      } else {
+        nodes.any {
+          val l = it.normalizedLabel()
           l.contains("quitter brave") ||
-          l.contains("quitter chrome") ||
-          l.contains("application externe") ||
-          (isResolver && l.contains("instagram"))
+            l.contains("quitter chrome") ||
+            l.contains("quitter le navigateur") ||
+            l.contains("leave brave") ||
+            l.contains("leave chrome") ||
+            l.contains("application externe") ||
+            l.contains("external app")
+        }
       }
     if (!hasExplicitInstagramPrompt) return null
 

@@ -48,7 +48,6 @@ class TaskPilotAccessibilityService :
   private var waitingReasonCount = 0
   private var verifiedThisTask = false
   private var hasEnteredInstagramForTask = false
-  private var redirectedToIgLiteForTask = false
   private var verifyTapRetries = 0
   private var followReturnAttempts = 0
   private var lastUrlNavigateTimeMs = 0L
@@ -148,7 +147,6 @@ class TaskPilotAccessibilityService :
   private fun resetPerTaskState() {
     verifiedThisTask = false
     hasEnteredInstagramForTask = false
-    redirectedToIgLiteForTask = false
     verifyTapRetries = 0
     followReturnAttempts = 0
     recentsSwitchAttempts = 0
@@ -287,25 +285,6 @@ class TaskPilotAccessibilityService :
     }
 
     val captured = captureTree(root, enhancedCompatibility = !state.effectiveOcrEnabled)
-
-    // If user has Instagram Lite installed and the profile link opened inside Brave/Chrome web instead,
-    // redirect cleanly once per task to Instagram Lite so the user can follow natively & switch via Recents.
-    if (
-      preferIgLite &&
-        !redirectedToIgLiteForTask &&
-        !state.hasFollowedCurrentTask &&
-        pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES &&
-        !NodeCalibrator.hasPrSocialModalMarkers(captured.snapshots)
-    ) {
-      val igUrl = extractInstagramUrlFromBrowser(captured.snapshots, screenH, state.activeTargetHandle)
-      if (igUrl != null) {
-        redirectedToIgLiteForTask = true
-        hasEnteredInstagramForTask = true
-        awaitingInstagramUntilMs = now + 10_000L
-        launchInstagramLiteProfile(igUrl)
-        return
-      }
-    }
 
     val treeDecision =
       NodeCalibrator.analyzeScreen(
@@ -945,48 +924,6 @@ class TaskPilotAccessibilityService :
         (it.text?.contains("instagram.com", ignoreCase = true) == true ||
           it.text?.contains("ig.me", ignoreCase = true) == true)
     }
-  }
-
-  private fun extractInstagramUrlFromBrowser(
-    snapshots: List<UiNodeSnapshot>,
-    screenH: Int,
-    activeHandle: String?,
-  ): String? {
-    val barText =
-      snapshots
-        .firstOrNull {
-          val id = it.viewIdResourceName.orEmpty()
-          (id.endsWith("url_bar") || id.endsWith("omnibox_text_input") || id.endsWith("location_bar")) &&
-            (it.bounds.top < (screenH * 0.22f).toInt() || it.bounds.bottom > (screenH * 0.85f).toInt())
-        }
-        ?.text
-        ?.trim()
-
-    val cleanUrl =
-      when {
-        barText != null && barText.contains("instagram.com", ignoreCase = true) -> {
-          val trimmed = barText.substringAfter("https://").substringAfter("http://")
-          "https://$trimmed"
-        }
-        !activeHandle.isNullOrBlank() -> {
-          val cleanHandle = activeHandle.trim().removePrefix("@")
-          if (cleanHandle.isNotEmpty()) "https://www.instagram.com/$cleanHandle/" else null
-        }
-        else -> null
-      }
-    return cleanUrl
-  }
-
-  private fun launchInstagramLiteProfile(profileUrl: String) {
-    val intent =
-      Intent(Intent.ACTION_VIEW, Uri.parse(profileUrl)).apply {
-        setPackage(AutomationConfig.INSTAGRAM_LITE_PACKAGE)
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-      }
-    runCatching { startActivity(intent) }
-      .onSuccess {
-        AutomationCoordinator.log(LogLevel.INFO, "Ouverture du profil dans Instagram Lite…")
-      }
   }
 
   private fun findTargetWindowRoot(includeSystemUi: Boolean = false): AccessibilityNodeInfo? {

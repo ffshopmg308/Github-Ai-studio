@@ -122,8 +122,8 @@ fun TutorialsTabContent(
           steps =
             listOf(
               "• Activez la « Navigation à 3 boutons » (◁ Retour • ○ Accueil • ▢ Récents) dans Paramètres → Système → Gestes / Mode de navigation.",
-              "• Si Instagram Lite est installé (recommandé sur Android 8–10 et petits téléphones), PR BOT ouvre le profil dans Instagram Lite, clique « Suivre », puis appuie sur Récents (▢) et sélectionne votre navigateur (Brave ou Chrome) pour valider.",
-              "• Si vous n'avez pas Instagram Lite, PR BOT continue automatiquement dans Brave/Chrome comme d'habitude.",
+              "• PR BOT laisse toujours le navigateur gérer l'ouverture : si Brave/Chrome redirige vers Instagram Lite, PR BOT y clique « Suivre » puis revient par Récents (▢) vers votre navigateur.",
+              "• Pour un mode 100% Web (sans appli IG), désactivez « Ouvrir les liens compatibles » dans les infos d'Instagram et les liens externes dans Brave : PR BOT restera dans le navigateur.",
             ),
           actionButtons = {
             FilledTonalButton(
