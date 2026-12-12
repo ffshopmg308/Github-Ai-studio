@@ -60,6 +60,7 @@ sealed class ScreenDecision {
     val node: UiNodeSnapshot,
     val tapX: Int,
     val tapY: Int,
+    val isConfirmedVerification: Boolean = true,
   ) : ScreenDecision()
 
   data class TapNextTaskImmediate(
@@ -146,14 +147,20 @@ object NodeCalibrator {
           l == "suivi(e)s" ||
           l.endsWith("suivi(e)s") ||
           l == "abonnés" ||
-          l.endsWith("abonnés")
+          l.endsWith("abonnés") ||
+          l == "abonnes" ||
+          l.endsWith("abonnes") ||
+          l == "abonnements" ||
+          l.endsWith("abonnements")
       }
     val hasProfileActions =
       visibleNodes.any {
         val l = it.normalizedLabel()
         l == "contacter" ||
           l == "envoyer un message" ||
-          l.contains("suggestions pour vous")
+          l.contains("suggestions pour vous") ||
+          l.contains("comptes à découvrir") ||
+          l.contains("comptes a decouvrir")
       }
 
     val looksLikeInstagramProfile =
@@ -208,7 +215,61 @@ object NodeCalibrator {
         l.contains("le lien apparait une fois") ||
         l.contains("places restantes") ||
         l.contains("en vérification") ||
+        l.contains("en verification") ||
         isStartActionLabel(l)
+    }
+  }
+
+  fun hasTaskFailedOrUnavailableMarkers(nodes: List<UiNodeSnapshot>): Boolean {
+    return nodes.any {
+      val l = it.normalizedLabel()
+      l.contains("toutes les places sont prises") ||
+        l.contains("quelqu'un vient de prendre la dernière place") ||
+        l.contains("quelqu’un vient de prendre la dernière place") ||
+        l.contains("plus de places") ||
+        l.contains("no spots left") ||
+        l.contains("vérification échouée") ||
+        l.contains("verification echouee") ||
+        l.contains("vérification a échoué") ||
+        l.contains("verification a echoue") ||
+        l.contains("échec de la vérification") ||
+        l.contains("echec de la verification") ||
+        l.contains("verification failed") ||
+        l.contains("abonnement non trouvé") ||
+        l.contains("abonnement non trouve") ||
+        l.contains("abonnement introuvable") ||
+        l.contains("abonnement non détecté") ||
+        l.contains("abonnement non detecte") ||
+        l.contains("vous n'êtes pas abonné") ||
+        l.contains("vous n’êtes pas abonné") ||
+        l.contains("vous n'etes pas abonne") ||
+        l.contains("impossible de vérifier") ||
+        l.contains("impossible de verifier") ||
+        l.contains("tâche expirée") ||
+        l.contains("tache expiree") ||
+        l.contains("tâche annulée") ||
+        l.contains("tache annulee") ||
+        l.contains("task expired")
+    }
+  }
+
+  fun hasVerificationSubmittedMarkers(nodes: List<UiNodeSnapshot>): Boolean {
+    if (hasTaskFailedOrUnavailableMarkers(nodes)) return false
+    return nodes.any {
+      val l = it.normalizedLabel()
+      l.contains("en vérification") ||
+        l.contains("en verification") ||
+        l.contains("la vérification prend généralement") ||
+        l.contains("la verification prend generalement") ||
+        l.contains("vérification en cours") ||
+        l.contains("verification en cours") ||
+        l.contains("abonnement vérifié") ||
+        l.contains("abonnement verifie") ||
+        l.contains("tâche vérifiée") ||
+        l.contains("tache verifiee") ||
+        l.contains("récompense créditée") ||
+        l.contains("recompense creditee") ||
+        l.contains("verification usually takes")
     }
   }
 
@@ -239,12 +300,13 @@ object NodeCalibrator {
         val l = node.normalizedLabel()
         (l == targetKeyword ||
           l.startsWith("$targetKeyword ") ||
+          l.startsWith("$targetKeyword,") ||
           l.contains("pr.social") ||
           l.contains("tâches") ||
           (targetKeyword == "brave" && l.contains("brave")) ||
           (targetKeyword == "chrome" && l.contains("chrome"))) &&
           !l.contains("instagram") &&
-          node.bounds.top in (screenHeight * 0.04f).toInt()..(screenHeight * 0.85f).toInt() &&
+          node.bounds.top in (screenHeight * 0.03f).toInt()..(screenHeight * 0.88f).toInt() &&
           node.bounds.height >= (screenHeight * 0.008f).toInt().coerceAtLeast(12)
       }
 
@@ -308,7 +370,12 @@ object NodeCalibrator {
           val t = it.normalizedText()
           t.startsWith("suggestions") ||
             t.contains("suggestions pour vous") ||
+            t.contains("comptes à découvrir") ||
+            t.contains("comptes a decouvrir") ||
+            t.contains("discover people") ||
             t == "voir tout" ||
+            t == "afficher tout" ||
+            t == "see all" ||
             t == "comptes similaires" ||
             t.startsWith("suggested")
         }
@@ -326,13 +393,17 @@ object NodeCalibrator {
             t == "suivi(e)s" ||
             t.endsWith("suivi(e)s") ||
             t == "abonnés" ||
-            t.endsWith("abonnés")
+            t.endsWith("abonnés") ||
+            t == "abonnes" ||
+            t.endsWith("abonnes") ||
+            t == "abonnements" ||
+            t.endsWith("abonnements")
         }
         .maxOfOrNull { it.bounds.bottom } ?: (screenHeight * 0.18f).toInt()
 
     val minFollowTop =
       (statsBottom - (screenHeight * 0.015f).toInt()).coerceAtLeast((screenHeight * 0.15f).toInt())
-    val maxFollowBottom = minOf((screenHeight * 0.74f).toInt(), suggestionsTop)
+    val preMsgMaxBottom = minOf((screenHeight * 0.74f).toInt(), suggestionsTop)
     val minBtnHeight = (screenHeight * 0.010f).toInt().coerceAtLeast(14)
 
     val messageRowNodes =
@@ -343,10 +414,19 @@ object NodeCalibrator {
           label == "contacter" ||
           label == "e-mail") &&
           it.bounds.top >= minFollowTop &&
-          it.bounds.bottom <= maxFollowBottom
+          it.bounds.bottom <= preMsgMaxBottom
       }
 
-    // Step 6 FIRST: Has "Suivre" already become "Suivi(e)" / "Suivi(e) v"?
+    // If "Envoyer un message" / "Contacter" is present, the primary Follow/Followed button is on that EXACT row,
+    // never inside suggestion cards lower down on the page.
+    val rowClampBottom =
+      messageRowNodes.maxOfOrNull {
+        it.bounds.bottom + (screenHeight * 0.022f).toInt()
+      }
+    val maxFollowBottom =
+      if (rowClampBottom != null) minOf(preMsgMaxBottom, rowClampBottom) else preMsgMaxBottom
+
+    // Step 6 FIRST: Has "Suivre"/"S'abonner" already become "Suivi(e)" / "Abonné v" / "Following"?
     val followedNode =
       nodes
         .filter { node ->
@@ -354,7 +434,7 @@ object NodeCalibrator {
           val d = node.normalizedDesc()
           val matchesFollowed = isFollowedButtonLabel(t) || isFollowedButtonLabel(d)
           val minWidth =
-            if (node.className == "ocr.Line") (screenWidth * 0.05f).toInt()
+            if (node.className == "ocr.Line") (screenWidth * 0.045f).toInt()
             else (screenWidth * 0.12f).toInt()
           matchesFollowed &&
             node.bounds.top >= minFollowTop &&
@@ -367,11 +447,11 @@ object NodeCalibrator {
 
     if (followedNode != null) {
       return ScreenDecision.FollowVerified(
-        matchedLabel = followedNode.text ?: followedNode.contentDescription ?: "Suivi(e)"
+        matchedLabel = followedNode.text ?: followedNode.contentDescription ?: "Abonné"
       )
     }
 
-    // Step 5: Locate primary profile "Suivre" button (strictly above Suggestions)
+    // Step 5: Locate primary profile "Suivre" / "S'abonner" / "Follow" button (strictly above Suggestions)
     val followCandidates =
       nodes.filter { node ->
         val t = node.normalizedText()
@@ -380,13 +460,15 @@ object NodeCalibrator {
           t == "suivre" ||
             t == "follow" ||
             t == "s'abonner" ||
+            t == "s’abonner" ||
             t == "suivre en retour" ||
             t == "follow back" ||
             d == "suivre" ||
             d == "follow" ||
-            d == "s'abonner"
+            d == "s'abonner" ||
+            d == "s’abonner"
         val minWidth =
-          if (node.className == "ocr.Line") (screenWidth * 0.05f).toInt()
+          if (node.className == "ocr.Line") (screenWidth * 0.045f).toInt()
           else (screenWidth * 0.12f).toInt()
 
         isFollowText &&
@@ -418,24 +500,36 @@ object NodeCalibrator {
   }
 
   fun isFollowedButtonLabel(normalized: String): Boolean {
-    if (normalized.isEmpty()) return false
-    if (normalized == "suivi(e)s" || normalized.endsWith("suivi(e)s")) return false
-    if (normalized.startsWith("abonnement") || normalized == "followers" || normalized.endsWith("followers")) {
+    if (normalized.isEmpty() || normalized.length > 22) return false
+    if (
+      normalized.contains(":") ||
+        normalized.contains(" par ") ||
+        normalized.contains(" by ") ||
+        normalized == "suivi(e)s" ||
+        normalized.endsWith("suivi(e)s") ||
+        normalized.startsWith("abonnement") ||
+        normalized == "abonnés" ||
+        normalized == "abonnes" ||
+        normalized == "followers" ||
+        normalized.endsWith("followers")
+    ) {
       return false
     }
-    return normalized.startsWith("suivi(e)") ||
+    return normalized == "abonné" ||
+      normalized.startsWith("abonné ") ||
+      normalized == "abonne" ||
+      normalized.startsWith("abonne ") ||
+      normalized.startsWith("abonné(") ||
+      normalized.startsWith("abonne(") ||
+      normalized.startsWith("suivi(e)") ||
       normalized == "suivie" ||
       normalized.startsWith("suivie ") ||
       normalized == "suivi" ||
       normalized.startsWith("suivi ") ||
       normalized == "following" ||
       normalized.startsWith("following ") ||
-      normalized.startsWith("demandé(e)") ||
-      normalized.startsWith("demande(e)") ||
-      normalized == "abonné(e)" ||
-      normalized == "abonne(e)" ||
-      normalized.startsWith("abonné(e) ") ||
-      normalized.startsWith("abonne(e) ") ||
+      normalized.startsWith("demandé") ||
+      normalized.startsWith("demande(") ||
       normalized == "requested"
   }
 
@@ -507,21 +601,15 @@ object NodeCalibrator {
     val targetHandle = extractTargetHandle(nodes, screenHeight)
     val rewardUsd = extractRewardUsd(nodes, screenHeight)
 
-    // 1. Special Case: "Toutes les places sont prises" -> Click "Tâche suivante" immediately
-    val hasNoSpots =
-      nodes.any {
-        val l = it.normalizedLabel()
-        l.contains("toutes les places sont prises") ||
-          l.contains("quelqu'un vient de prendre la dernière place") ||
-          l.contains("quelqu’un vient de prendre la dernière place")
-      }
+    // 1. Special Case: "Toutes les places sont prises" or failed/expired task -> Click "Tâche suivante" immediately without crediting
+    val hasNoSpotsOrFailed = hasTaskFailedOrUnavailableMarkers(nodes)
 
     val nextTaskButton =
       findPrimaryActionButton(nodes, screenWidth, screenHeight) { label ->
         label.contains("tâche suivante") || label.contains("tache suivante")
       }
 
-    if (hasNoSpots && nextTaskButton != null) {
+    if (hasNoSpotsOrFailed && nextTaskButton != null) {
       return ScreenDecision.TapNextTaskImmediate(
         node = nextTaskButton,
         tapX = nextTaskButton.bounds.centerX,
@@ -535,17 +623,14 @@ object NodeCalibrator {
         label.contains("vérifier mon abonnement") || label.contains("verifier mon abonnement")
       }
 
-    val isVerificationSubmitted =
-      nodes.any {
-        val l = it.normalizedLabel()
-        l.contains("en vérification") || l.contains("la vérification prend généralement")
-      }
+    val isVerificationSubmitted = hasVerificationSubmittedMarkers(nodes)
 
     if ((isVerificationSubmitted || verifyButton == null) && nextTaskButton != null) {
       return ScreenDecision.WaitAndTapNextTask(
         node = nextTaskButton,
         tapX = nextTaskButton.bounds.centerX,
         tapY = nextTaskButton.bounds.centerY,
+        isConfirmedVerification = isVerificationSubmitted,
       )
     }
 
@@ -775,18 +860,109 @@ object NodeCalibrator {
 
   private val rewardRegex = Regex("""(?:\$\s*([0-9]+(?:[.,][0-9]{1,5})?)|([0-9]+(?:[.,][0-9]{1,5})?)\s*\$)""")
 
+  private data class RewardCandidate(
+    val value: Double,
+    val score: Int,
+  )
+
   fun extractRewardUsd(nodes: List<UiNodeSnapshot>, screenHeight: Int): Double? {
+    val rewardAnchorNodes =
+      nodes.filter {
+        val l = it.normalizedLabel()
+        (l.contains("récompense") || l.contains("recompense") || l.contains("reward")) &&
+          it.bounds.top >= (screenHeight * 0.25f).toInt()
+      }
+
+    val modalTopAnchor =
+      nodes
+        .filter {
+          val l = it.normalizedLabel()
+          (l.contains("confirmez votre abonnement") ||
+            l.contains("le lien apparaît une fois") ||
+            l.contains("le lien apparait une fois") ||
+            l.contains("places restantes") ||
+            l.contains("récompense") ||
+            l.contains("recompense") ||
+            (l.startsWith("@") && !l.contains(" "))) &&
+            it.bounds.top >= (screenHeight * 0.22f).toInt() &&
+            it.bounds.bottom <= (screenHeight * 0.78f).toInt()
+        }
+        .minOfOrNull { it.bounds.top }
+
+    val modalBottomAnchor =
+      nodes
+        .filter {
+          val l = it.normalizedLabel()
+          isStartActionLabel(l) ||
+            l.contains("vérifier mon abonnement") ||
+            l.contains("verifier mon abonnement") ||
+            l.contains("annuler la tâche") ||
+            l.contains("annuler la tache")
+        }
+        .maxOfOrNull { it.bounds.bottom }
+
+    val minTop =
+      maxOf(
+        (screenHeight * 0.28f).toInt(),
+        (modalTopAnchor ?: (screenHeight * 0.34f).toInt()) - (screenHeight * 0.04f).toInt(),
+      )
+    val maxBottom =
+      (modalBottomAnchor ?: (screenHeight * 0.94f).toInt()) + (screenHeight * 0.02f).toInt()
+
     val candidates =
       nodes
-        .filter { it.bounds.top >= (screenHeight * 0.30f).toInt() }
+        .filter { it.bounds.top in minTop..maxBottom }
         .mapNotNull { node ->
           val raw = node.text ?: node.contentDescription ?: return@mapNotNull null
+          val l = normalize(raw)
+          if (
+            l.contains("solde") ||
+              l.contains("balance") ||
+              l.contains("retrait") ||
+              l.contains("withdraw") ||
+              l.contains("minimum") ||
+              l.contains("portefeuille") ||
+              l.contains("wallet") ||
+              l.contains("gagné") ||
+              l.contains("gagne") ||
+              l.contains("earned") ||
+              l.contains("total") ||
+              l.contains("historique")
+          ) {
+            return@mapNotNull null
+          }
+
           val match = rewardRegex.find(raw) ?: return@mapNotNull null
           val numStr = (match.groupValues[1].ifEmpty { match.groupValues[2] }).replace(',', '.')
           val value = numStr.toDoubleOrNull() ?: return@mapNotNull null
-          if (value in 0.0001..5.0) value else null
+
+          val isOnStartBtn = isStartActionLabel(l) || l.contains("commencer")
+          val sameNodeHasReward =
+            l.contains("récompense") || l.contains("recompense") || l.contains("reward")
+          val nearRewardAnchor =
+            rewardAnchorNodes.any { anchor ->
+              abs(node.bounds.centerY - anchor.bounds.centerY) <= (screenHeight * 0.07f).toInt() ||
+                node.bounds.top in anchor.bounds.top..(anchor.bounds.bottom + (screenHeight * 0.07f).toInt())
+            }
+          val isExplicitlyTagged = isOnStartBtn || sameNodeHasReward || nearRewardAnchor
+
+          val maxAllowed = if (isExplicitlyTagged) 1.0 else 0.25
+          if (value !in 0.0001..maxAllowed) return@mapNotNull null
+
+          var score = 0
+          if (isOnStartBtn) score += 1000
+          if (sameNodeHasReward) score += 700
+          if (nearRewardAnchor) score += 500
+          if (modalTopAnchor != null && node.bounds.top >= modalTopAnchor) score += 200
+          if (node.bounds.top >= (screenHeight * 0.42f).toInt()) score += 100
+          val fracDigits = numStr.substringAfter('.', "").length
+          if (fracDigits >= 3) score += 80
+          if (l.contains("abonnement sur instagram")) score -= 300
+
+          RewardCandidate(value = value, score = score)
         }
-    return candidates.firstOrNull()
+
+    return candidates.maxByOrNull { it.score }?.value
   }
 
   private fun findOpenInInstagramPrompt(

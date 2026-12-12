@@ -693,4 +693,139 @@ class NodeCalibratorTest {
 
     assertTrue(decision is ScreenDecision.WaitingForScreen)
   }
+
+  @Test
+  fun `step 6 detects Abonne v next to Envoyer un message and ignores bottom Comptes a decouvrir S abonner`() {
+    val nodes =
+      listOf(
+        node(1, text = "publications", left = 300, top = 430, right = 520, bottom = 470, clickable = false),
+        node(2, text = "abonnés", left = 550, top = 430, right = 730, bottom = 470, clickable = false),
+        node(3, text = "abonnements", left = 760, top = 430, right = 1000, bottom = 470, clickable = false),
+        node(4, text = "Abonné(e) : daniellah3626", left = 180, top = 890, right = 620, bottom = 940, clickable = false),
+        UiNodeSnapshot(
+          id = 5,
+          parentId = null,
+          viewIdResourceName = null,
+          className = "ocr.Line",
+          text = "Abonné v",
+          contentDescription = null,
+          bounds = NodeBounds(180, 1020, 355, 1070),
+          isClickable = true,
+          isVisibleToUser = true,
+          isEnabled = true,
+          depth = 1,
+        ),
+        node(6, text = "Envoyer un message", left = 490, top = 1000, right = 920, bottom = 1090),
+        node(7, text = "Comptes à découvrir", left = 30, top = 1140, right = 420, bottom = 1190, clickable = false),
+        node(8, text = "Afficher tout", left = 800, top = 1140, right = 1030, bottom = 1190, clickable = false),
+        node(9, text = "S'abonner", left = 65, top = 1660, right = 415, bottom = 1755),
+        node(10, text = "S'abonner", left = 480, top = 1660, right = 830, bottom = 1755),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.INSTAGRAM_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.FollowVerified)
+  }
+
+  @Test
+  fun `step 5 ignores Abonne(e) par social context above S abonner and clicks primary S abonner`() {
+    val nodes =
+      listOf(
+        node(1, text = "publications", left = 300, top = 430, right = 520, bottom = 470, clickable = false),
+        node(2, text = "abonnés", left = 550, top = 430, right = 730, bottom = 470, clickable = false),
+        node(3, text = "Abonné(e) : daniellah3626", left = 180, top = 890, right = 620, bottom = 940, clickable = false),
+        node(4, text = "S'abonner", left = 50, top = 1000, right = 460, bottom = 1090),
+        node(5, text = "Envoyer un message", left = 490, top = 1000, right = 920, bottom = 1090),
+        node(6, text = "Comptes à découvrir", left = 30, top = 1140, right = 420, bottom = 1190, clickable = false),
+        node(7, text = "S'abonner", left = 65, top = 1660, right = 415, bottom = 1755),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.INSTAGRAM_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapFollowButton)
+    assertEquals(4, (decision as ScreenDecision.TapFollowButton).node.id)
+  }
+
+  @Test
+  fun `extractRewardUsd ignores background tasks wallet balance and withdraw minimum`() {
+    val nodes =
+      listOf(
+        node(1, text = "Solde : $0.42", top = 740, bottom = 790, clickable = false),
+        node(2, text = "Abonnement sur Instagram $0.0250", top = 860, bottom = 920, clickable = false),
+        node(3, text = "@compte_cible", top = 980, bottom = 1040, clickable = false),
+        node(4, text = "Récompense : $0.0031", top = 1160, bottom = 1220, clickable = false),
+        node(5, text = "Retrait minimum $5.00", top = 1520, bottom = 1570, clickable = false),
+        node(6, text = "Confirmez votre abonnement", top = 1600, bottom = 1660, clickable = false),
+        node(7, text = "www.instagram.com/compte_cible", top = 1710, bottom = 1790),
+        node(8, text = "Vérifier mon abonnement", top = 1940, bottom = 2070),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapProfileLink)
+    val link = decision as ScreenDecision.TapProfileLink
+    assertEquals(0.0031, link.rewardUsd ?: 0.0, 0.00001)
+  }
+
+  @Test
+  fun `failed verification modal clicks Tache suivante immediately without confirming reward`() {
+    val nodes =
+      listOf(
+        node(1, text = "Vérification échouée : abonnement non détecté", top = 1300, bottom = 1380, clickable = false),
+        node(2, text = "Tâche suivante", top = 1900, bottom = 2030),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = true,
+      )
+
+    assertTrue(decision is ScreenDecision.TapNextTaskImmediate)
+  }
+
+  @Test
+  fun `unconfirmed Tache suivante modal without En verification sets isConfirmedVerification false`() {
+    val nodes =
+      listOf(
+        node(1, text = "Action terminée", top = 1300, bottom = 1380, clickable = false),
+        node(2, text = "Tâche suivante", top = 1900, bottom = 2030),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = true,
+      )
+
+    assertTrue(decision is ScreenDecision.WaitAndTapNextTask)
+    assertEquals(false, (decision as ScreenDecision.WaitAndTapNextTask).isConfirmedVerification)
+  }
 }

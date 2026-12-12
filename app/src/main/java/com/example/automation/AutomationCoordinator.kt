@@ -203,9 +203,18 @@ object AutomationCoordinator {
     _state.update { it.copy(hasFollowedCurrentTask = followed) }
   }
 
-  fun setPendingRewardUsd(rewardUsd: Double?) {
-    if (rewardUsd != null && rewardUsd in 0.0001..5.0) {
-      _state.update { it.copy(pendingRewardUsd = rewardUsd) }
+  fun clearPendingReward() {
+    _state.update { it.copy(pendingRewardUsd = 0.0) }
+  }
+
+  fun setPendingRewardUsd(rewardUsd: Double?, resetPrevious: Boolean = false) {
+    val sanitized = if (rewardUsd != null && rewardUsd in 0.0001..1.0) rewardUsd else 0.0
+    _state.update { current ->
+      when {
+        resetPrevious -> current.copy(pendingRewardUsd = sanitized)
+        current.pendingRewardUsd <= 0.0 && sanitized > 0.0 -> current.copy(pendingRewardUsd = sanitized)
+        else -> current
+      }
     }
   }
 

@@ -539,17 +539,24 @@ class OcrScreenRecognizer {
         )
 
       when {
-        allText.contains("toutes les places sont prises") || allText.contains("dernière place") ->
+        NodeCalibrator.hasTaskFailedOrUnavailableMarkers(ocrNodes) ||
+          allText.contains("toutes les places sont prises") ||
+          allText.contains("dernière place") ->
           return ScreenDecision.TapNextTaskImmediate(synthButton, centeredX, centeredY)
 
-        allText.contains("en vérification") ||
-          allText.contains("vérification prend généralement") ||
+        NodeCalibrator.hasVerificationSubmittedMarkers(ocrNodes) ||
           allText.contains("ouvrir « mes tâches") ||
           (allText.contains("mes tâches") && allText.contains("tâche suivante")) ||
           (CalibrationCache.matchesOrangeBand(CalibrationCache.nextTaskButton, centeredY, screenHeight) &&
             allText.contains("vérification")) -> {
             CalibrationCache.recordCacheHit()
-            return ScreenDecision.WaitAndTapNextTask(synthButton, centeredX, centeredY)
+            val confirmed = NodeCalibrator.hasVerificationSubmittedMarkers(ocrNodes)
+            return ScreenDecision.WaitAndTapNextTask(
+              node = synthButton,
+              tapX = centeredX,
+              tapY = centeredY,
+              isConfirmedVerification = confirmed,
+            )
           }
 
         allText.contains("annuler la tâche") ||
@@ -610,7 +617,13 @@ class OcrScreenRecognizer {
               l.endsWith("publications") ||
               l == "followers" ||
               l.endsWith("followers") ||
+              l == "abonnés" ||
+              l.endsWith("abonnés") ||
+              l == "abonnements" ||
+              l.endsWith("abonnements") ||
               l.contains("suggestions pour vous") ||
+              l.contains("comptes à découvrir") ||
+              l.contains("comptes a decouvrir") ||
               l.contains("utiliser instagram lite")
           })
 
@@ -621,7 +634,12 @@ class OcrScreenRecognizer {
             val t = NodeCalibrator.normalize(it.text)
             t.startsWith("suggestions") ||
               t.contains("suggestions pour vous") ||
+              t.contains("comptes à découvrir") ||
+              t.contains("comptes a decouvrir") ||
+              t.contains("discover people") ||
               t == "voir tout" ||
+              t == "afficher tout" ||
+              t == "see all" ||
               t.startsWith("suggested")
           }
           .minOfOrNull { it.bounds.top } ?: (screenHeight * 0.74f).toInt()
@@ -635,15 +653,88 @@ class OcrScreenRecognizer {
               t == "followers" ||
               t.endsWith("followers") ||
               t == "suivi(e)s" ||
-              t.endsWith("suivi(e)s")
+              t.endsWith("suivi(e)s") ||
+              t == "abonnés" ||
+              t.endsWith("abonnés") ||
+              t == "abonnements" ||
+              t.endsWith("abonnements")
           }
           .maxOfOrNull { it.bounds.bottom } ?: (screenHeight * 0.24f).toInt()
 
       val minFollowY = maxOf(statsBottom + (screenHeight * 0.005f).toInt(), (screenHeight * 0.22f).toInt())
-      val maxFollowY = minOf(suggestionsTop - (screenHeight * 0.004f).toInt(), (screenHeight * 0.74f).toInt())
+      val rowTolerance = (screenHeight * 0.032f).toInt()
+      val preMsgMaxY = minOf(suggestionsTop - (screenHeight * 0.004f).toInt(), (screenHeight * 0.74f).toInt())
 
-      // 3a. Look directly for the blue "Suivre" pill button band (half-width OR full-width)
-      val blueBand = findInstagramBlueFollowButtonBand(bitmap, minFollowY, maxFollowY, ignoreRect)
+      val msgNode =
+        ocrNodes.firstOrNull {
+          val l = NodeCalibrator.normalize(it.text)
+          (l == "envoyer un message" || l == "contacter" || l == "message") &&
+            it.bounds.top in (screenHeight * 0.18f).toInt()..preMsgMaxY
+        }
+
+      // If Envoyer un message / Contacter is present, clamp follow/followed detection strictly to that row!
+      val maxFollowY =
+        if (msgNode != null) {
+          minOf(preMsgMaxY, msgNode.bounds.bottom + (screenHeight * 0.022f).toInt())
+        } else {
+          preMsgMaxY
+        }
+
+      // 3a. FIRST check if the profile button has ALREADY switched to Followed (text or neutral button color)
+      if (msgNode != null) {
+        val leftLabel =
+          ocrNodes.firstOrNull {
+            it.bounds.left < (screenWidth * 0.64f).toInt() &&
+              abs(it.bounds.centerY - msgNode.bounds.centerY) < rowTolerance &&
+              NodeCalibrator.isFollowedButtonLabel(NodeCalibrator.normalize(it.text))
+          }
+        if (leftLabel != null) {
+          return ScreenDecision.FollowVerified(leftLabel.text ?: "Abonné")
+        }
+
+        val checkXs =
+          intArrayOf(
+            (screenWidth * 0.08f).toInt(),
+            (screenWidth * 0.12f).toInt(),
+            (screenWidth * 0.36f).toInt(),
+            (screenWidth * 0.40f).toInt(),
+          )
+        val y = msgNode.bounds.centerY.coerceIn(0, bitmap.height - 1)
+        var neutralHits = 0
+        for (x in checkXs) {
+          val cx = x.coerceIn(0, bitmap.width - 1)
+          if (ignoreRect?.contains(cx, y) == true) continue
+          if (isFollowedNeutralButtonPixel(bitmap.getPixel(cx, y))) {
+            neutralHits++
+          }
+        }
+        if (recentlyTappedFollow && neutralHits >= 2) {
+          return ScreenDecision.FollowVerified("Abonné / Suivi(e) (couleur validée)")
+        }
+      } else {
+        val wideFollowedLabel =
+          ocrNodes.firstOrNull {
+            it.bounds.top in minFollowY..maxFollowY &&
+              it.bounds.left < (screenWidth * 0.64f).toInt() &&
+              NodeCalibrator.isFollowedButtonLabel(NodeCalibrator.normalize(it.text))
+          }
+        if (wideFollowedLabel != null) {
+          return ScreenDecision.FollowVerified(wideFollowedLabel.text ?: "Abonné")
+        }
+
+        if (
+          recentlyTappedFollow &&
+            hasFullWidthNeutralButtonBand(bitmap, minFollowY, maxFollowY, ignoreRect)
+        ) {
+          return ScreenDecision.FollowVerified("Abonné / Suivi(e) (pleine largeur)")
+        }
+      }
+
+      // 3b. Only if NOT yet followed, look for the blue "Suivre" / "S'abonner" pill in the header row
+      val blueSearchMinY =
+        if (msgNode != null) maxOf(minFollowY, msgNode.bounds.top - (screenHeight * 0.025f).toInt())
+        else minFollowY
+      val blueBand = findInstagramBlueFollowButtonBand(bitmap, blueSearchMinY, maxFollowY, ignoreRect)
       if (blueBand != null) {
         val tapX =
           if (blueBand.isFullWidth) (screenWidth * 0.46f).toInt()
@@ -667,66 +758,6 @@ class OcrScreenRecognizer {
             depth = 1,
           )
         return ScreenDecision.TapFollowButton(synthFollow, tapX, tapY, confidence = 290)
-      }
-
-      // 3b. Check row aligned with Contacter / Message / Envoyer un message OR full-width followed state
-      val rowTolerance = (screenHeight * 0.032f).toInt()
-      val msgNode =
-        ocrNodes.firstOrNull {
-          val l = NodeCalibrator.normalize(it.text)
-          (l == "envoyer un message" || l == "contacter" || l == "message") &&
-            it.bounds.top in (screenHeight * 0.18f).toInt()..maxFollowY
-        }
-
-      if (msgNode != null) {
-        val checkXs =
-          intArrayOf(
-            (screenWidth * 0.08f).toInt(),
-            (screenWidth * 0.12f).toInt(),
-            (screenWidth * 0.36f).toInt(),
-            (screenWidth * 0.40f).toInt(),
-          )
-        val y = msgNode.bounds.centerY.coerceIn(0, bitmap.height - 1)
-        var neutralHits = 0
-        for (x in checkXs) {
-          val cx = x.coerceIn(0, bitmap.width - 1)
-          if (ignoreRect?.contains(cx, y) == true) continue
-          if (isFollowedNeutralButtonPixel(bitmap.getPixel(cx, y))) {
-            neutralHits++
-          }
-        }
-
-        val leftLabel =
-          ocrNodes.firstOrNull {
-            it.bounds.left < (screenWidth * 0.64f).toInt() &&
-              abs(it.bounds.centerY - msgNode.bounds.centerY) < rowTolerance &&
-              NodeCalibrator.isFollowedButtonLabel(NodeCalibrator.normalize(it.text))
-          }
-
-        if (leftLabel != null) {
-          return ScreenDecision.FollowVerified(leftLabel.text ?: "Suivi(e)")
-        }
-
-        if (recentlyTappedFollow && neutralHits >= 2) {
-          return ScreenDecision.FollowVerified("Suivi(e) (couleur validée)")
-        }
-      } else {
-        val wideFollowedLabel =
-          ocrNodes.firstOrNull {
-            it.bounds.top in minFollowY..maxFollowY &&
-              it.bounds.left < (screenWidth * 0.64f).toInt() &&
-              NodeCalibrator.isFollowedButtonLabel(NodeCalibrator.normalize(it.text))
-          }
-        if (wideFollowedLabel != null) {
-          return ScreenDecision.FollowVerified(wideFollowedLabel.text ?: "Suivi(e)")
-        }
-
-        if (
-          recentlyTappedFollow &&
-            hasFullWidthNeutralButtonBand(bitmap, minFollowY, maxFollowY, ignoreRect)
-        ) {
-          return ScreenDecision.FollowVerified("Suivi(e) (pleine largeur)")
-        }
       }
     }
 

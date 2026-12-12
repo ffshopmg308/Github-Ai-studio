@@ -178,7 +178,10 @@ class TaskPilotAccessibilityService :
           }
 
           runSingleTick(state)
-          delay(AutomationConfig.STEP_POLL_INTERVAL_MS)
+          val pollDelay =
+            if (System.currentTimeMillis() < returningViaRecentsUntilMs) 350L
+            else AutomationConfig.STEP_POLL_INTERVAL_MS
+          delay(pollDelay)
         }
       }
   }
@@ -251,17 +254,9 @@ class TaskPilotAccessibilityService :
 
   private suspend fun runSingleTick(state: AutomationState) {
     val now = System.currentTimeMillis()
-    val requiredCooldown =
-      AutomationConfig.ACTION_COOLDOWN_MS +
-        if (state.humanModeEnabled) nextActionJitterMs else 0L
-    if (now - lastActionTimeMs < requiredCooldown) {
-      return
-    }
-
     val (screenW, screenH) = getRealScreenDimensions()
-    val preferIgLite = state.useInstagramLiteIfAvailable && state.isInstagramLiteInstalled
 
-    // 0. If currently switching back via Recent Apps, look specifically for user's chosen browser card!
+    // 0. If currently switching back via Recent Apps, bypass action cooldown for instant return!
     if (now < returningViaRecentsUntilMs) {
       val activePkg = rootInActiveWindow?.packageName?.toString().orEmpty()
       if (activePkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
@@ -272,6 +267,15 @@ class TaskPilotAccessibilityService :
         return
       }
     }
+
+    val requiredCooldown =
+      AutomationConfig.ACTION_COOLDOWN_MS +
+        if (state.humanModeEnabled) nextActionJitterMs else 0L
+    if (now - lastActionTimeMs < requiredCooldown) {
+      return
+    }
+
+    val preferIgLite = state.useInstagramLiteIfAvailable && state.isInstagramLiteInstalled
 
     val root = findTargetWindowRoot() ?: return
     val pkg = root.packageName?.toString().orEmpty()
@@ -356,7 +360,28 @@ class TaskPilotAccessibilityService :
         }
         when {
           isHighSpecificityDecision(ocrDecision) -> {
-            finalDecision = ocrDecision
+            finalDecision =
+              when {
+                ocrDecision is ScreenDecision.TapStartTask &&
+                  treeDecision is ScreenDecision.TapStartTask ->
+                  ocrDecision.copy(
+                    targetHandle = treeDecision.targetHandle ?: ocrDecision.targetHandle,
+                    rewardUsd = treeDecision.rewardUsd ?: ocrDecision.rewardUsd,
+                  )
+                ocrDecision is ScreenDecision.TapProfileLink &&
+                  treeDecision is ScreenDecision.TapProfileLink ->
+                  ocrDecision.copy(
+                    targetHandle = treeDecision.targetHandle ?: ocrDecision.targetHandle,
+                    rewardUsd = treeDecision.rewardUsd ?: ocrDecision.rewardUsd,
+                  )
+                ocrDecision is ScreenDecision.WaitAndTapNextTask &&
+                  treeDecision is ScreenDecision.WaitAndTapNextTask ->
+                  ocrDecision.copy(
+                    isConfirmedVerification =
+                      ocrDecision.isConfirmedVerification || treeDecision.isConfirmedVerification,
+                  )
+                else -> ocrDecision
+              }
             detectionSource = "OCR"
           }
           isHighSpecificityDecision(treeDecision) -> {
@@ -399,6 +424,7 @@ class TaskPilotAccessibilityService :
 
       is ScreenDecision.TapSubscriptionTask -> {
         resetPerTaskState()
+        AutomationCoordinator.clearPendingReward()
         AutomationCoordinator.setHasFollowedCurrentTask(false)
         AutomationCoordinator.updatePhase(AutomationPhase.SELECTING_TASK)
         performCalibratedClick(captured.rawNodes, finalDecision.node, finalDecision.tapX, finalDecision.tapY, screenW, screenH)
@@ -413,7 +439,7 @@ class TaskPilotAccessibilityService :
       is ScreenDecision.TapStartTask -> {
         resetPerTaskState()
         AutomationCoordinator.setHasFollowedCurrentTask(false)
-        AutomationCoordinator.setPendingRewardUsd(finalDecision.rewardUsd)
+        AutomationCoordinator.setPendingRewardUsd(finalDecision.rewardUsd, resetPrevious = true)
         AutomationCoordinator.updatePhase(AutomationPhase.STARTING_TASK, finalDecision.targetHandle)
         performCalibratedClick(captured.rawNodes, finalDecision.node, finalDecision.tapX, finalDecision.tapY, screenW, screenH)
         CalibrationCache.recordStart(finalDecision.tapX, finalDecision.tapY)
@@ -430,7 +456,7 @@ class TaskPilotAccessibilityService :
         waitingReasonCount = 0
         followReturnAttempts = 0
         if (now - lastLinkTapTimeMs < 4_000L) return
-        AutomationCoordinator.setPendingRewardUsd(finalDecision.rewardUsd)
+        AutomationCoordinator.setPendingRewardUsd(finalDecision.rewardUsd, resetPrevious = false)
         AutomationCoordinator.updatePhase(
           AutomationPhase.OPENING_PROFILE_LINK,
           finalDecision.targetHandle ?: state.activeTargetHandle,
@@ -498,7 +524,7 @@ class TaskPilotAccessibilityService :
             "[$detectionSource] Statut vérifié : « ${finalDecision.matchedLabel} » confirmé.",
           )
         }
-        delay(450L)
+        delay(150L)
         AutomationCoordinator.updatePhase(AutomationPhase.RETURNING_TO_CHROME)
 
         val isInExternalIgApp = pkg in AutomationConfig.INSTAGRAM_PACKAGES
@@ -510,13 +536,20 @@ class TaskPilotAccessibilityService :
         if (useRecentsSwitch) {
           val openedRecents = openRecents3Button()
           if (openedRecents) {
-            returningViaRecentsUntilMs = System.currentTimeMillis() + 6_500L
+            returningViaRecentsUntilMs = System.currentTimeMillis() + 3_200L
             recentsSwitchAttempts = 0
             val browserLabel = AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)
             AutomationCoordinator.log(
               LogLevel.INFO,
-              "Navigation 3 boutons → Applis récentes (recherche de $browserLabel)…",
+              "Navigation 3 boutons → Applis récentes ($browserLabel)…",
             )
+            delay(500L)
+            val recentsPkg = rootInActiveWindow?.packageName?.toString().orEmpty()
+            if (recentsPkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+              returningViaRecentsUntilMs = 0L
+            } else {
+              handleRecentsReturnTick(state, recentsPkg, screenW, screenH)
+            }
           } else {
             bringBrowserToFront(state.preferredBrowserPackage)
           }
@@ -525,7 +558,7 @@ class TaskPilotAccessibilityService :
           launchBrowserToTasksUrl()
         } else {
           val backed = performBack3Button()
-          delay(950L)
+          delay(700L)
           val currentPkg = findTargetWindowRoot()?.packageName?.toString().orEmpty()
           if (!backed || currentPkg in AutomationConfig.INSTAGRAM_PACKAGES) {
             bringBrowserToFront(state.preferredBrowserPackage)
@@ -578,16 +611,6 @@ class TaskPilotAccessibilityService :
 
       is ScreenDecision.WaitAndTapNextTask -> {
         waitingReasonCount = 0
-        if (!verifiedThisTask) {
-          verifiedThisTask = true
-          AutomationCoordinator.recordVerifiedTask()
-          val updatedState = AutomationCoordinator.state.value
-          AutomationCoordinator.log(
-            LogLevel.SUCCESS,
-            "Abonnement vérifié ! Total : ${updatedState.verifiedCount} • Gains : ${updatedState.formattedEarningsUsd} (${updatedState.currentCycleLoops}/${updatedState.maxLoopsPerCycle}).",
-          )
-        }
-
         AutomationCoordinator.updatePhase(AutomationPhase.WAITING_POST_VERIFY)
         var remaining = AutomationConfig.POST_VERIFY_WAIT_MS
         while (remaining > 0L) {
@@ -617,17 +640,23 @@ class TaskPilotAccessibilityService :
               nodes = it.snapshots,
               screenWidth = screenW,
               screenHeight = screenH,
-              hasFollowedCurrentTask = false,
+              hasFollowedCurrentTask = true,
               preferInstagramLite = preferIgLite,
             )
           }
 
+        var freshOcrDecision: ScreenDecision? = null
         if (freshTreeDecision is ScreenDecision.WaitAndTapNextTask && freshCaptured != null) {
           nextTapX = freshTreeDecision.tapX
           nextTapY = freshTreeDecision.tapY
           nextNode = freshTreeDecision.node
           nextRawNodes = freshCaptured.rawNodes
-        } else if (state.effectiveOcrEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        } else if (
+          freshTreeDecision !is ScreenDecision.TapNextTaskImmediate &&
+            freshTreeDecision !is ScreenDecision.TapVerifySubscription &&
+            state.effectiveOcrEnabled &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        ) {
           lastScreenshotTimeMs = System.currentTimeMillis()
           val freshOcr =
             ocrRecognizer.captureAndAnalyze(
@@ -635,16 +664,74 @@ class TaskPilotAccessibilityService :
               packageName = freshRoot?.packageName?.toString().orEmpty(),
               screenWidth = screenW,
               screenHeight = screenH,
-              hasFollowedCurrentTask = false,
+              hasFollowedCurrentTask = true,
               preferInstagramLite = preferIgLite,
               recentlyTappedFollow = false,
               ignoreOverlayRect = overlay?.getOverlayBounds(),
             )
-          val ocrNext = freshOcr?.decision
-          if (ocrNext is ScreenDecision.WaitAndTapNextTask) {
-            nextTapX = ocrNext.tapX
-            nextTapY = ocrNext.tapY
-            nextNode = ocrNext.node
+          freshOcrDecision = freshOcr?.decision
+          if (freshOcrDecision is ScreenDecision.WaitAndTapNextTask) {
+            nextTapX = freshOcrDecision.tapX
+            nextTapY = freshOcrDecision.tapY
+            nextNode = freshOcrDecision.node
+          }
+        }
+
+        // If verification reverted back to "Vérifier mon abonnement", retry instead of counting or skipping
+        if (freshTreeDecision is ScreenDecision.TapVerifySubscription ||
+          freshOcrDecision is ScreenDecision.TapVerifySubscription
+        ) {
+          AutomationCoordinator.updateTelemetry("Vérification à relancer — nouvel essai…")
+          return
+        }
+
+        // If PR Social switched to failure / unavailable ("Toutes les places...", "Échoué", etc.) during the 5s wait, DO NOT credit!
+        val postWaitFailed =
+          (freshTreeDecision as? ScreenDecision.TapNextTaskImmediate)
+            ?: (freshOcrDecision as? ScreenDecision.TapNextTaskImmediate)
+        if (postWaitFailed != null) {
+          AutomationCoordinator.updatePhase(AutomationPhase.SKIPPING_FULL_TASK)
+          performCalibratedClick(
+            freshCaptured?.rawNodes ?: nextRawNodes,
+            postWaitFailed.node,
+            postWaitFailed.tapX,
+            postWaitFailed.tapY,
+            screenW,
+            screenH,
+          )
+          CalibrationCache.recordNextTask(postWaitFailed.tapX, postWaitFailed.tapY)
+          AutomationCoordinator.recordSkippedFullTask()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled)
+          AutomationCoordinator.log(
+            LogLevel.WARNING,
+            "Vérification non créditée — passage à la tâche suivante sans compter de gain.",
+          )
+          return
+        }
+
+        val confirmedAfterWait =
+          finalDecision.isConfirmedVerification ||
+            (freshTreeDecision as? ScreenDecision.WaitAndTapNextTask)?.isConfirmedVerification == true ||
+            (freshOcrDecision as? ScreenDecision.WaitAndTapNextTask)?.isConfirmedVerification == true
+
+        if (!verifiedThisTask) {
+          if (confirmedAfterWait && hasEnteredInstagramForTask) {
+            verifiedThisTask = true
+            AutomationCoordinator.recordVerifiedTask()
+            val updatedState = AutomationCoordinator.state.value
+            AutomationCoordinator.log(
+              LogLevel.SUCCESS,
+              "Abonnement vérifié ! Total : ${updatedState.verifiedCount} • Gains : ${updatedState.formattedEarningsUsd} (${updatedState.currentCycleLoops}/${updatedState.maxLoopsPerCycle}).",
+            )
+          } else {
+            AutomationCoordinator.clearPendingReward()
+            AutomationCoordinator.log(
+              LogLevel.WARNING,
+              "Gain non confirmé sur cette modale — passage sans crédit.",
+            )
           }
         }
 
@@ -718,24 +805,58 @@ class TaskPilotAccessibilityService :
     screenH: Int,
   ) {
     recentsSwitchAttempts++
-    val root = rootInActiveWindow ?: findTargetWindowRoot(includeSystemUi = true)
-    val captured = root?.let { captureTree(it, enhancedCompatibility = true) }
+    val candidateSnapshots = mutableListOf<UiNodeSnapshot>()
+    val candidateRawNodes = mutableMapOf<Int, AccessibilityNodeInfo>()
 
-    val treeCard =
-      captured?.let {
-        NodeCalibrator.findBrowserInRecents(
-          nodes = it.snapshots,
-          preferredBrowserPackage = state.preferredBrowserPackage,
-          screenWidth = screenW,
-          screenHeight = screenH,
-        )
+    val primaryRoot = rootInActiveWindow ?: findTargetWindowRoot(includeSystemUi = true)
+    if (primaryRoot != null) {
+      val captured = captureTree(primaryRoot, enhancedCompatibility = true)
+      candidateSnapshots.addAll(captured.snapshots)
+      candidateRawNodes.putAll(captured.rawNodes)
+    }
+
+    // Also inspect all visible launcher/system windows if primary root didn't yield the browser card
+    var treeCard =
+      NodeCalibrator.findBrowserInRecents(
+        nodes = candidateSnapshots,
+        preferredBrowserPackage = state.preferredBrowserPackage,
+        screenWidth = screenW,
+        screenHeight = screenH,
+      )
+
+    if (treeCard == null) {
+      val extraRoots =
+        windows
+          ?.mapNotNull { it.root }
+          ?.filter { it != primaryRoot && it.packageName?.toString() != packageName }
+          .orEmpty()
+      for (winRoot in extraRoots) {
+        val extraCaptured = captureTree(winRoot, enhancedCompatibility = true)
+        val match =
+          NodeCalibrator.findBrowserInRecents(
+            nodes = extraCaptured.snapshots,
+            preferredBrowserPackage = state.preferredBrowserPackage,
+            screenWidth = screenW,
+            screenHeight = screenH,
+          )
+        if (match != null) {
+          treeCard = match
+          candidateRawNodes.putAll(extraCaptured.rawNodes)
+          break
+        }
       }
+    }
 
+    val now = System.currentTimeMillis()
     val chosenDecision =
       if (treeCard != null) {
         treeCard
-      } else if (state.effectiveOcrEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        lastScreenshotTimeMs = System.currentTimeMillis()
+      } else if (
+        state.effectiveOcrEnabled &&
+          Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+          (now - lastScreenshotTimeMs >= 900L)
+      ) {
+        lastScreenshotTimeMs = now
         ocrRecognizer.captureAndAnalyze(
           service = this,
           packageName = activePkg,
@@ -752,7 +873,7 @@ class TaskPilotAccessibilityService :
 
     if (chosenDecision != null) {
       performCalibratedClick(
-        rawNodes = captured?.rawNodes ?: emptyMap(),
+        rawNodes = candidateRawNodes,
         snapshot = chosenDecision.node,
         tapX = chosenDecision.tapX,
         tapY = chosenDecision.tapY,
@@ -761,23 +882,23 @@ class TaskPilotAccessibilityService :
       )
       returningViaRecentsUntilMs = 0L
       recentsSwitchAttempts = 0
-      lastActionTimeMs = System.currentTimeMillis()
+      lastActionTimeMs = System.currentTimeMillis() - AutomationConfig.ACTION_COOLDOWN_MS + 400L
       AutomationCoordinator.log(
         LogLevel.INFO,
-        "Applis récentes : clic sur ${chosenDecision.browserName} → reprise vérification.",
+        "Applis récentes : clic sur ${chosenDecision.browserName} → reprise.",
       )
       return
     }
 
-    if (recentsSwitchAttempts >= 3) {
+    if (recentsSwitchAttempts >= 2) {
       returningViaRecentsUntilMs = 0L
       recentsSwitchAttempts = 0
       AutomationCoordinator.log(
         LogLevel.INFO,
-        "Navigateur non trouvé dans Récents → bascule directe vers ${AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)}.",
+        "Bascule directe vers ${AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)}.",
       )
       bringBrowserToFront(state.preferredBrowserPackage)
-      lastActionTimeMs = System.currentTimeMillis()
+      lastActionTimeMs = System.currentTimeMillis() - AutomationConfig.ACTION_COOLDOWN_MS + 400L
     }
   }
 
