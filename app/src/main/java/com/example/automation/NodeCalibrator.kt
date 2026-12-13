@@ -130,8 +130,11 @@ object NodeCalibrator {
       packageName in AutomationConfig.SUPPORTED_BROWSER_PACKAGES &&
         !hasPrModal &&
         visibleNodes.any {
-          it.bounds.top < (screenHeight * 0.20f).toInt() &&
-            (it.normalizedText().contains("instagram.com") || it.normalizedText().contains("ig.me"))
+          val t = it.normalizedText()
+          val isTopOrBottomBar =
+            it.bounds.top < (screenHeight * 0.20f).toInt() ||
+              it.bounds.bottom > (screenHeight * 0.84f).toInt()
+          isTopOrBottomBar && (t.contains("instagram.com") || t.contains("ig.me"))
         }
 
     val hasPublications =
@@ -162,12 +165,31 @@ object NodeCalibrator {
           l.contains("comptes à découvrir") ||
           l.contains("comptes a decouvrir")
       }
+    val hasHeaderFollowOrFollowed =
+      visibleNodes.any {
+        val t = it.normalizedText()
+        val d = it.normalizedDesc()
+        val isFollowOrFollowed =
+          t == "suivre" ||
+            t == "follow" ||
+            t == "s'abonner" ||
+            t == "s’abonner" ||
+            d == "suivre" ||
+            d == "follow" ||
+            d == "s'abonner" ||
+            d == "s’abonner" ||
+            isFollowedButtonLabel(t) ||
+            isFollowedButtonLabel(d)
+        isFollowOrFollowed &&
+          it.bounds.top in (screenHeight * 0.22f).toInt()..(screenHeight * 0.72f).toInt()
+      }
 
     val looksLikeInstagramProfile =
       isInstagramApp ||
         (!hasPrModal &&
           ((hasPublications && hasFollowersOrFollowing) ||
-            (inInstagramBrowserTab && (hasPublications || hasFollowersOrFollowing || hasProfileActions))))
+            (inInstagramBrowserTab &&
+              (hasPublications || hasFollowersOrFollowing || hasProfileActions || hasHeaderFollowOrFollowed))))
 
     if (looksLikeInstagramProfile) {
       return analyzeInstagramProfile(visibleNodes, screenWidth, screenHeight)
@@ -426,53 +448,92 @@ object NodeCalibrator {
     val maxFollowBottom =
       if (rowClampBottom != null) minOf(preMsgMaxBottom, rowClampBottom) else preMsgMaxBottom
 
+    val nodeMap = nodes.associateBy { it.id }
+
+    fun promoteToButtonContainer(matched: UiNodeSnapshot): UiNodeSnapshot {
+      var target = matched
+      var parentId = matched.parentId
+      var hops = 0
+      while (parentId != null && hops < 3) {
+        val parent = nodeMap[parentId] ?: break
+        if (
+          parent.isClickable &&
+            parent.bounds.left < (screenWidth * 0.64f).toInt() &&
+            parent.bounds.width >= (screenWidth * 0.16f).toInt() &&
+            parent.bounds.height in minBtnHeight..(screenHeight * 0.11f).toInt()
+        ) {
+          target = parent
+          break
+        }
+        parentId = parent.parentId
+        hops++
+      }
+      return target
+    }
+
     // Step 5/6: Locate both Follow candidates and Followed candidates in header before deciding,
     // so an unclicked primary "Suivre" / "S'abonner" button is never skipped by a weak/non-button text match.
     val followCandidates =
-      nodes.filter { node ->
-        val t = node.normalizedText()
-        val d = node.normalizedDesc()
-        val isFollowText =
-          t == "suivre" ||
-            t == "follow" ||
-            t == "s'abonner" ||
-            t == "s’abonner" ||
-            t == "suivre en retour" ||
-            t == "follow back" ||
-            d == "suivre" ||
-            d == "follow" ||
-            d == "s'abonner" ||
-            d == "s’abonner"
-        val minWidth =
-          if (node.className == "ocr.Line") (screenWidth * 0.045f).toInt()
-          else (screenWidth * 0.12f).toInt()
+      nodes
+        .filter { node ->
+          val t = node.normalizedText()
+          val d = node.normalizedDesc()
+          val isFollowText =
+            t == "suivre" ||
+              t == "follow" ||
+              t == "s'abonner" ||
+              t == "s’abonner" ||
+              t == "suivre en retour" ||
+              t == "follow back" ||
+              d == "suivre" ||
+              d == "follow" ||
+              d == "s'abonner" ||
+              d == "s’abonner"
+          val minWidth = (screenWidth * 0.045f).toInt()
 
-        isFollowText &&
-          node.bounds.top >= minFollowTop &&
-          node.bounds.bottom <= maxFollowBottom &&
-          node.bounds.left < (screenWidth * 0.64f).toInt() &&
-          node.bounds.width >= minWidth &&
-          node.bounds.height in minBtnHeight..(screenHeight * 0.10f).toInt()
-      }
+          isFollowText &&
+            node.bounds.top >= minFollowTop &&
+            node.bounds.bottom <= maxFollowBottom &&
+            node.bounds.left < (screenWidth * 0.64f).toInt() &&
+            node.bounds.width >= minWidth &&
+            node.bounds.height in minBtnHeight..(screenHeight * 0.10f).toInt()
+        }
+        .map { matched ->
+          val container = promoteToButtonContainer(matched)
+          val matchedLabel = matched.text ?: matched.contentDescription
+          if (container.id != matched.id && container.text.isNullOrBlank() && container.contentDescription.isNullOrBlank()) {
+            container.copy(text = matchedLabel)
+          } else {
+            container
+          }
+        }
 
     val bestFollow =
       followCandidates.maxByOrNull { scoreProfileHeaderButton(it, messageRowNodes, screenWidth, screenHeight) }
 
     val followedCandidates =
-      nodes.filter { node ->
-        val t = node.normalizedText()
-        val d = node.normalizedDesc()
-        val matchesFollowed = isFollowedButtonLabel(t) || isFollowedButtonLabel(d)
-        val minWidth =
-          if (node.className == "ocr.Line") (screenWidth * 0.045f).toInt()
-          else (screenWidth * 0.12f).toInt()
-        matchesFollowed &&
-          node.bounds.top >= minFollowTop &&
-          node.bounds.bottom <= maxFollowBottom &&
-          node.bounds.left < (screenWidth * 0.64f).toInt() &&
-          node.bounds.width >= minWidth &&
-          node.bounds.height in minBtnHeight..(screenHeight * 0.10f).toInt()
-      }
+      nodes
+        .filter { node ->
+          val t = node.normalizedText()
+          val d = node.normalizedDesc()
+          val matchesFollowed = isFollowedButtonLabel(t) || isFollowedButtonLabel(d)
+          val minWidth = (screenWidth * 0.045f).toInt()
+          matchesFollowed &&
+            node.bounds.top >= minFollowTop &&
+            node.bounds.bottom <= maxFollowBottom &&
+            node.bounds.left < (screenWidth * 0.64f).toInt() &&
+            node.bounds.width >= minWidth &&
+            node.bounds.height in minBtnHeight..(screenHeight * 0.10f).toInt()
+        }
+        .map { matched ->
+          val container = promoteToButtonContainer(matched)
+          val matchedLabel = matched.text ?: matched.contentDescription
+          if (container.id != matched.id && container.text.isNullOrBlank() && container.contentDescription.isNullOrBlank()) {
+            container.copy(text = matchedLabel)
+          } else {
+            container
+          }
+        }
 
     val bestFollowed =
       followedCandidates.maxByOrNull { scoreProfileHeaderButton(it, messageRowNodes, screenWidth, screenHeight) }

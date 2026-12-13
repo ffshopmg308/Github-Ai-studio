@@ -970,4 +970,57 @@ class NodeCalibratorTest {
       assertTrue("Expected '$label' to match FollowVerified", NodeCalibrator.isFollowedButtonLabel(label))
     }
   }
+
+  @Test
+  fun `step 5 detects narrow WebView Suivre text leaf inside Brave full-width button container`() {
+    val parentButton =
+      UiNodeSnapshot(
+        id = 10,
+        parentId = null,
+        viewIdResourceName = null,
+        className = "android.widget.Button",
+        text = "",
+        contentDescription = null,
+        bounds = NodeBounds(40, 1005, 930, 1085),
+        isClickable = true,
+        isVisibleToUser = true,
+        isEnabled = true,
+        depth = 8,
+      )
+    val narrowLeaf =
+      UiNodeSnapshot(
+        id = 11,
+        parentId = 10,
+        viewIdResourceName = null,
+        className = "android.widget.TextView",
+        text = "Suivre",
+        contentDescription = null,
+        bounds = NodeBounds(435, 1028, 535, 1068), // width = 100px (< 12% of 1080)
+        isClickable = false,
+        isVisibleToUser = true,
+        isEnabled = true,
+        depth = 9,
+      )
+    val nodes =
+      listOf(
+        node(1, text = "instagram.com/issa_sobh", viewId = "com.brave.browser:id/url_bar", top = 160, bottom = 240),
+        parentButton,
+        narrowLeaf,
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = 2340,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapFollowButton)
+    val follow = decision as ScreenDecision.TapFollowButton
+    assertEquals(10, follow.node.id)
+    assertEquals(485, follow.tapX)
+    assertEquals(1045, follow.tapY)
+  }
 }

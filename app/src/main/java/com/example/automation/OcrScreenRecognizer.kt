@@ -38,6 +38,7 @@ class OcrScreenRecognizer {
     preferredBrowserPackage: String = AutomationConfig.CHROME_PACKAGE,
     recentlyTappedFollow: Boolean = false,
     lastFollowTapY: Int = -1,
+    isBrowserOnInstagramHint: Boolean = false,
     ignoreOverlayRect: Rect? = null,
   ): OcrAnalysisResult? {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
@@ -90,6 +91,7 @@ class OcrScreenRecognizer {
           preferInstagramLite = preferInstagramLite,
           recentlyTappedFollow = recentlyTappedFollow,
           lastFollowTapY = lastFollowTapY,
+          isBrowserOnInstagramHint = isBrowserOnInstagramHint,
           ignoreRect = paddedIgnore,
         )
       OcrAnalysisResult(
@@ -349,14 +351,17 @@ class OcrScreenRecognizer {
   private fun hasBluePillAroundPoint(bitmap: Bitmap, cx: Int, cy: Int): Boolean {
     val w = bitmap.width
     val h = bitmap.height
-    val dx = (w * 0.05f).toInt().coerceAtLeast(18)
-    val dy = (h * 0.008f).toInt().coerceAtLeast(8)
+    val dx1 = (w * 0.06f).toInt().coerceAtLeast(22)
+    val dx2 = (w * 0.11f).toInt().coerceAtLeast(42)
+    val dy = (h * 0.014f).toInt().coerceAtLeast(12)
     val sampleOffsets =
       listOf(
-        -dx to 0,
-        dx to 0,
-        -dx to -dy,
-        dx to dy,
+        -dx1 to 0,
+        dx1 to 0,
+        -dx2 to 0,
+        dx2 to 0,
+        -dx1 to -dy,
+        dx1 to dy,
         0 to -dy,
         0 to dy,
       )
@@ -366,7 +371,7 @@ class OcrScreenRecognizer {
       val py = (cy + oy).coerceIn(0, h - 1)
       if (isInstagramBlue(bitmap.getPixel(px, py))) hits++
     }
-    return hits >= 2
+    return hits >= 3
   }
 
   private fun hasFullWidthNeutralButtonBand(
@@ -435,6 +440,7 @@ class OcrScreenRecognizer {
     preferInstagramLite: Boolean,
     recentlyTappedFollow: Boolean,
     lastFollowTapY: Int,
+    isBrowserOnInstagramHint: Boolean,
     ignoreRect: Rect?,
   ): ScreenDecision {
     // 1. Primary calibrated analysis on OCR text lines
@@ -611,7 +617,8 @@ class OcrScreenRecognizer {
     // 3. Instagram color + layout assisted detection (ONLY when NOT on a pr.social modal!)
     val isIgContext =
       !hasPrSocialModal &&
-        (packageName in AutomationConfig.INSTAGRAM_PACKAGES ||
+        (isBrowserOnInstagramHint ||
+          packageName in AutomationConfig.INSTAGRAM_PACKAGES ||
           ocrNodes.any {
             val l = NodeCalibrator.normalize(it.text)
             (it.bounds.top < (screenHeight * 0.18f).toInt() && l.contains("instagram.com")) ||
@@ -621,6 +628,8 @@ class OcrScreenRecognizer {
               l.endsWith("publications") ||
               l == "followers" ||
               l.endsWith("followers") ||
+              l == "suivi(e)s" ||
+              l.endsWith("suivi(e)s") ||
               l == "abonnés" ||
               l.endsWith("abonnés") ||
               l == "abonnements" ||

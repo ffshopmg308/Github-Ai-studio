@@ -319,11 +319,14 @@ class TaskPilotAccessibilityService :
         )
       }
 
-    if (treeDecision is ScreenDecision.TapFollowButton ||
-      (treeDecision is ScreenDecision.WaitingForScreen &&
-        treeDecision.reason.contains("Instagram", ignoreCase = true) &&
-        !NodeCalibrator.hasPrSocialModalMarkers(captured.snapshots))
-    ) {
+    val isBrowserOnIg =
+      pkg in AutomationConfig.INSTAGRAM_PACKAGES ||
+        isOnInstagramBrowserScreen(captured.snapshots, screenH) ||
+        (treeDecision is ScreenDecision.WaitingForScreen &&
+          treeDecision.reason.contains("Instagram", ignoreCase = true) &&
+          !NodeCalibrator.hasPrSocialModalMarkers(captured.snapshots))
+
+    if (treeDecision is ScreenDecision.TapFollowButton || isBrowserOnIg) {
       hasEnteredInstagramForTask = true
     }
 
@@ -353,6 +356,7 @@ class TaskPilotAccessibilityService :
             preferredBrowserPackage = state.preferredBrowserPackage,
             recentlyTappedFollow = recentlyTappedFollow,
             lastFollowTapY = lastFollowTapY,
+            isBrowserOnInstagramHint = isBrowserOnIg,
             ignoreOverlayRect = overlay?.getOverlayBounds(),
           )
         }
@@ -384,7 +388,7 @@ class TaskPilotAccessibilityService :
                     isConfirmedVerification =
                       ocrDecision.isConfirmedVerification || treeDecision.isConfirmedVerification,
                   )
-            else -> ocrDecision
+                else -> ocrDecision
               }
           }
           isHighSpecificityDecision(treeDecision) -> {
@@ -393,7 +397,8 @@ class TaskPilotAccessibilityService :
           ocrDecision is ScreenDecision.TapSubscriptionTask -> {
             finalDecision = ocrDecision
           }
-          treeDecision is ScreenDecision.WaitingForScreen -> {
+          treeDecision is ScreenDecision.WaitingForScreen &&
+            !(isBrowserOnIg && ocrDecision is ScreenDecision.NavigateToTasksUrl) -> {
             finalDecision = ocrDecision
           }
         }
@@ -1126,7 +1131,7 @@ class TaskPilotAccessibilityService :
     val snapshots = mutableListOf<UiNodeSnapshot>()
     val rawMap = mutableMapOf<Int, AccessibilityNodeInfo>()
     var counter = 0
-    val maxDepthVisibilityBypass = if (enhancedCompatibility) 12 else 5
+    val maxDepthVisibilityBypass = if (enhancedCompatibility) 16 else 12
 
     fun traverse(node: AccessibilityNodeInfo, parentId: Int?, depth: Int) {
       if (counter > 3500) return
