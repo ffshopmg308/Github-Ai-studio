@@ -1115,4 +1115,102 @@ class NodeCalibratorTest {
     assertEquals("@massphere85", start.targetHandle)
     assertEquals(0.002, start.rewardUsd ?: 0.0, 0.0001)
   }
+
+  @Test
+  fun `step 2 skips TikTok and YouTube tasks and selects Abonnement sur Instagram`() {
+    val nodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "Abonnement sur TikTok", top = 860, bottom = 940),
+        node(3, text = "Abonnement sur YouTube", top = 1040, bottom = 1120),
+        node(4, text = "J'aime sur Instagram", top = 1220, bottom = 1300),
+        node(5, text = "Abonnement sur Instagram", top = 1420, bottom = 1500),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapSubscriptionTask)
+    val tap = decision as ScreenDecision.TapSubscriptionTask
+    assertEquals(5, tap.node.id)
+    assertEquals(1460, tap.tapY)
+  }
+
+  @Test
+  fun `step 2 waits instead of clicking when only TikTok or non-Instagram tasks exist`() {
+    val nodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "Abonnement sur TikTok", top = 860, bottom = 940),
+        node(3, text = "Abonnement sur YouTube", top = 1040, bottom = 1120),
+        node(4, text = "J'aime sur Instagram", top = 1220, bottom = 1300),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.WaitingForScreen)
+  }
+
+  @Test
+  fun `dismisses TikTok modal instead of clicking Commencer`() {
+    val nodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "Abonnement sur TikTok", top = 880, bottom = 950, clickable = false),
+        node(3, text = "×", left = 920, top = 860, right = 1020, bottom = 950),
+        node(4, text = "PLACES RESTANTES", top = 1120, bottom = 1180, clickable = false),
+        node(5, text = "Commencer · $0.002", top = 1940, bottom = 2080),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.DismissWrongTaskModal)
+    val dismiss = decision as ScreenDecision.DismissWrongTaskModal
+    assertEquals(3, dismiss.node?.id)
+  }
+
+  @Test
+  fun `step 8 confirms Ouvrir Mes taches with Tache suivante and parses reward fallback`() {
+    val nodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "RÉCOMPENSE", top = 1000, bottom = 1050, clickable = false),
+        node(3, text = "0.002", top = 1060, bottom = 1120, clickable = false),
+        node(4, text = "Ouvrir « Mes tâches »", top = 1520, bottom = 1590, clickable = false),
+        node(5, text = "Tâche suivante", top = 1900, bottom = 2030),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = true,
+      )
+
+    assertTrue(decision is ScreenDecision.WaitAndTapNextTask)
+    assertEquals(true, (decision as ScreenDecision.WaitAndTapNextTask).isConfirmedVerification)
+    assertEquals(0.002, NodeCalibrator.extractRewardUsd(nodes, h) ?: 0.0, 0.0001)
+  }
 }

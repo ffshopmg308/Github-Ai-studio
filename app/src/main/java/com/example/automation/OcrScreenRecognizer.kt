@@ -39,6 +39,7 @@ class OcrScreenRecognizer {
     recentlyTappedFollow: Boolean = false,
     lastFollowTapY: Int = -1,
     isBrowserOnInstagramHint: Boolean = false,
+    isOnPrSocialHint: Boolean = false,
     pixelScanStridePx: Int = 3,
     ignoreOverlayRect: Rect? = null,
   ): OcrAnalysisResult? {
@@ -94,6 +95,7 @@ class OcrScreenRecognizer {
           recentlyTappedFollow = recentlyTappedFollow,
           lastFollowTapY = lastFollowTapY,
           isBrowserOnInstagramHint = isBrowserOnInstagramHint,
+          isOnPrSocialHint = isOnPrSocialHint,
           pixelScanStridePx = stride,
           ignoreRect = paddedIgnore,
         )
@@ -449,6 +451,7 @@ class OcrScreenRecognizer {
     recentlyTappedFollow: Boolean,
     lastFollowTapY: Int,
     isBrowserOnInstagramHint: Boolean,
+    isOnPrSocialHint: Boolean,
     pixelScanStridePx: Int,
     ignoreRect: Rect?,
   ): ScreenDecision {
@@ -464,8 +467,13 @@ class OcrScreenRecognizer {
       )
 
     val hasPrSocialModal = NodeCalibrator.hasPrSocialModalMarkers(ocrNodes)
+    val effectiveOnPrSocial =
+      (isOnPrSocialHint ||
+        hasPrSocialModal ||
+        ocrNodes.any { NodeCalibrator.normalize(it.text).contains("pr.social") }) &&
+        packageName !in AutomationConfig.INSTAGRAM_PACKAGES
 
-    if (textDecision is ScreenDecision.TapFollowButton) {
+    if (textDecision is ScreenDecision.TapFollowButton && !effectiveOnPrSocial) {
       val alignedWithMsg =
         ocrNodes.any {
           val l = NodeCalibrator.normalize(it.text)
@@ -481,9 +489,10 @@ class OcrScreenRecognizer {
       // If textDecision was plain text inside a bio without blue pill or message button alignment, don't misclick!
     }
 
-    if (textDecision is ScreenDecision.FollowVerified ||
+    if ((textDecision is ScreenDecision.FollowVerified && !effectiveOnPrSocial) ||
       textDecision is ScreenDecision.TapOpenInInstagramPrompt ||
       textDecision is ScreenDecision.TapKeepTask ||
+      textDecision is ScreenDecision.DismissWrongTaskModal ||
       textDecision is ScreenDecision.AlertInstagramBlockedOrLogin
     ) {
       return textDecision
@@ -580,7 +589,19 @@ class OcrScreenRecognizer {
           allText.contains("le lien ne fonctionne pas") ||
           (ocrNodes.any { NodeCalibrator.normalize(it.text) == "en cours" } && !hasStep3Markers)
 
+      val wrongModal = NodeCalibrator.hasNonInstagramTaskModal(ocrNodes)
+
       when {
+        wrongModal != null -> {
+          val closeBtn = NodeCalibrator.findModalCloseButton(ocrNodes, screenWidth, screenHeight)
+          return ScreenDecision.DismissWrongTaskModal(
+            node = closeBtn,
+            tapX = closeBtn?.bounds?.centerX ?: (screenWidth * 0.90f).toInt(),
+            tapY = closeBtn?.bounds?.centerY ?: (screenHeight * 0.36f).toInt(),
+            detectedLabel = wrongModal,
+          )
+        }
+
         NodeCalibrator.hasCancelConfirmationMarkers(ocrNodes) ||
           allText.contains("garder la tâche") ||
           allText.contains("garder la tache") -> {
@@ -607,7 +628,7 @@ class OcrScreenRecognizer {
           (CalibrationCache.matchesOrangeBand(CalibrationCache.nextTaskButton, centeredY, screenHeight) &&
             allText.contains("vérification")) -> {
             CalibrationCache.recordCacheHit()
-            val confirmed = NodeCalibrator.hasVerificationSubmittedMarkers(ocrNodes)
+            val confirmed = !NodeCalibrator.hasTaskFailedOrUnavailableMarkers(ocrNodes)
             return ScreenDecision.WaitAndTapNextTask(
               node = synthButton,
               tapX = centeredX,
@@ -659,9 +680,9 @@ class OcrScreenRecognizer {
       }
     }
 
-    // 3. Instagram color + layout assisted detection (ONLY when NOT on a pr.social modal!)
+    // 3. Instagram color + layout assisted detection (ONLY when NOT on a pr.social modal or page!)
     val isIgContext =
-      !hasPrSocialModal &&
+      !effectiveOnPrSocial &&
         (isBrowserOnInstagramHint ||
           packageName in AutomationConfig.INSTAGRAM_PACKAGES ||
           ocrNodes.any {
