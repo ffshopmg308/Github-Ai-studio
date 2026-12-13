@@ -508,6 +508,7 @@ class OcrScreenRecognizer {
         (expectedStage == null ||
           expectedStage == TaskEventStage.OPEN_PROFILE_LINK ||
           expectedStage == TaskEventStage.FOLLOW_PROFILE)) ||
+      textDecision is ScreenDecision.TapResumeActiveTask ||
       textDecision is ScreenDecision.TapKeepTask ||
       textDecision is ScreenDecision.DismissWrongTaskModal ||
       textDecision is ScreenDecision.AlertInstagramBlockedOrLogin
@@ -516,6 +517,31 @@ class OcrScreenRecognizer {
     }
 
     // 2. Refine pr.social modal button tap coordinates using detected orange button band
+    val allText = ocrNodes.joinToString(" ") { NodeCalibrator.normalize(it.text) }
+    val hasStartCountdown =
+      ocrNodes.any { NodeCalibrator.isStartCountdownLabel(NodeCalibrator.normalize(it.text)) }
+    val hasStep3Markers =
+      allText.contains("le lien apparaît une fois") ||
+        allText.contains("le lien apparait une fois") ||
+        allText.contains("places restantes") ||
+        ocrNodes.any { NodeCalibrator.isStartActionLabel(NodeCalibrator.normalize(it.text)) }
+
+    val hasStep4Markers =
+      ocrNodes.any {
+        val n = NodeCalibrator.normalize(it.text)
+        NodeCalibrator.looksLikeInstagramUrlText(n) &&
+          it.bounds.top in (screenHeight * 0.28f).toInt()..(orangeBand?.top?.minus((screenHeight * 0.02f).toInt()) ?: (screenHeight * 0.80f).toInt())
+      } ||
+        allText.contains("vérifier mon abonnement") ||
+        allText.contains("verifier mon abonnement") ||
+        allText.contains("annuler la tâche") ||
+        allText.contains("annuler la tache") ||
+        allText.contains("le lien ne fonctionne pas") ||
+        (ocrNodes.any {
+          NodeCalibrator.normalize(it.text) == "en cours" &&
+            it.bounds.top >= (screenHeight * 0.24f).toInt()
+        } && !hasStep3Markers)
+
     if (orangeBand != null &&
       expectedStage != TaskEventStage.FOLLOW_PROFILE &&
       expectedStage != TaskEventStage.RETURN_TO_BROWSER
@@ -524,15 +550,12 @@ class OcrScreenRecognizer {
       val centeredY = orangeBand.centerY
       val rewardUsd = NodeCalibrator.extractRewardUsd(ocrNodes, screenHeight)
 
-      val hasStartCountdown =
-        ocrNodes.any { NodeCalibrator.isStartCountdownLabel(NodeCalibrator.normalize(it.text)) }
-
       when (textDecision) {
         is ScreenDecision.TapStartTask -> {
           if (hasStartCountdown) {
             return ScreenDecision.WaitingForScreen("Attente du compte à rebours (« Commencer dans… »)")
           }
-          if (abs(centeredY - textDecision.tapY) <= (screenHeight * 0.08f).toInt()) {
+          if (!hasStep4Markers && abs(centeredY - textDecision.tapY) <= (screenHeight * 0.08f).toInt()) {
             if (CalibrationCache.matchesOrangeBand(CalibrationCache.startButton, centeredY, screenHeight)) {
               CalibrationCache.recordCacheHit()
             }
@@ -547,27 +570,34 @@ class OcrScreenRecognizer {
           return textDecision.copy(rewardUsd = textDecision.rewardUsd ?: rewardUsd)
         }
         is ScreenDecision.TapVerifySubscription -> {
-          if (CalibrationCache.matchesOrangeBand(CalibrationCache.verifyButton, centeredY, screenHeight)) {
-            CalibrationCache.recordCacheHit()
+          if (abs(centeredY - textDecision.tapY) <= (screenHeight * 0.08f).toInt()) {
+            if (CalibrationCache.matchesOrangeBand(CalibrationCache.verifyButton, centeredY, screenHeight)) {
+              CalibrationCache.recordCacheHit()
+            }
+            return textDecision.copy(tapX = centeredX, tapY = centeredY)
           }
-          return textDecision.copy(tapX = centeredX, tapY = centeredY)
         }
         is ScreenDecision.WaitAndTapNextTask -> {
-          if (CalibrationCache.matchesOrangeBand(CalibrationCache.nextTaskButton, centeredY, screenHeight)) {
-            CalibrationCache.recordCacheHit()
+          if (abs(centeredY - textDecision.tapY) <= (screenHeight * 0.08f).toInt()) {
+            if (CalibrationCache.matchesOrangeBand(CalibrationCache.nextTaskButton, centeredY, screenHeight)) {
+              CalibrationCache.recordCacheHit()
+            }
+            return textDecision.copy(tapX = centeredX, tapY = centeredY)
           }
-          return textDecision.copy(tapX = centeredX, tapY = centeredY)
+          return textDecision
         }
         is ScreenDecision.TapNextTaskImmediate -> {
-          if (CalibrationCache.matchesOrangeBand(CalibrationCache.nextTaskButton, centeredY, screenHeight)) {
-            CalibrationCache.recordCacheHit()
+          if (abs(centeredY - textDecision.tapY) <= (screenHeight * 0.08f).toInt()) {
+            if (CalibrationCache.matchesOrangeBand(CalibrationCache.nextTaskButton, centeredY, screenHeight)) {
+              CalibrationCache.recordCacheHit()
+            }
+            return textDecision.copy(tapX = centeredX, tapY = centeredY)
           }
-          return textDecision.copy(tapX = centeredX, tapY = centeredY)
+          return textDecision
         }
         else -> Unit
       }
 
-      val allText = ocrNodes.joinToString(" ") { NodeCalibrator.normalize(it.text) }
       val targetHandle =
         ocrNodes
           .firstOrNull {
@@ -595,29 +625,7 @@ class OcrScreenRecognizer {
           depth = 1,
         )
 
-      val hasStep3Markers =
-        allText.contains("le lien apparaît une fois") ||
-          allText.contains("le lien apparait une fois") ||
-          allText.contains("places restantes") ||
-          ocrNodes.any { NodeCalibrator.isStartActionLabel(NodeCalibrator.normalize(it.text)) }
-
-      val hasModalInstagramLink =
-        ocrNodes.any {
-          val n = NodeCalibrator.normalize(it.text)
-          NodeCalibrator.looksLikeInstagramUrlText(n) &&
-            it.bounds.top in (screenHeight * 0.22f).toInt()..(orangeBand.top - (screenHeight * 0.02f).toInt())
-        }
-
-      val hasStep4Markers =
-        hasModalInstagramLink ||
-          allText.contains("vérifier mon abonnement") ||
-          allText.contains("verifier mon abonnement") ||
-          allText.contains("annuler la tâche") ||
-          allText.contains("annuler la tache") ||
-          allText.contains("le lien ne fonctionne pas") ||
-          (ocrNodes.any { NodeCalibrator.normalize(it.text) == "en cours" } && !hasStep3Markers)
-
-      val wrongModal = NodeCalibrator.hasNonInstagramTaskModal(ocrNodes)
+      val wrongModal = NodeCalibrator.hasNonInstagramTaskModal(ocrNodes, screenHeight, screenWidth)
 
       when {
         wrongModal != null -> {
@@ -731,14 +739,29 @@ class OcrScreenRecognizer {
       }
     }
 
-    // If OCR saw "Commencer" without an orange button around it (grey post-click loading or countdown state),
-    // never click it again — wait for www.instagram.com or orange readiness.
+    // If OCR saw "Commencer" or "Vérifier" without an orange button around it (grey loading or countdown state),
+    // never click it — wait for www.instagram.com, verification result, or orange readiness.
     if (textDecision is ScreenDecision.TapStartTask) {
+      if (hasStartCountdown) {
+        return ScreenDecision.WaitingForScreen("Attente du compte à rebours (« Commencer dans… »)")
+      }
+      if (hasStep4Markers) {
+        return ScreenDecision.WaitingForScreen("Transition vers la tâche en cours…")
+      }
       val hasOrangeAtStart =
         orangeBand != null &&
           abs(orangeBand.centerY - textDecision.tapY) <= (screenHeight * 0.08f).toInt()
       if (!hasOrangeAtStart) {
         return ScreenDecision.WaitingForScreen("« Commencer » gris — chargement du lien…")
+      }
+    }
+
+    if (textDecision is ScreenDecision.TapVerifySubscription) {
+      val hasOrangeAtVerify =
+        orangeBand != null &&
+          abs(orangeBand.centerY - textDecision.tapY) <= (screenHeight * 0.08f).toInt()
+      if (!hasOrangeAtVerify) {
+        return ScreenDecision.WaitingForScreen("« Vérifier » gris — vérification en cours…")
       }
     }
 

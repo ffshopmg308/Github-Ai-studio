@@ -11,6 +11,12 @@ sealed class ScreenDecision {
     val tapY: Int,
   ) : ScreenDecision()
 
+  data class TapResumeActiveTask(
+    val node: UiNodeSnapshot,
+    val tapX: Int,
+    val tapY: Int,
+  ) : ScreenDecision()
+
   data class TapStartTask(
     val node: UiNodeSnapshot,
     val tapX: Int,
@@ -304,15 +310,33 @@ object NodeCalibrator {
     return false
   }
 
-  fun hasNonInstagramTaskModal(nodes: List<UiNodeSnapshot>): String? {
+  fun hasNonInstagramTaskModal(
+    nodes: List<UiNodeSnapshot>,
+    screenHeight: Int = 2400,
+    screenWidth: Int = 1080,
+  ): String? {
     if (!hasPrSocialModalMarkers(nodes)) return null
-    val allText = nodes.joinToString(" ") { it.normalizedLabel() }
-    // Explicit modal headers like "Abonnement sur TikTok" or "J'aime sur Instagram"
+    val headerMinTop = (screenHeight * 0.24f).toInt()
+    val headerMaxTop = (screenHeight * 0.52f).toInt()
+    val modalInstagramHeaderPresent =
+      nodes.any { node ->
+        val l = node.normalizedLabel()
+        node.bounds.top in headerMinTop..headerMaxTop &&
+          node.bounds.left < (screenWidth * 0.72f).toInt() &&
+          (l == "abonnement sur instagram" || l.startsWith("abonnement sur instagram "))
+      }
+    if (modalInstagramHeaderPresent) return null
+
+    // Only inspect modal-header-band text nodes (never @handles or dimmed list rows outside modal header)
     val modalHeaderMatch =
       nodes.firstOrNull { node ->
         val l = node.normalizedLabel()
-        containsNonInstagramTaskKeyword(l) &&
+        node.bounds.top in headerMinTop..headerMaxTop &&
+          !l.startsWith("@") &&
           !l.contains("pr.social") &&
+          !l.contains("autres réseaux") &&
+          !l.contains("autres reseaux") &&
+          containsNonInstagramTaskKeyword(l) &&
           (l.contains("abonnement sur") ||
             l.contains("sur instagram") ||
             nonInstagramPlatformKeywords.any { l.contains(it) } ||
@@ -321,7 +345,13 @@ object NodeCalibrator {
     if (modalHeaderMatch != null) {
       return modalHeaderMatch.text?.trim()?.take(40) ?: "Tâche non-Instagram"
     }
-    if (allText.contains("tiktok.com") || allText.contains("youtube.com") || allText.contains("youtu.be")) {
+    val modalLinkWrong =
+      nodes.any { node ->
+        val l = node.normalizedLabel()
+        node.bounds.top in (screenHeight * 0.34f).toInt()..(screenHeight * 0.76f).toInt() &&
+          (l.contains("tiktok.com") || l.contains("youtube.com") || l.contains("youtu.be"))
+      }
+    if (modalLinkWrong) {
       return "Lien non-Instagram"
     }
     return null
@@ -470,6 +500,9 @@ object NodeCalibrator {
     val matchingLabels =
       visible.filter { node ->
         val l = node.normalizedLabel()
+        val inCenterLane =
+          node.bounds.centerX in (screenWidth * 0.14f).toInt()..(screenWidth * 0.86f).toInt() ||
+            node.bounds.width >= (screenWidth * 0.35f).toInt()
         (l == targetKeyword ||
           l.startsWith("$targetKeyword ") ||
           l.startsWith("$targetKeyword,") ||
@@ -477,6 +510,7 @@ object NodeCalibrator {
           l.contains("tâches") ||
           (targetKeyword == "brave" && l.contains("brave")) ||
           (targetKeyword == "chrome" && l.contains("chrome"))) &&
+          inCenterLane &&
           !l.contains("instagram") &&
           node.bounds.top in (screenHeight * 0.03f).toInt()..(screenHeight * 0.88f).toInt() &&
           node.bounds.height >= (screenHeight * 0.008f).toInt().coerceAtLeast(12)
@@ -846,7 +880,7 @@ object NodeCalibrator {
     }
 
     // 0b. Guard against accidental TikTok / YouTube / non-Instagram-follow modal -> dismiss immediately!
-    val wrongTaskLabel = hasNonInstagramTaskModal(nodes)
+    val wrongTaskLabel = hasNonInstagramTaskModal(nodes, screenHeight, screenWidth)
     if (wrongTaskLabel != null) {
       val closeBtn = findModalCloseButton(nodes, screenWidth, screenHeight)
       return ScreenDecision.DismissWrongTaskModal(
@@ -875,7 +909,11 @@ object NodeCalibrator {
 
     // 2. Step 8 / Step 7 / Step 4 / Step 3 / Step 2 evaluation — strictly gated when expectedStage is set!
     val verifyButton =
-      findPrimaryActionButton(nodes, screenWidth, screenHeight) { label ->
+      findPrimaryActionButton(nodes, screenWidth, screenHeight, requireEnabled = true) { label ->
+        label.contains("vérifier mon abonnement") || label.contains("verifier mon abonnement")
+      }
+    val disabledVerifyButton =
+      findPrimaryActionButton(nodes, screenWidth, screenHeight, requireEnabled = false) { label ->
         label.contains("vérifier mon abonnement") || label.contains("verifier mon abonnement")
       }
 
@@ -887,7 +925,15 @@ object NodeCalibrator {
           l.contains("le lien apparait une fois") ||
           l.contains("places restantes")
       }
-    val step4LinkCandidate = findProfileLinkNode(nodes, screenWidth, screenHeight, urlBar, verifyButton)
+    val step4LinkCandidate =
+      findProfileLinkNode(
+        nodes = nodes,
+        screenWidth = screenWidth,
+        screenHeight = screenHeight,
+        urlBar = urlBar,
+        verifyButton = verifyButton ?: disabledVerifyButton,
+        allowStructuralFallback = !hasExplicitStep3Markers,
+      )
     val countdownStartButton =
       findPrimaryActionButton(nodes, screenWidth, screenHeight) { label ->
         isStartCountdownLabel(label)
@@ -911,7 +957,7 @@ object NodeCalibrator {
 
         TaskEventStage.VERIFY_SUBSCRIPTION -> {
           when {
-            (isVerificationSubmitted || verifyButton == null) && nextTaskButton != null ->
+            (isVerificationSubmitted || (verifyButton == null && disabledVerifyButton == null)) && nextTaskButton != null ->
               ScreenDecision.WaitAndTapNextTask(
                 node = nextTaskButton,
                 tapX = nextTaskButton.bounds.centerX,
@@ -924,6 +970,8 @@ object NodeCalibrator {
                 tapX = verifyButton.bounds.centerX,
                 tapY = verifyButton.bounds.centerY,
               )
+            disabledVerifyButton != null ->
+              ScreenDecision.WaitingForScreen("« Vérifier » gris — vérification en cours…")
             else ->
               ScreenDecision.WaitingForScreen("Recherche du bouton « Vérifier mon abonnement »…")
           }
@@ -944,6 +992,8 @@ object NodeCalibrator {
                 tapX = verifyButton.bounds.centerX,
                 tapY = verifyButton.bounds.centerY,
               )
+            disabledVerifyButton != null && !isVerificationSubmitted ->
+              ScreenDecision.WaitingForScreen("« Vérifier » gris — vérification en cours…")
             else ->
               ScreenDecision.WaitingForScreen("Attente de « Tâche suivante »…")
           }
@@ -995,6 +1045,14 @@ object NodeCalibrator {
 
         TaskEventStage.SELECT_TASK -> {
           if (!hasPrSocialModalMarkers(nodes)) {
+            val resumeBtn = findResumeActiveTaskButton(nodes, screenWidth, screenHeight)
+            if (resumeBtn != null) {
+              return ScreenDecision.TapResumeActiveTask(
+                node = resumeBtn,
+                tapX = resumeBtn.bounds.centerX,
+                tapY = resumeBtn.bounds.centerY,
+              )
+            }
             val taskRow = findTopSubscriptionTaskNode(nodes, screenHeight)
             if (taskRow != null) {
               return ScreenDecision.TapSubscriptionTask(
@@ -1027,7 +1085,7 @@ object NodeCalibrator {
               )
             }
           }
-          if (!hasPrSocialContent) {
+          if (urlText.isNotEmpty() && !urlText.contains("pr.social") && !hasPrSocialContent) {
             ScreenDecision.NavigateToTasksUrl(urlBar)
           } else {
             ScreenDecision.WaitingForScreen("Chargement de pr.social/tasks…")
@@ -1036,7 +1094,7 @@ object NodeCalibrator {
       }
     }
 
-    if ((isVerificationSubmitted || verifyButton == null) && nextTaskButton != null) {
+    if ((isVerificationSubmitted || (verifyButton == null && disabledVerifyButton == null)) && nextTaskButton != null) {
       return ScreenDecision.WaitAndTapNextTask(
         node = nextTaskButton,
         tapX = nextTaskButton.bounds.centerX,
@@ -1047,6 +1105,7 @@ object NodeCalibrator {
 
     val isStep4Active =
       verifyButton != null ||
+        disabledVerifyButton != null ||
         hasActiveStep4Markers(nodes) ||
         (step4LinkCandidate != null && !hasExplicitStep3Markers)
 
@@ -1073,6 +1132,9 @@ object NodeCalibrator {
           tapY = verifyButton.bounds.centerY,
         )
       }
+      if (disabledVerifyButton != null) {
+        return ScreenDecision.WaitingForScreen("« Vérifier » gris — vérification en cours…")
+      }
       return ScreenDecision.WaitingForScreen("Recherche du bouton « Vérifier mon abonnement »…")
     }
 
@@ -1098,9 +1160,17 @@ object NodeCalibrator {
       return ScreenDecision.WaitingForScreen("« Commencer » gris — chargement du lien…")
     }
 
-    // 5. Step 2: Task List on pr.social/tasks ("Abonnement sur Instagram")
+    // 5. Step 2: Task List on pr.social/tasks ("Tâche en cours → Continuer" or "Abonnement sur Instagram")
     // Never tap a background list row if modal text is already open!
     if (!hasPrSocialModalMarkers(nodes)) {
+      val resumeBtn = findResumeActiveTaskButton(nodes, screenWidth, screenHeight)
+      if (resumeBtn != null) {
+        return ScreenDecision.TapResumeActiveTask(
+          node = resumeBtn,
+          tapX = resumeBtn.bounds.centerX,
+          tapY = resumeBtn.bounds.centerY,
+        )
+      }
       val taskRow = findTopSubscriptionTaskNode(nodes, screenHeight)
       if (taskRow != null) {
         return ScreenDecision.TapSubscriptionTask(
@@ -1143,7 +1213,7 @@ object NodeCalibrator {
       rawNormalized.contains("ig.me/")
   }
 
-  private val startCountdownRegex = Regex("""\b(?:dans|in)\s*\d+\s*s\b|\bcommencer\s+dans\b""")
+  private val startCountdownRegex = Regex("""\b(?:dans|in)\s*\d+\s*s?\b|\bcommencer\s+dans\b|\(\s*\d+\s*s?\s*\)|\b\d+\s*s\b""")
 
   fun isStartCountdownLabel(label: String): Boolean {
     if (label.isEmpty()) return false
@@ -1174,16 +1244,25 @@ object NodeCalibrator {
     val nodeMap = nodes.associateBy { it.id }
     val minLineHeight = (screenHeight * 0.008f).toInt().coerceAtLeast(12)
     val minButtonHeight = (screenHeight * 0.017f).toInt().coerceAtLeast(24)
+    val maxButtonContainerHeight = (screenHeight * 0.095f).toInt()
 
     return nodes
       .filter { node ->
         val label = node.normalizedLabel()
+        val isCompoundCancelWrapper =
+          label.contains("ne fonctionne pas") ||
+            (label.contains("annuler") &&
+              (label.contains("vérifier") ||
+                label.contains("verifier") ||
+                label.contains("commencer") ||
+                label.contains("garder")))
         (!requireEnabled || node.isEnabled) &&
+          !isCompoundCancelWrapper &&
           matcher(label) &&
           node.bounds.top >= (screenHeight * 0.34f).toInt() &&
           node.bounds.bottom <= (screenHeight * 0.992f).toInt() &&
           node.bounds.centerY <= (screenHeight * 0.985f).toInt() &&
-          node.bounds.height >= minLineHeight
+          node.bounds.height in minLineHeight..maxButtonContainerHeight
       }
       .mapNotNull { matched ->
         var target = matched
@@ -1191,10 +1270,19 @@ object NodeCalibrator {
         var hops = 0
         while (parentId != null && hops < 3) {
           val parent = nodeMap[parentId] ?: break
+          val pLabel = parent.normalizedLabel()
+          val forbiddenParent =
+            pLabel.contains("ne fonctionne pas") ||
+              (pLabel.contains("annuler") &&
+                (pLabel.contains("vérifier") ||
+                  pLabel.contains("verifier") ||
+                  pLabel.contains("commencer") ||
+                  pLabel.contains("garder")))
           if (
-            parent.isClickable &&
+            !forbiddenParent &&
+              parent.isClickable &&
               parent.bounds.width >= (screenWidth * 0.45f).toInt() &&
-              parent.bounds.height in minButtonHeight..(screenHeight * 0.14f).toInt()
+              parent.bounds.height in minButtonHeight..maxButtonContainerHeight
           ) {
             target = parent
             break
@@ -1219,6 +1307,7 @@ object NodeCalibrator {
     screenHeight: Int,
     urlBar: UiNodeSnapshot?,
     verifyButton: UiNodeSnapshot?,
+    allowStructuralFallback: Boolean = true,
   ): UiNodeSnapshot? {
     val minHeight = (screenHeight * 0.008f).toInt().coerceAtLeast(12)
     val minTop = (screenHeight * 0.22f).toInt()
@@ -1242,6 +1331,8 @@ object NodeCalibrator {
 
     if (urlMatched != null) return urlMatched
 
+    if (!allowStructuralFallback) return null
+
     // Structural fallback for Android 8-10 WebViews where URL text is hidden inside a generic View box
     val hasActiveTaskContext =
       nodes.any {
@@ -1250,17 +1341,26 @@ object NodeCalibrator {
       }
     if (!hasActiveTaskContext || verifyButton == null) return null
 
-    val confirmLabelBottom =
+    val openProfileAnchorBottom =
+      nodes
+        .firstOrNull {
+          val l = it.normalizedLabel()
+          l.contains("ouvrez le profil et suivez-le") || l.contains("open profile")
+        }
+        ?.bounds
+        ?.bottom ?: return null
+
+    val confirmTopBound =
       nodes
         .firstOrNull { it.normalizedLabel().contains("confirmez votre abonnement") }
         ?.bounds
-        ?.bottom ?: (screenHeight * 0.42f).toInt()
+        ?.top ?: verifyButton.bounds.top
 
     return nodes
       .filter { node ->
         node.isClickable &&
-          node.bounds.top >= confirmLabelBottom &&
-          node.bounds.bottom <= verifyButton.bounds.top - (screenHeight * 0.02f).toInt() &&
+          node.bounds.top >= openProfileAnchorBottom &&
+          node.bounds.bottom <= minOf(confirmTopBound, verifyButton.bounds.top) - (screenHeight * 0.01f).toInt() &&
           node.bounds.left < (screenWidth * 0.30f).toInt() &&
           node.bounds.width >= (screenWidth * 0.45f).toInt() &&
           node.bounds.height in (screenHeight * 0.028f).toInt()..(screenHeight * 0.11f).toInt() &&
@@ -1300,6 +1400,40 @@ object NodeCalibrator {
         if (node.isClickable) score += 30
         score
       }
+  }
+
+  fun findResumeActiveTaskButton(
+    nodes: List<UiNodeSnapshot>,
+    screenWidth: Int,
+    screenHeight: Int,
+  ): UiNodeSnapshot? {
+    val bannerMinTop = (screenHeight * 0.09f).toInt()
+    val bannerMaxBottom = (screenHeight * 0.32f).toInt()
+    val hasActiveBanner =
+      nodes.any { node ->
+        val l = node.normalizedLabel()
+        (l.contains("tâche en cours") || l.contains("tache en cours")) &&
+          node.bounds.top in bannerMinTop..bannerMaxBottom
+      }
+    if (!hasActiveBanner) return null
+
+    val hasNonIgActiveTask =
+      nodes.any { node ->
+        val l = node.normalizedLabel()
+        node.bounds.top in bannerMinTop..bannerMaxBottom &&
+          containsNonInstagramTaskKeyword(l)
+      }
+    if (hasNonIgActiveTask) return null
+
+    return nodes
+      .filter { node ->
+        val l = node.normalizedLabel()
+        (l == "continuer" || l == "continue") &&
+          node.bounds.top in bannerMinTop..bannerMaxBottom &&
+          node.bounds.left >= (screenWidth * 0.55f).toInt() &&
+          node.bounds.height >= (screenHeight * 0.010f).toInt().coerceAtLeast(12)
+      }
+      .maxByOrNull { if (it.isClickable) 100 else 10 }
   }
 
   private fun findTopSubscriptionTaskNode(

@@ -1515,4 +1515,238 @@ class NodeCalibratorTest {
       )
     assertTrue(promoted is ScreenDecision.TapStartTask)
   }
+
+  @Test
+  fun `selects Continuer button on Tache en cours Instagram banner before lower task rows`() {
+    val activeBannerNodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "Tâche en cours", left = 190, top = 330, right = 600, bottom = 385, clickable = false),
+        node(3, text = "Abonnement sur Instagram · @d...", left = 190, top = 395, right = 700, bottom = 440, clickable = false),
+        node(4, text = "Continuer", left = 720, top = 335, right = 990, bottom = 435),
+        node(5, text = "Abonnement sur Instagram", top = 1280, bottom = 1360),
+      )
+
+    val selectStageDecision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = activeBannerNodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+        expectedStage = TaskEventStage.SELECT_TASK,
+      )
+    assertTrue(selectStageDecision is ScreenDecision.TapResumeActiveTask)
+    assertEquals(4, (selectStageDecision as ScreenDecision.TapResumeActiveTask).node.id)
+
+    val unsyncedDecision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = activeBannerNodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+    assertTrue(unsyncedDecision is ScreenDecision.TapResumeActiveTask)
+
+    val tiktokActiveNodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "Tâche en cours", left = 190, top = 330, right = 600, bottom = 385, clickable = false),
+        node(3, text = "Abonnement sur TikTok · @other", left = 190, top = 395, right = 700, bottom = 440, clickable = false),
+        node(4, text = "Continuer", left = 720, top = 335, right = 990, bottom = 435),
+        node(5, text = "Abonnement sur Instagram", top = 1280, bottom = 1360),
+      )
+    val skipTiktokBanner =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = tiktokActiveNodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+        expectedStage = TaskEventStage.SELECT_TASK,
+      )
+    assertTrue(skipTiktokBanner is ScreenDecision.TapSubscriptionTask)
+    assertEquals(5, (skipTiktokBanner as ScreenDecision.TapSubscriptionTask).node.id)
+  }
+
+  @Test
+  fun `hasNonInstagramTaskModal ignores dimmed background rows and handles when header says Abonnement sur Instagram`() {
+    val nodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "Abonnement sur TikTok", left = 180, top = 1520, right = 700, bottom = 1580, clickable = false),
+        node(3, text = "Abonnement sur Instagram", left = 180, top = 860, right = 750, bottom = 930, clickable = false),
+        node(4, text = "@tiktok_fan_account", left = 180, top = 940, right = 650, bottom = 990, clickable = false),
+        node(5, text = "×", left = 920, top = 850, right = 1020, bottom = 940),
+        node(6, text = "Commencer · $0.002", left = 45, top = 1940, right = 1035, bottom = 2080),
+      )
+
+    assertEquals(null, NodeCalibrator.hasNonInstagramTaskModal(nodes, h, w))
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+        expectedStage = TaskEventStage.START_TASK,
+      )
+    assertTrue(decision is ScreenDecision.TapStartTask)
+  }
+
+  @Test
+  fun `SELECT_TASK waits instead of reloading when url bar is missing during transient WebView frame`() {
+    val transientNodes =
+      listOf(
+        node(1, text = "Tâches", left = 150, top = 280, right = 420, bottom = 340, clickable = false),
+      )
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = transientNodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+        expectedStage = TaskEventStage.SELECT_TASK,
+      )
+    assertTrue(decision is ScreenDecision.WaitingForScreen)
+  }
+
+  @Test
+  fun `findBrowserInRecents ignores sliver card at left edge and selects centered Brave card`() {
+    val recentsNodes =
+      listOf(
+        node(1, text = "Brave", left = -40, top = 380, right = 90, bottom = 440, clickable = false),
+        node(2, text = "Brave", left = 320, top = 380, right = 760, bottom = 440, clickable = false),
+      )
+    val card =
+      NodeCalibrator.findBrowserInRecents(
+        nodes = recentsNodes,
+        preferredBrowserPackage = AutomationConfig.BRAVE_PACKAGE,
+        screenWidth = w,
+        screenHeight = h,
+      )
+    assertTrue(card != null)
+    assertEquals(2, card?.node?.id)
+    assertTrue((card?.tapX ?: 0) in 300..800)
+  }
+
+  @Test
+  fun `VERIFY_SUBSCRIPTION waits when Verifier mon abonnement button is grey or disabled`() {
+    val nodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        UiNodeSnapshot(
+          id = 2,
+          parentId = null,
+          viewIdResourceName = null,
+          className = "android.widget.Button",
+          text = "Vérifier mon abonnement",
+          contentDescription = null,
+          bounds = NodeBounds(45, 1840, 1035, 1980),
+          isClickable = true,
+          isVisibleToUser = true,
+          isEnabled = false,
+          depth = 4,
+        ),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = true,
+        expectedStage = TaskEventStage.VERIFY_SUBSCRIPTION,
+      )
+
+    assertTrue(decision is ScreenDecision.WaitingForScreen)
+    assertTrue((decision as ScreenDecision.WaitingForScreen).reason.contains("gris"))
+  }
+
+  @Test
+  fun `findPrimaryActionButton never promotes container wrapping Verifier and Annuler la tache`() {
+    val wrapper =
+      UiNodeSnapshot(
+        id = 10,
+        parentId = null,
+        viewIdResourceName = null,
+        className = "android.view.View",
+        text = "Vérifier mon abonnement Annuler la tâche",
+        contentDescription = null,
+        bounds = NodeBounds(40, 1830, 1040, 2120),
+        isClickable = true,
+        isVisibleToUser = true,
+        isEnabled = true,
+        depth = 3,
+      )
+    val verifyLeaf =
+      UiNodeSnapshot(
+        id = 11,
+        parentId = 10,
+        viewIdResourceName = null,
+        className = "android.widget.Button",
+        text = "Vérifier mon abonnement",
+        contentDescription = null,
+        bounds = NodeBounds(45, 1840, 1035, 1970),
+        isClickable = true,
+        isVisibleToUser = true,
+        isEnabled = true,
+        depth = 4,
+      )
+    val nodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        wrapper,
+        verifyLeaf,
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = true,
+        expectedStage = TaskEventStage.VERIFY_SUBSCRIPTION,
+      )
+
+    assertTrue(decision is ScreenDecision.TapVerifySubscription)
+    val tap = decision as ScreenDecision.TapVerifySubscription
+    assertEquals(11, tap.node.id)
+    assertTrue("Tap Y ${tap.tapY} must stay inside Verifier button (< 1970)", tap.tapY < 1970)
+  }
+
+  @Test
+  fun `countdown variations like Commencer (2s) and Commencer dans 2 never match Start action`() {
+    assertTrue(NodeCalibrator.isStartCountdownLabel(NodeCalibrator.normalize("Commencer (2s)")))
+    assertTrue(NodeCalibrator.isStartCountdownLabel(NodeCalibrator.normalize("Commencer dans 2")))
+    assertTrue(!NodeCalibrator.isStartActionLabel(NodeCalibrator.normalize("Commencer (2s)")))
+    assertTrue(!NodeCalibrator.isStartActionLabel(NodeCalibrator.normalize("Commencer dans 2")))
+  }
+
+  @Test
+  fun `structural profile link fallback ignores non-link boxes when Step 3 marker exists or Open Profile anchor missing`() {
+    val nodesWithoutOpenProfileAnchor =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "$0.002  @joh_nah_308", left = 45, top = 1050, right = 950, bottom = 1170),
+        node(3, text = "Confirmez votre abonnement", top = 1500, bottom = 1560, clickable = false),
+        node(4, text = "Vérifier mon abonnement", top = 1850, bottom = 1980),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodesWithoutOpenProfileAnchor,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+        expectedStage = TaskEventStage.OPEN_PROFILE_LINK,
+      )
+
+    assertTrue(decision is ScreenDecision.WaitingForScreen)
+  }
 }
