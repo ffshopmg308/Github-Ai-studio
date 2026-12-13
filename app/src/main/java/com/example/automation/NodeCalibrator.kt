@@ -326,6 +326,7 @@ object NodeCalibrator {
         l.contains("places restantes") ||
         l.contains("en vérification") ||
         l.contains("en verification") ||
+        isStartCountdownLabel(l) ||
         isStartActionLabel(l)
     }
   }
@@ -907,9 +908,19 @@ object NodeCalibrator {
       return ScreenDecision.WaitingForScreen("Recherche du bouton « Vérifier mon abonnement »…")
     }
 
-    // 4. Step 3: Task preview modal ("Commencer · $0.0043" or "Commencer")
-    val startButton =
+    // 4. Step 3: Task preview modal
+    // 4a. Never click grey countdown ("Commencer dans 2 s")
+    val countdownStartButton =
       findPrimaryActionButton(nodes, screenWidth, screenHeight) { label ->
+        isStartCountdownLabel(label)
+      }
+    if (countdownStartButton != null) {
+      return ScreenDecision.WaitingForScreen("Attente du compte à rebours (« Commencer dans… »)")
+    }
+
+    // 4b. Only click enabled "Commencer · $0.002" / "Commencer"
+    val startButton =
+      findPrimaryActionButton(nodes, screenWidth, screenHeight, requireEnabled = true) { label ->
         isStartActionLabel(label)
       }
     if (startButton != null) {
@@ -920,6 +931,15 @@ object NodeCalibrator {
         targetHandle = targetHandle,
         rewardUsd = rewardUsd,
       )
+    }
+
+    // 4c. Disabled/grey "Commencer" already clicked -> wait for Step 4 www.instagram.com link!
+    val disabledStartButton =
+      findPrimaryActionButton(nodes, screenWidth, screenHeight, requireEnabled = false) { label ->
+        isStartActionLabel(label)
+      }
+    if (disabledStartButton != null) {
+      return ScreenDecision.WaitingForScreen("« Commencer » gris — chargement du lien…")
     }
 
     // 5. Step 2: Task List on pr.social/tasks ("Abonnement sur Instagram")
@@ -967,9 +987,17 @@ object NodeCalibrator {
       rawNormalized.contains("ig.me/")
   }
 
+  private val startCountdownRegex = Regex("""\b(?:dans|in)\s*\d+\s*s\b|\bcommencer\s+dans\b""")
+
+  fun isStartCountdownLabel(label: String): Boolean {
+    if (label.isEmpty()) return false
+    return label.contains("commencer") && startCountdownRegex.containsMatchIn(label)
+  }
+
   fun isStartActionLabel(label: String): Boolean {
     if (
       label.isEmpty() ||
+        isStartCountdownLabel(label) ||
         label.contains("commencée") ||
         label.contains("commencee") ||
         label.contains("avant de commencer")
@@ -984,6 +1012,7 @@ object NodeCalibrator {
     nodes: List<UiNodeSnapshot>,
     screenWidth: Int,
     screenHeight: Int,
+    requireEnabled: Boolean = false,
     matcher: (String) -> Boolean,
   ): UiNodeSnapshot? {
     val nodeMap = nodes.associateBy { it.id }
@@ -993,13 +1022,14 @@ object NodeCalibrator {
     return nodes
       .filter { node ->
         val label = node.normalizedLabel()
-        matcher(label) &&
+        (!requireEnabled || node.isEnabled) &&
+          matcher(label) &&
           node.bounds.top >= (screenHeight * 0.34f).toInt() &&
           node.bounds.bottom <= (screenHeight * 0.992f).toInt() &&
           node.bounds.centerY <= (screenHeight * 0.985f).toInt() &&
           node.bounds.height >= minLineHeight
       }
-      .map { matched ->
+      .mapNotNull { matched ->
         var target = matched
         var parentId = matched.parentId
         var hops = 0
@@ -1016,7 +1046,7 @@ object NodeCalibrator {
           parentId = parent.parentId
           hops++
         }
-        target
+        if (requireEnabled && !target.isEnabled) null else target
       }
       .maxByOrNull { candidate ->
         var score = 0

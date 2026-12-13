@@ -504,16 +504,24 @@ class OcrScreenRecognizer {
       val centeredY = orangeBand.centerY
       val rewardUsd = NodeCalibrator.extractRewardUsd(ocrNodes, screenHeight)
 
+      val hasStartCountdown =
+        ocrNodes.any { NodeCalibrator.isStartCountdownLabel(NodeCalibrator.normalize(it.text)) }
+
       when (textDecision) {
         is ScreenDecision.TapStartTask -> {
-          if (CalibrationCache.matchesOrangeBand(CalibrationCache.startButton, centeredY, screenHeight)) {
-            CalibrationCache.recordCacheHit()
+          if (hasStartCountdown) {
+            return ScreenDecision.WaitingForScreen("Attente du compte à rebours (« Commencer dans… »)")
           }
-          return textDecision.copy(
-            tapX = centeredX,
-            tapY = centeredY,
-            rewardUsd = textDecision.rewardUsd ?: rewardUsd,
-          )
+          if (abs(centeredY - textDecision.tapY) <= (screenHeight * 0.08f).toInt()) {
+            if (CalibrationCache.matchesOrangeBand(CalibrationCache.startButton, centeredY, screenHeight)) {
+              CalibrationCache.recordCacheHit()
+            }
+            return textDecision.copy(
+              tapX = centeredX,
+              tapY = centeredY,
+              rewardUsd = textDecision.rewardUsd ?: rewardUsd,
+            )
+          }
         }
         is ScreenDecision.TapProfileLink -> {
           return textDecision.copy(rewardUsd = textDecision.rewardUsd ?: rewardUsd)
@@ -668,6 +676,7 @@ class OcrScreenRecognizer {
         }
 
         !hasStep4Markers &&
+          !hasStartCountdown &&
           (hasStep3Markers ||
             (!hasFollowedCurrentTask &&
               CalibrationCache.matchesOrangeBand(CalibrationCache.startButton, centeredY, screenHeight) &&
@@ -677,6 +686,17 @@ class OcrScreenRecognizer {
             }
             return ScreenDecision.TapStartTask(synthButton, centeredX, centeredY, targetHandle, rewardUsd)
           }
+      }
+    }
+
+    // If OCR saw "Commencer" without an orange button around it (grey post-click loading or countdown state),
+    // never click it again — wait for www.instagram.com or orange readiness.
+    if (textDecision is ScreenDecision.TapStartTask) {
+      val hasOrangeAtStart =
+        orangeBand != null &&
+          abs(orangeBand.centerY - textDecision.tapY) <= (screenHeight * 0.08f).toInt()
+      if (!hasOrangeAtStart) {
+        return ScreenDecision.WaitingForScreen("« Commencer » gris — chargement du lien…")
       }
     }
 

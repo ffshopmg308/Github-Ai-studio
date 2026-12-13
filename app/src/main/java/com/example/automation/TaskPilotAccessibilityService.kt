@@ -44,6 +44,9 @@ class TaskPilotAccessibilityService :
   private var lastFollowTapTimeMs = 0L
   private var lastFollowTapY = -1
   private var preFollowedConfirmStreak = 0
+  private var lastStartTapTimeMs = 0L
+  private var hasConfirmedStartGreyOrStep4 = false
+  private var awaitingProfileLinkAfterStart = false
   private var lastLinkTapTimeMs = 0L
   private var lastPromptTapTimeMs = 0L
   private var nextActionJitterMs = 0L
@@ -177,6 +180,9 @@ class TaskPilotAccessibilityService :
     lastFollowTapTimeMs = 0L
     lastFollowTapY = -1
     preFollowedConfirmStreak = 0
+    lastStartTapTimeMs = 0L
+    hasConfirmedStartGreyOrStep4 = false
+    awaitingProfileLinkAfterStart = false
     lastLinkTapTimeMs = 0L
     awaitingInstagramUntilMs = 0L
     returningViaRecentsUntilMs = 0L
@@ -368,6 +374,18 @@ class TaskPilotAccessibilityService :
       }
     }
 
+    if (lastStartTapTimeMs > 0L) {
+      val treeShowsGreyOrStep4 =
+        treeDecision is ScreenDecision.TapProfileLink ||
+          (treeDecision is ScreenDecision.WaitingForScreen &&
+            (treeDecision.reason.contains("gris", ignoreCase = true) ||
+              treeDecision.reason.contains("Attente du lien profil Instagram", ignoreCase = true))) ||
+          NodeCalibrator.hasActiveStep4Markers(captured.snapshots)
+      if (treeShowsGreyOrStep4) {
+        hasConfirmedStartGreyOrStep4 = true
+      }
+    }
+
     var finalDecision = treeDecision
 
     val shouldUseOcr =
@@ -403,6 +421,16 @@ class TaskPilotAccessibilityService :
 
       if (ocrResult != null) {
         val ocrDecision = ocrResult.decision
+        if (lastStartTapTimeMs > 0L) {
+          val ocrShowsGreyOrStep4 =
+            ocrDecision is ScreenDecision.TapProfileLink ||
+              (ocrDecision is ScreenDecision.WaitingForScreen &&
+                (ocrDecision.reason.contains("gris", ignoreCase = true) ||
+                  ocrDecision.reason.contains("Attente du lien profil Instagram", ignoreCase = true)))
+          if (ocrShowsGreyOrStep4) {
+            hasConfirmedStartGreyOrStep4 = true
+          }
+        }
         if (ocrDecision is ScreenDecision.TapFollowButton && !isOnPrSocial) {
           if (!hasEnteredInstagramForTask) {
             hasEnteredInstagramForTask = true
@@ -414,8 +442,24 @@ class TaskPilotAccessibilityService :
             (isOnPrSocial ||
               (treeDecision is ScreenDecision.TapFollowButton && lastFollowTapTimeMs == 0L) ||
               (lastLinkTapTimeMs == 0L && pkg !in AutomationConfig.INSTAGRAM_PACKAGES && !isBrowserOnIg))
+        val ocrBlocksStaleStart =
+          treeDecision is ScreenDecision.TapStartTask &&
+            ocrDecision is ScreenDecision.WaitingForScreen &&
+            (ocrDecision.reason.contains("gris", ignoreCase = true) ||
+              ocrDecision.reason.contains("rebours", ignoreCase = true))
+        val treeBlocksStaleStart =
+          ocrDecision is ScreenDecision.TapStartTask &&
+            treeDecision is ScreenDecision.WaitingForScreen &&
+            (treeDecision.reason.contains("gris", ignoreCase = true) ||
+              treeDecision.reason.contains("rebours", ignoreCase = true))
         when {
           blockPrematureOcrFollowVerified -> {
+            finalDecision = treeDecision
+          }
+          ocrBlocksStaleStart -> {
+            finalDecision = ocrDecision
+          }
+          treeBlocksStaleStart -> {
             finalDecision = treeDecision
           }
           isHighSpecificityDecision(ocrDecision) -> {
@@ -535,18 +579,35 @@ class TaskPilotAccessibilityService :
       }
 
       is ScreenDecision.TapStartTask -> {
+        if (lastStartTapTimeMs > 0L) {
+          val sinceStartMs = now - lastStartTapTimeMs
+          if (hasConfirmedStartGreyOrStep4 && sinceStartMs < 12_000L) {
+            AutomationCoordinator.updateTelemetry("« Commencer » cliqué/gris — attente du lien www.instagram.com…")
+            return
+          }
+          if (sinceStartMs < 4_500L) {
+            AutomationCoordinator.updateTelemetry("Attente validation « Commencer » (${(sinceStartMs / 1_000L) + 1}s)…")
+            return
+          }
+        }
         resetPerTaskState()
         AutomationCoordinator.setHasFollowedCurrentTask(false)
         AutomationCoordinator.setPendingRewardUsd(finalDecision.rewardUsd, resetPrevious = true)
         AutomationCoordinator.updatePhase(AutomationPhase.STARTING_TASK, finalDecision.targetHandle)
-        executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
-        CalibrationCache.recordStart(finalDecision.tapX, finalDecision.tapY)
-        lastDecisionKind = currentKind
-        lastActionTimeMs = System.currentTimeMillis()
-        refreshNextActionJitter(state.humanModeEnabled, perf)
-        val handleInfo = finalDecision.targetHandle?.let { " $it" }.orEmpty()
-        val rewardInfo = finalDecision.rewardUsd?.let { String.format(java.util.Locale.US, " ($%.4f)", it) }.orEmpty()
-        AutomationCoordinator.log(LogLevel.INFO, "→ Clic « Commencer »$handleInfo$rewardInfo")
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          lastStartTapTimeMs = clickedAt
+          awaitingProfileLinkAfterStart = true
+          hasConfirmedStartGreyOrStep4 = false
+          CalibrationCache.recordStart(finalDecision.tapX, finalDecision.tapY)
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          val handleInfo = finalDecision.targetHandle?.let { " $it" }.orEmpty()
+          val rewardInfo = finalDecision.rewardUsd?.let { String.format(java.util.Locale.US, " ($%.4f)", it) }.orEmpty()
+          AutomationCoordinator.log(LogLevel.INFO, "→ Clic « Commencer »$handleInfo$rewardInfo")
+        }
       }
 
       is ScreenDecision.TapProfileLink -> {
@@ -559,21 +620,26 @@ class TaskPilotAccessibilityService :
           AutomationPhase.OPENING_PROFILE_LINK,
           finalDecision.targetHandle ?: state.activeTargetHandle,
         )
-        executeActionClick(
-          snapshot = finalDecision.node,
-          tapX = finalDecision.tapX,
-          tapY = finalDecision.tapY,
-          allowDodgeRight = false,
-        )
-        CalibrationCache.recordProfileLink(finalDecision.tapX, finalDecision.tapY)
-        val clickedAt = System.currentTimeMillis()
-        lastLinkTapTimeMs = clickedAt
-        lastDecisionKind = currentKind
-        lastActionTimeMs = clickedAt
-        refreshNextActionJitter(state.humanModeEnabled, perf)
-        awaitingInstagramUntilMs = clickedAt + 12_000L
-        val handleInfo = (finalDecision.targetHandle ?: state.activeTargetHandle)?.let { " $it" }.orEmpty()
-        AutomationCoordinator.log(LogLevel.INFO, "→ Ouverture du profil$handleInfo")
+        val tapped =
+          executeActionClick(
+            snapshot = finalDecision.node,
+            tapX = finalDecision.tapX,
+            tapY = finalDecision.tapY,
+            allowDodgeRight = false,
+          )
+        if (tapped) {
+          CalibrationCache.recordProfileLink(finalDecision.tapX, finalDecision.tapY)
+          val clickedAt = System.currentTimeMillis()
+          awaitingProfileLinkAfterStart = false
+          hasConfirmedStartGreyOrStep4 = true
+          lastLinkTapTimeMs = clickedAt
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          awaitingInstagramUntilMs = clickedAt + 12_000L
+          val handleInfo = (finalDecision.targetHandle ?: state.activeTargetHandle)?.let { " $it" }.orEmpty()
+          AutomationCoordinator.log(LogLevel.INFO, "→ Ouverture du profil$handleInfo")
+        }
       }
 
       is ScreenDecision.TapOpenInInstagramPrompt -> {
@@ -595,6 +661,7 @@ class TaskPilotAccessibilityService :
         waitingReasonCount = 0
         awaitingInstagramUntilMs = 0L
         hasEnteredInstagramForTask = true
+        awaitingProfileLinkAfterStart = false
         preFollowedConfirmStreak = 0
         val minFollowWait = maxOf(950L, perf.sameActionDebounceMs * 2L)
         if (now - lastFollowTapTimeMs < minFollowWait) return
@@ -695,13 +762,19 @@ class TaskPilotAccessibilityService :
       }
 
       is ScreenDecision.TapVerifySubscription -> {
-        // Safety guard: never click Verify unless Follow was genuinely completed after visiting Instagram!
+        // Safety guard: never click Verify unless www.instagram.com was opened and Follow genuinely completed!
         val actuallyVisitedIg = hasEnteredInstagramForTask && (lastLinkTapTimeMs > 0L || lastFollowTapTimeMs > 0L)
-        if (!state.hasFollowedCurrentTask || !actuallyVisitedIg) {
+        if (!state.hasFollowedCurrentTask || awaitingProfileLinkAfterStart || !actuallyVisitedIg) {
           AutomationCoordinator.setHasFollowedCurrentTask(false)
           hasEnteredInstagramForTask = false
           preFollowedConfirmStreak = 0
-          AutomationCoordinator.updateTelemetry("Suivi non effectué — ouverture du lien Instagram requise…")
+          AutomationCoordinator.updateTelemetry(
+            if (awaitingProfileLinkAfterStart) {
+              "Attente du clic sur www.instagram.com avant vérification…"
+            } else {
+              "Suivi non effectué — ouverture du lien Instagram requise…"
+            },
+          )
           return
         }
         waitingReasonCount = 0
@@ -720,15 +793,17 @@ class TaskPilotAccessibilityService :
             resetPrevious = false,
           )
         }
-        verifyTapRetries++
-        hasClickedVerifyForTask = true
         AutomationCoordinator.updatePhase(AutomationPhase.VERIFYING_SUBSCRIPTION)
-        executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
-        CalibrationCache.recordVerify(finalDecision.tapX, finalDecision.tapY)
-        lastDecisionKind = currentKind
-        lastActionTimeMs = System.currentTimeMillis()
-        refreshNextActionJitter(state.humanModeEnabled, perf)
-        AutomationCoordinator.log(LogLevel.INFO, "→ Clic « Vérifier mon abonnement »")
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          verifyTapRetries++
+          hasClickedVerifyForTask = true
+          CalibrationCache.recordVerify(finalDecision.tapX, finalDecision.tapY)
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.INFO, "→ Clic « Vérifier mon abonnement »")
+        }
       }
 
       is ScreenDecision.WaitAndTapNextTask -> {

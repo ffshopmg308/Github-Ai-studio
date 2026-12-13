@@ -1213,4 +1213,77 @@ class NodeCalibratorTest {
     assertEquals(true, (decision as ScreenDecision.WaitAndTapNextTask).isConfirmedVerification)
     assertEquals(0.002, NodeCalibrator.extractRewardUsd(nodes, h) ?: 0.0, 0.0001)
   }
+
+  @Test
+  fun `step 3 waits on grey Commencer dans 2 s countdown without clicking`() {
+    val nodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "Abonnement sur Instagram", top = 900, bottom = 970, clickable = false),
+        node(3, text = "@joh_nah_308", top = 975, bottom = 1030, clickable = false),
+        node(4, text = "Le lien apparaît une fois la tâche commencée.", top = 1480, bottom = 1540, clickable = false),
+        node(5, text = "Commencer dans  2 s", left = 45, top = 1940, right = 1035, bottom = 2080),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.WaitingForScreen)
+    assertTrue(NodeCalibrator.isStartCountdownLabel(NodeCalibrator.normalize("Commencer dans  2 s")))
+    assertTrue(!NodeCalibrator.isStartActionLabel(NodeCalibrator.normalize("Commencer dans  2 s")))
+  }
+
+  @Test
+  fun `step 3 waits when Commencer button is disabled grey while loading link`() {
+    val nodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "Abonnement sur Instagram", top = 900, bottom = 970, clickable = false),
+        node(3, text = "Le lien apparaît une fois la tâche commencée.", top = 1480, bottom = 1540, clickable = false),
+        UiNodeSnapshot(
+          id = 4,
+          parentId = null,
+          viewIdResourceName = null,
+          className = "android.widget.Button",
+          text = null,
+          contentDescription = null,
+          bounds = NodeBounds(45, 1940, 1035, 2080),
+          isClickable = true,
+          isVisibleToUser = true,
+          isEnabled = false,
+          depth = 4,
+        ),
+        UiNodeSnapshot(
+          id = 5,
+          parentId = 4,
+          viewIdResourceName = null,
+          className = "android.widget.TextView",
+          text = "Commencer · $0.002",
+          contentDescription = null,
+          bounds = NodeBounds(290, 1985, 790, 2035),
+          isClickable = false,
+          isVisibleToUser = true,
+          isEnabled = true,
+          depth = 5,
+        ),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.WaitingForScreen)
+    assertTrue((decision as ScreenDecision.WaitingForScreen).reason.contains("gris"))
+  }
 }
