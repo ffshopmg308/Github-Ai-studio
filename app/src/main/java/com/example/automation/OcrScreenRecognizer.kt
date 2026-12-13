@@ -712,8 +712,11 @@ class OcrScreenRecognizer {
               l == "contacter" ||
               l == "publications" ||
               l.endsWith("publications") ||
+              l == "posts" ||
+              l.endsWith(" posts") ||
               l == "followers" ||
               l.endsWith("followers") ||
+              l.endsWith(" following") ||
               l == "suivi(e)s" ||
               l.endsWith("suivi(e)s") ||
               l == "abonnés" ||
@@ -749,8 +752,11 @@ class OcrScreenRecognizer {
             val t = NodeCalibrator.normalize(it.text)
             t == "publications" ||
               t.endsWith("publications") ||
+              t == "posts" ||
+              t.endsWith(" posts") ||
               t == "followers" ||
               t.endsWith("followers") ||
+              t.endsWith(" following") ||
               t == "suivi(e)s" ||
               t.endsWith("suivi(e)s") ||
               t == "abonnés" ||

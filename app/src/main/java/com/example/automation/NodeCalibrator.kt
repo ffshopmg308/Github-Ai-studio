@@ -167,7 +167,8 @@ object NodeCalibrator {
           l == "abonnes" ||
           l.endsWith("abonnes") ||
           l == "abonnements" ||
-          l.endsWith("abonnements")
+          l.endsWith("abonnements") ||
+          l.endsWith(" following")
       }
     val hasProfileActions =
       visibleNodes.any {
@@ -542,6 +543,8 @@ object NodeCalibrator {
             t == "followers" ||
             t.endsWith("followers") ||
             t == "posts" ||
+            t.endsWith(" posts") ||
+            t.endsWith(" following") ||
             t == "suivi(e)s" ||
             t.endsWith("suivi(e)s") ||
             t == "abonnés" ||
@@ -695,7 +698,7 @@ object NodeCalibrator {
     return ScreenDecision.WaitingForScreen("Bouton « Suivre » du profil non encore visible…")
   }
 
-  private val trailingChevronRegex = Regex("""[\s]*[v⌄▾▼^>]+$""")
+  private val trailingChevronRegex = Regex("""[\s]*[v⌄▾▼^>✓✔·•~]+$""")
   private val followedButtonTokens =
     setOf(
       "abonné",
@@ -704,7 +707,10 @@ object NodeCalibrator {
       "abonnee",
       "abonné(e)",
       "abonne(e)",
+      "abonné (e)",
+      "abonne (e)",
       "suivi(e)",
+      "suivi (e)",
       "suivie(e)",
       "suivie",
       "suivi",
@@ -736,12 +742,7 @@ object NodeCalibrator {
         norm == "follow" ||
         norm == "suivre en retour" ||
         norm == "follow back" ||
-        norm == "suivi(e)" ||
-        norm == "suivie(e)" ||
-        norm == "suivie" ||
-        norm == "suivi" ||
-        norm == "followed" ||
-        norm == "following"
+        isFollowedButtonLabel(norm)
     ) {
       score += 300
     }

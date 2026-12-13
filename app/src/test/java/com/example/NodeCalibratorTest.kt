@@ -956,12 +956,15 @@ class NodeCalibratorTest {
       listOf(
         "suivie(e)",
         "suivi(e)",
+        "suivi (e)",
         "suivie",
         "suivi",
         "abonné",
         "abonnée",
         "abonné(e)",
+        "abonné (e)",
         "abonné ⌄",
+        "abonné v",
         "followed",
         "following",
         "following v",
@@ -1285,5 +1288,44 @@ class NodeCalibratorTest {
 
     assertTrue(decision is ScreenDecision.WaitingForScreen)
     assertTrue((decision as ScreenDecision.WaitingForScreen).reason.contains("gris"))
+  }
+
+  @Test
+  fun `instagram lite with Abonne v and Comptes a decouvrir S abonner returns FollowVerified`() {
+    val nodes =
+      listOf(
+        node(1, text = "publications", left = 360, top = 400, right = 540, bottom = 445, clickable = false),
+        node(2, text = "abonnés", left = 560, top = 400, right = 700, bottom = 445, clickable = false),
+        node(3, text = "abonnements", left = 720, top = 400, right = 950, bottom = 445, clickable = false),
+        UiNodeSnapshot(
+          id = 4,
+          parentId = null,
+          viewIdResourceName = null,
+          className = "ocr.Line",
+          text = "Abonné v",
+          contentDescription = null,
+          bounds = NodeBounds(140, 700, 340, 750),
+          isClickable = true,
+          isVisibleToUser = true,
+          isEnabled = true,
+          depth = 1,
+        ),
+        node(5, text = "Envoyer un message", left = 490, top = 685, right = 910, bottom = 770),
+        node(6, text = "Comptes à découvrir", left = 30, top = 820, right = 420, bottom = 870, clickable = false),
+        node(7, text = "S'abonner", left = 65, top = 1360, right = 415, bottom = 1460),
+        node(8, text = "S'abonner", left = 520, top = 1360, right = 870, bottom = 1460),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.INSTAGRAM_LITE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+        preferInstagramLite = true,
+      )
+
+    assertTrue(decision is ScreenDecision.FollowVerified)
   }
 }

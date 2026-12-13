@@ -343,6 +343,9 @@ class TaskPilotAccessibilityService :
     }
     if (pkg in AutomationConfig.INSTAGRAM_PACKAGES) {
       hasEnteredInstagramForTask = true
+      if (firstEnteredInstagramMs == 0L) {
+        firstEnteredInstagramMs = now
+      }
     }
 
     val captured = captureTree(root, enhancedCompatibility = !state.effectiveOcrEnabled)
@@ -368,8 +371,8 @@ class TaskPilotAccessibilityService :
         (!isOnPrSocial && isOnInstagramBrowserScreen(captured.snapshots, screenH))
 
     if (treeDecision is ScreenDecision.TapFollowButton || isBrowserOnIg) {
-      if (!hasEnteredInstagramForTask) {
-        hasEnteredInstagramForTask = true
+      hasEnteredInstagramForTask = true
+      if (firstEnteredInstagramMs == 0L) {
         firstEnteredInstagramMs = now
       }
     }
@@ -432,8 +435,8 @@ class TaskPilotAccessibilityService :
           }
         }
         if (ocrDecision is ScreenDecision.TapFollowButton && !isOnPrSocial) {
-          if (!hasEnteredInstagramForTask) {
-            hasEnteredInstagramForTask = true
+          hasEnteredInstagramForTask = true
+          if (firstEnteredInstagramMs == 0L) {
             firstEnteredInstagramMs = System.currentTimeMillis()
           }
         }
@@ -613,7 +616,7 @@ class TaskPilotAccessibilityService :
       is ScreenDecision.TapProfileLink -> {
         waitingReasonCount = 0
         followReturnAttempts = 0
-        val minLinkWait = maxOf(1_400L, perf.sameActionDebounceMs * 3L)
+        val minLinkWait = maxOf(2_200L, perf.sameActionDebounceMs * 4L)
         if (now - lastLinkTapTimeMs < minLinkWait) return
         AutomationCoordinator.setPendingRewardUsd(finalDecision.rewardUsd, resetPrevious = false)
         AutomationCoordinator.updatePhase(
@@ -695,16 +698,19 @@ class TaskPilotAccessibilityService :
             AutomationCoordinator.updateTelemetry("Attente ouverture du lien Instagram…")
             return
           }
+          if (firstEnteredInstagramMs == 0L) {
+            firstEnteredInstagramMs = System.currentTimeMillis()
+          }
           preFollowedConfirmStreak++
-          val elapsedInIg =
-            if (firstEnteredInstagramMs > 0L) System.currentTimeMillis() - firstEnteredInstagramMs else 0L
-          if (preFollowedConfirmStreak < 3 || elapsedInIg < 850L) {
+          val elapsedInIg = System.currentTimeMillis() - firstEnteredInstagramMs
+          if (preFollowedConfirmStreak < 3 || elapsedInIg < 650L) {
             AutomationCoordinator.updateTelemetry("Vérification du bouton « Suivre »…")
             return
           }
         }
         waitingReasonCount = 0
         awaitingInstagramUntilMs = 0L
+        awaitingProfileLinkAfterStart = false
         followReturnAttempts++
         AutomationCoordinator.setHasFollowedCurrentTask(true)
         AutomationCoordinator.updatePhase(AutomationPhase.VERIFYING_FOLLOWED)
