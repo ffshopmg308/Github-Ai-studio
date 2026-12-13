@@ -42,6 +42,7 @@ class OcrScreenRecognizer {
     isOnPrSocialHint: Boolean = false,
     pixelScanStridePx: Int = 3,
     ignoreOverlayRect: Rect? = null,
+    expectedStage: TaskEventStage? = null,
   ): OcrAnalysisResult? {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
 
@@ -81,7 +82,11 @@ class OcrScreenRecognizer {
       }
 
       val stride = pixelScanStridePx.coerceIn(1, 4)
-      val orangeBand = findOrangeActionButtonBand(bitmap, paddedIgnore, stride)
+      val skipOrangeScan =
+        expectedStage == TaskEventStage.FOLLOW_PROFILE ||
+          expectedStage == TaskEventStage.RETURN_TO_BROWSER
+      val orangeBand =
+        if (skipOrangeScan) null else findOrangeActionButtonBand(bitmap, paddedIgnore, stride)
       val decision =
         decideFromOcrAndColor(
           packageName = packageName,
@@ -98,6 +103,7 @@ class OcrScreenRecognizer {
           isOnPrSocialHint = isOnPrSocialHint,
           pixelScanStridePx = stride,
           ignoreRect = paddedIgnore,
+          expectedStage = expectedStage,
         )
       OcrAnalysisResult(
         decision = decision,
@@ -454,6 +460,7 @@ class OcrScreenRecognizer {
     isOnPrSocialHint: Boolean,
     pixelScanStridePx: Int,
     ignoreRect: Rect?,
+    expectedStage: TaskEventStage? = null,
   ): ScreenDecision {
     // 1. Primary calibrated analysis on OCR text lines
     val textDecision =
@@ -464,6 +471,7 @@ class OcrScreenRecognizer {
         screenHeight = screenHeight,
         hasFollowedCurrentTask = hasFollowedCurrentTask,
         preferInstagramLite = preferInstagramLite,
+        expectedStage = expectedStage,
       )
 
     val hasPrSocialModal = NodeCalibrator.hasPrSocialModalMarkers(ocrNodes)
@@ -473,7 +481,13 @@ class OcrScreenRecognizer {
         ocrNodes.any { NodeCalibrator.normalize(it.text).contains("pr.social") }) &&
         packageName !in AutomationConfig.INSTAGRAM_PACKAGES
 
-    if (textDecision is ScreenDecision.TapFollowButton && !effectiveOnPrSocial) {
+    val allowIgDecisions =
+      expectedStage == null ||
+        expectedStage == TaskEventStage.FOLLOW_PROFILE ||
+        (expectedStage == TaskEventStage.OPEN_PROFILE_LINK &&
+          (packageName in AutomationConfig.INSTAGRAM_PACKAGES || isBrowserOnInstagramHint))
+
+    if (textDecision is ScreenDecision.TapFollowButton && allowIgDecisions && !effectiveOnPrSocial) {
       val alignedWithMsg =
         ocrNodes.any {
           val l = NodeCalibrator.normalize(it.text)
@@ -489,8 +503,11 @@ class OcrScreenRecognizer {
       // If textDecision was plain text inside a bio without blue pill or message button alignment, don't misclick!
     }
 
-    if ((textDecision is ScreenDecision.FollowVerified && !effectiveOnPrSocial) ||
-      textDecision is ScreenDecision.TapOpenInInstagramPrompt ||
+    if ((textDecision is ScreenDecision.FollowVerified && allowIgDecisions && !effectiveOnPrSocial) ||
+      (textDecision is ScreenDecision.TapOpenInInstagramPrompt &&
+        (expectedStage == null ||
+          expectedStage == TaskEventStage.OPEN_PROFILE_LINK ||
+          expectedStage == TaskEventStage.FOLLOW_PROFILE)) ||
       textDecision is ScreenDecision.TapKeepTask ||
       textDecision is ScreenDecision.DismissWrongTaskModal ||
       textDecision is ScreenDecision.AlertInstagramBlockedOrLogin
@@ -499,7 +516,10 @@ class OcrScreenRecognizer {
     }
 
     // 2. Refine pr.social modal button tap coordinates using detected orange button band
-    if (orangeBand != null) {
+    if (orangeBand != null &&
+      expectedStage != TaskEventStage.FOLLOW_PROFILE &&
+      expectedStage != TaskEventStage.RETURN_TO_BROWSER
+    ) {
       val centeredX = screenWidth / 2
       val centeredY = orangeBand.centerY
       val rewardUsd = NodeCalibrator.extractRewardUsd(ocrNodes, screenHeight)
@@ -630,27 +650,40 @@ class OcrScreenRecognizer {
           allText.contains("dernière place") ->
           return ScreenDecision.TapNextTaskImmediate(synthButton, centeredX, centeredY)
 
-        NodeCalibrator.hasVerificationSubmittedMarkers(ocrNodes) ||
-          allText.contains("ouvrir « mes tâches") ||
-          (allText.contains("mes tâches") && allText.contains("tâche suivante")) ||
-          (CalibrationCache.matchesOrangeBand(CalibrationCache.nextTaskButton, centeredY, screenHeight) &&
-            allText.contains("vérification")) -> {
-            CalibrationCache.recordCacheHit()
-            val confirmed = !NodeCalibrator.hasTaskFailedOrUnavailableMarkers(ocrNodes)
-            return ScreenDecision.WaitAndTapNextTask(
-              node = synthButton,
-              tapX = centeredX,
-              tapY = centeredY,
-              isConfirmedVerification = confirmed,
-            )
-          }
+        (expectedStage == null ||
+          expectedStage == TaskEventStage.VERIFY_SUBSCRIPTION ||
+          expectedStage == TaskEventStage.POST_VERIFY_AND_NEXT) &&
+          (NodeCalibrator.hasVerificationSubmittedMarkers(ocrNodes) ||
+            allText.contains("ouvrir « mes tâches") ||
+            (allText.contains("mes tâches") && allText.contains("tâche suivante")) ||
+            (CalibrationCache.matchesOrangeBand(CalibrationCache.nextTaskButton, centeredY, screenHeight) &&
+              allText.contains("vérification"))) -> {
+          CalibrationCache.recordCacheHit()
+          val confirmed = !NodeCalibrator.hasTaskFailedOrUnavailableMarkers(ocrNodes)
+          return ScreenDecision.WaitAndTapNextTask(
+            node = synthButton,
+            tapX = centeredX,
+            tapY = centeredY,
+            isConfirmedVerification = confirmed,
+          )
+        }
 
         hasStep4Markers ||
           (hasFollowedCurrentTask &&
             !hasStep3Markers &&
             CalibrationCache.matchesOrangeBand(CalibrationCache.verifyButton, centeredY, screenHeight) &&
             allText.contains("annuler")) -> {
-          if (!hasFollowedCurrentTask) {
+          val allowVerifyStage =
+            expectedStage == null ||
+              expectedStage == TaskEventStage.VERIFY_SUBSCRIPTION ||
+              expectedStage == TaskEventStage.POST_VERIFY_AND_NEXT
+          val allowLinkStage =
+            expectedStage == null ||
+              expectedStage == TaskEventStage.OPEN_PROFILE_LINK ||
+              expectedStage == TaskEventStage.START_TASK ||
+              expectedStage == TaskEventStage.SELECT_TASK
+
+          if (!hasFollowedCurrentTask && allowLinkStage) {
             val linkNode =
               ocrNodes.firstOrNull {
                 val n = NodeCalibrator.normalize(it.text)
@@ -669,23 +702,32 @@ class OcrScreenRecognizer {
             }
             return ScreenDecision.WaitingForScreen("Attente du lien profil Instagram…")
           }
-          if (CalibrationCache.matchesOrangeBand(CalibrationCache.verifyButton, centeredY, screenHeight)) {
-            CalibrationCache.recordCacheHit()
+          if (hasFollowedCurrentTask && allowVerifyStage) {
+            if (CalibrationCache.matchesOrangeBand(CalibrationCache.verifyButton, centeredY, screenHeight)) {
+              CalibrationCache.recordCacheHit()
+            }
+            return ScreenDecision.TapVerifySubscription(synthButton, centeredX, centeredY)
           }
-          return ScreenDecision.TapVerifySubscription(synthButton, centeredX, centeredY)
+          return ScreenDecision.WaitingForScreen(
+            if (allowVerifyStage) "Recherche du bouton « Vérifier mon abonnement »…"
+            else "Attente du lien profil Instagram…",
+          )
         }
 
-        !hasStep4Markers &&
+        (expectedStage == null ||
+          expectedStage == TaskEventStage.START_TASK ||
+          expectedStage == TaskEventStage.SELECT_TASK) &&
+          !hasStep4Markers &&
           !hasStartCountdown &&
           (hasStep3Markers ||
             (!hasFollowedCurrentTask &&
               CalibrationCache.matchesOrangeBand(CalibrationCache.startButton, centeredY, screenHeight) &&
               (allText.contains("récompense") || allText.contains("places")))) -> {
-            if (CalibrationCache.matchesOrangeBand(CalibrationCache.startButton, centeredY, screenHeight)) {
-              CalibrationCache.recordCacheHit()
-            }
-            return ScreenDecision.TapStartTask(synthButton, centeredX, centeredY, targetHandle, rewardUsd)
+          if (CalibrationCache.matchesOrangeBand(CalibrationCache.startButton, centeredY, screenHeight)) {
+            CalibrationCache.recordCacheHit()
           }
+          return ScreenDecision.TapStartTask(synthButton, centeredX, centeredY, targetHandle, rewardUsd)
+        }
       }
     }
 
@@ -700,9 +742,10 @@ class OcrScreenRecognizer {
       }
     }
 
-    // 3. Instagram color + layout assisted detection (ONLY when NOT on a pr.social modal or page!)
+    // 3. Instagram color + layout assisted detection (ONLY when in an Instagram-capable event and NOT on pr.social!)
     val isIgContext =
-      !effectiveOnPrSocial &&
+      allowIgDecisions &&
+        !effectiveOnPrSocial &&
         (isBrowserOnInstagramHint ||
           packageName in AutomationConfig.INSTAGRAM_PACKAGES ||
           ocrNodes.any {

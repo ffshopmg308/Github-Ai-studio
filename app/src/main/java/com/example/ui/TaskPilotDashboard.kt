@@ -59,12 +59,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.automation.AutomationConfig
 import com.example.automation.AutomationPhase
 import com.example.automation.AutomationState
@@ -93,11 +96,32 @@ fun TaskPilotDashboard(viewModel: MainViewModel) {
         title = {
           val browserName = AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)
           Column {
-            Text(
-              text = "PR BOT",
-              style = MaterialTheme.typography.headlineMedium,
-              color = MaterialTheme.colorScheme.onBackground,
-            )
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Text(
+                text = "PR BOT",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+              )
+              if (AutomationConfig.IS_BETA_RELEASE) {
+                Surface(
+                  color = WarmAmber.copy(alpha = 0.16f),
+                  shape = CircleShape,
+                  border = BorderStroke(1.dp, WarmAmber.copy(alpha = 0.55f)),
+                  modifier = Modifier.testTag("dashboard_beta_badge"),
+                ) {
+                  Text(
+                    text = stringResource(R.string.beta_pill_short),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = WarmAmber,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                  )
+                }
+              }
+            }
             Text(
               text = "Pilote $browserName • pr.social/tasks",
               style = MaterialTheme.typography.labelSmall,

@@ -20,6 +20,16 @@ enum class AutomationPhase(val label: String) {
   ERROR("Intervention requise"),
 }
 
+enum class TaskEventStage(val stepIndex: Int, val label: String) {
+  SELECT_TASK(1, "Sélection tâche IG"),
+  START_TASK(2, "Clic « Commencer »"),
+  OPEN_PROFILE_LINK(3, "Ouverture du lien IG"),
+  FOLLOW_PROFILE(4, "Suivi sur Instagram"),
+  RETURN_TO_BROWSER(5, "Retour au navigateur"),
+  VERIFY_SUBSCRIPTION(6, "Vérification abonnement"),
+  POST_VERIFY_AND_NEXT(7, "Attente 5 s & suivante"),
+}
+
 enum class NavigationReturnMode(val label: String, val description: String) {
   THREE_BUTTON_RECENTS(
     label = "Navigation 3 boutons (Récents)",

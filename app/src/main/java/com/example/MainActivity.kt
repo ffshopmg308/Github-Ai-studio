@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import com.example.automation.AutomationConfig
 import com.example.ui.MainViewModel
 import com.example.ui.PrBotSplashOverlay
 import com.example.ui.TaskPilotDashboard
@@ -31,7 +32,9 @@ class MainActivity : ComponentActivity() {
           TaskPilotDashboard(viewModel = viewModel)
           PrBotSplashOverlay(
             visible = showSplash,
+            betaNoticeEnabled = AutomationConfig.IS_BETA_RELEASE,
             onSplashFinished = { showSplash = false },
+            onDeclineAndExit = { finishAndRemoveTask() },
           )
         }
       }

@@ -4,6 +4,7 @@ import com.example.automation.AutomationConfig
 import com.example.automation.NodeBounds
 import com.example.automation.NodeCalibrator
 import com.example.automation.ScreenDecision
+import com.example.automation.TaskEventStage
 import com.example.automation.UiNodeSnapshot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -1327,5 +1328,191 @@ class NodeCalibratorTest {
       )
 
     assertTrue(decision is ScreenDecision.FollowVerified)
+  }
+
+  @Test
+  fun `closed gate VERIFY_SUBSCRIPTION ignores Commencer and instagram link and only clicks Verifier`() {
+    val nodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "www.instagram.com/someone", left = 80, top = 1280, right = 900, bottom = 1380),
+        node(3, text = "Commencer · $0.002", left = 45, top = 1750, right = 1035, bottom = 1860),
+        node(4, text = "Vérifier mon abonnement", left = 45, top = 1920, right = 1035, bottom = 2060),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = true,
+        expectedStage = TaskEventStage.VERIFY_SUBSCRIPTION,
+      )
+
+    assertTrue(decision is ScreenDecision.TapVerifySubscription)
+    assertEquals(4, (decision as ScreenDecision.TapVerifySubscription).node.id)
+  }
+
+  @Test
+  fun `closed gate START_TASK clicks Commencer, promotes on link, and never clicks Verifier`() {
+    val startOnlyNodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "Le lien apparaît une fois la tâche commencée.", top = 1480, bottom = 1540, clickable = false),
+        node(3, text = "Commencer · $0.002", left = 45, top = 1920, right = 1035, bottom = 2060),
+        node(4, text = "Vérifier mon abonnement", left = 45, top = 1920, right = 1035, bottom = 2060),
+      )
+    val startDecision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = startOnlyNodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+        expectedStage = TaskEventStage.START_TASK,
+      )
+    assertTrue(startDecision is ScreenDecision.TapStartTask)
+
+    val linkNodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "www.instagram.com/someone", left = 80, top = 1280, right = 900, bottom = 1380),
+        node(3, text = "Vérifier mon abonnement", left = 45, top = 1920, right = 1035, bottom = 2060),
+      )
+    val promoted =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = linkNodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+        expectedStage = TaskEventStage.START_TASK,
+      )
+    assertTrue(promoted is ScreenDecision.TapProfileLink)
+
+    val verifyOnlyNodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "Vérifier mon abonnement", left = 45, top = 1920, right = 1035, bottom = 2060),
+      )
+    val blocked =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = verifyOnlyNodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = true,
+        expectedStage = TaskEventStage.START_TASK,
+      )
+    assertTrue(blocked is ScreenDecision.WaitingForScreen)
+  }
+
+  @Test
+  fun `closed gate RETURN_TO_BROWSER blocks normal taps on PR Social and IG while keeping emergency guards`() {
+    val prNodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "www.instagram.com/someone", left = 80, top = 1280, right = 900, bottom = 1380),
+        node(3, text = "Vérifier mon abonnement", left = 45, top = 1920, right = 1035, bottom = 2060),
+      )
+    val waitingPr =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = prNodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = true,
+        expectedStage = TaskEventStage.RETURN_TO_BROWSER,
+      )
+    assertTrue(waitingPr is ScreenDecision.WaitingForScreen)
+
+    val igNodes =
+      listOf(
+        node(1, text = "publications", left = 340, top = 460, right = 540, bottom = 500, clickable = false),
+        node(2, text = "followers", left = 600, top = 460, right = 780, bottom = 500, clickable = false),
+        node(3, text = "Abonné v", left = 35, top = 610, right = 480, bottom = 700),
+      )
+    val waitingIg =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.INSTAGRAM_LITE_PACKAGE,
+        nodes = igNodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = true,
+        expectedStage = TaskEventStage.RETURN_TO_BROWSER,
+      )
+    assertTrue(waitingIg is ScreenDecision.WaitingForScreen)
+
+    val emergencyCancelNodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "Voulez-vous vraiment annuler cette tâche ?", top = 1200, bottom = 1280, clickable = false),
+        node(3, text = "Garder la tâche", left = 60, top = 1800, right = 500, bottom = 1920),
+      )
+    val emergencyKeep =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = emergencyCancelNodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = true,
+        expectedStage = TaskEventStage.RETURN_TO_BROWSER,
+      )
+    assertTrue(emergencyKeep is ScreenDecision.TapKeepTask)
+
+    val fullSpotsNodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "Toutes les places sont prises", top = 1760, bottom = 1860, clickable = false),
+        node(3, text = "Tâche suivante", top = 1940, bottom = 2070),
+      )
+    val emergencySkip =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = fullSpotsNodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = true,
+        expectedStage = TaskEventStage.RETURN_TO_BROWSER,
+      )
+    assertTrue(emergencySkip is ScreenDecision.TapNextTaskImmediate)
+  }
+
+  @Test
+  fun `closed gate SELECT_TASK ignores fading post-verify modal and promotes if next modal opened`() {
+    val fadingPostVerifyNodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "En vérification", top = 1320, bottom = 1390, clickable = false),
+        node(3, text = "Tâche suivante", top = 1800, bottom = 1930),
+      )
+    val ignored =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = fadingPostVerifyNodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+        expectedStage = TaskEventStage.SELECT_TASK,
+      )
+    assertTrue(ignored is ScreenDecision.WaitingForScreen)
+
+    val autoOpenedNextTaskNodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "@next_auto_user", top = 980, bottom = 1040, clickable = false),
+        node(3, text = "Commencer · $0.0028", top = 1950, bottom = 2080),
+      )
+    val promoted =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = autoOpenedNextTaskNodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+        expectedStage = TaskEventStage.SELECT_TASK,
+      )
+    assertTrue(promoted is ScreenDecision.TapStartTask)
   }
 }

@@ -4,8 +4,12 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import com.example.BuildConfig
 
 object AutomationConfig {
+  // Piloté par BuildConfig.BETA_DISCLAIMER_ENABLED (app/build.gradle.kts)
+  val IS_BETA_RELEASE: Boolean = BuildConfig.BETA_DISCLAIMER_ENABLED
+
   const val TARGET_TASKS_URL = "https://pr.social/tasks"
   const val CHROME_PACKAGE = "com.android.chrome"
   const val BRAVE_PACKAGE = "com.brave.browser"

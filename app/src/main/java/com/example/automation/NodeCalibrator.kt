@@ -121,6 +121,7 @@ object NodeCalibrator {
     screenHeight: Int,
     hasFollowedCurrentTask: Boolean,
     preferInstagramLite: Boolean = false,
+    expectedStage: TaskEventStage? = null,
   ): ScreenDecision {
     val visibleNodes =
       nodes.filter {
@@ -205,18 +206,35 @@ object NodeCalibrator {
             (inInstagramBrowserTab &&
               (hasPublications || hasFollowersOrFollowing || hasProfileActions || hasHeaderFollowOrFollowed))))
 
-    if (looksLikeInstagramProfile) {
+    val allowInstagramProfileAnalysis =
+      expectedStage == null ||
+        expectedStage == TaskEventStage.OPEN_PROFILE_LINK ||
+        expectedStage == TaskEventStage.FOLLOW_PROFILE
+
+    if (allowInstagramProfileAnalysis && looksLikeInstagramProfile) {
       return analyzeInstagramProfile(visibleNodes, screenWidth, screenHeight)
     }
 
-    findOpenInInstagramPrompt(
-      packageName = packageName,
-      nodes = visibleNodes,
-      hasFollowedCurrentTask = hasFollowedCurrentTask,
-      preferInstagramLite = preferInstagramLite,
-      screenHeight = screenHeight,
-    )?.let {
-      return it
+    if (expectedStage == null ||
+      expectedStage == TaskEventStage.OPEN_PROFILE_LINK ||
+      expectedStage == TaskEventStage.FOLLOW_PROFILE
+    ) {
+      findOpenInInstagramPrompt(
+        packageName = packageName,
+        nodes = visibleNodes,
+        hasFollowedCurrentTask = hasFollowedCurrentTask,
+        preferInstagramLite = preferInstagramLite,
+        screenHeight = screenHeight,
+      )?.let {
+        return it
+      }
+    }
+
+    if (expectedStage == TaskEventStage.FOLLOW_PROFILE) {
+      detectInstagramAlert(visibleNodes)?.let { alertReason ->
+        return ScreenDecision.AlertInstagramBlockedOrLogin(alertReason)
+      }
+      return ScreenDecision.WaitingForScreen("Chargement du profil Instagram…")
     }
 
     val isBrowser =
@@ -229,6 +247,7 @@ object NodeCalibrator {
         screenWidth = screenWidth,
         screenHeight = screenHeight,
         hasFollowedCurrentTask = hasFollowedCurrentTask,
+        expectedStage = expectedStage,
       )
     }
 
@@ -764,6 +783,7 @@ object NodeCalibrator {
     screenWidth: Int,
     screenHeight: Int,
     hasFollowedCurrentTask: Boolean,
+    expectedStage: TaskEventStage? = null,
   ): ScreenDecision {
     val urlBar =
       nodes.firstOrNull {
@@ -853,13 +873,168 @@ object NodeCalibrator {
       )
     }
 
-    // 2. Step 8: "En vérification" + "Tâche suivante" -> Wait 5s then click "Tâche suivante"
+    // 2. Step 8 / Step 7 / Step 4 / Step 3 / Step 2 evaluation — strictly gated when expectedStage is set!
     val verifyButton =
       findPrimaryActionButton(nodes, screenWidth, screenHeight) { label ->
         label.contains("vérifier mon abonnement") || label.contains("verifier mon abonnement")
       }
 
     val isVerificationSubmitted = hasVerificationSubmittedMarkers(nodes)
+    val hasExplicitStep3Markers =
+      nodes.any {
+        val l = it.normalizedLabel()
+        l.contains("le lien apparaît une fois") ||
+          l.contains("le lien apparait une fois") ||
+          l.contains("places restantes")
+      }
+    val step4LinkCandidate = findProfileLinkNode(nodes, screenWidth, screenHeight, urlBar, verifyButton)
+    val countdownStartButton =
+      findPrimaryActionButton(nodes, screenWidth, screenHeight) { label ->
+        isStartCountdownLabel(label)
+      }
+    val startButton =
+      findPrimaryActionButton(nodes, screenWidth, screenHeight, requireEnabled = true) { label ->
+        isStartActionLabel(label)
+      }
+    val disabledStartButton =
+      findPrimaryActionButton(nodes, screenWidth, screenHeight, requireEnabled = false) { label ->
+        isStartActionLabel(label)
+      }
+
+    if (expectedStage != null) {
+      return when (expectedStage) {
+        TaskEventStage.RETURN_TO_BROWSER ->
+          ScreenDecision.WaitingForScreen("Retour sur le navigateur…")
+
+        TaskEventStage.FOLLOW_PROFILE ->
+          ScreenDecision.WaitingForScreen("Ouverture du profil Instagram…")
+
+        TaskEventStage.VERIFY_SUBSCRIPTION -> {
+          when {
+            (isVerificationSubmitted || verifyButton == null) && nextTaskButton != null ->
+              ScreenDecision.WaitAndTapNextTask(
+                node = nextTaskButton,
+                tapX = nextTaskButton.bounds.centerX,
+                tapY = nextTaskButton.bounds.centerY,
+                isConfirmedVerification = isVerificationSubmitted,
+              )
+            verifyButton != null ->
+              ScreenDecision.TapVerifySubscription(
+                node = verifyButton,
+                tapX = verifyButton.bounds.centerX,
+                tapY = verifyButton.bounds.centerY,
+              )
+            else ->
+              ScreenDecision.WaitingForScreen("Recherche du bouton « Vérifier mon abonnement »…")
+          }
+        }
+
+        TaskEventStage.POST_VERIFY_AND_NEXT -> {
+          when {
+            nextTaskButton != null ->
+              ScreenDecision.WaitAndTapNextTask(
+                node = nextTaskButton,
+                tapX = nextTaskButton.bounds.centerX,
+                tapY = nextTaskButton.bounds.centerY,
+                isConfirmedVerification = isVerificationSubmitted,
+              )
+            verifyButton != null && !isVerificationSubmitted ->
+              ScreenDecision.TapVerifySubscription(
+                node = verifyButton,
+                tapX = verifyButton.bounds.centerX,
+                tapY = verifyButton.bounds.centerY,
+              )
+            else ->
+              ScreenDecision.WaitingForScreen("Attente de « Tâche suivante »…")
+          }
+        }
+
+        TaskEventStage.OPEN_PROFILE_LINK -> {
+          if (step4LinkCandidate != null) {
+            val calibratedX = calibratedProfileLinkTapX(step4LinkCandidate, screenWidth)
+            ScreenDecision.TapProfileLink(
+              node = step4LinkCandidate,
+              tapX = calibratedX,
+              tapY = step4LinkCandidate.bounds.centerY,
+              targetHandle = targetHandle,
+              rewardUsd = rewardUsd,
+            )
+          } else {
+            ScreenDecision.WaitingForScreen("Attente du lien profil Instagram…")
+          }
+        }
+
+        TaskEventStage.START_TASK -> {
+          when {
+            step4LinkCandidate != null && !hasExplicitStep3Markers -> {
+              val calibratedX = calibratedProfileLinkTapX(step4LinkCandidate, screenWidth)
+              ScreenDecision.TapProfileLink(
+                node = step4LinkCandidate,
+                tapX = calibratedX,
+                tapY = step4LinkCandidate.bounds.centerY,
+                targetHandle = targetHandle,
+                rewardUsd = rewardUsd,
+              )
+            }
+            countdownStartButton != null ->
+              ScreenDecision.WaitingForScreen("Attente du compte à rebours (« Commencer dans… »)")
+            startButton != null ->
+              ScreenDecision.TapStartTask(
+                node = startButton,
+                tapX = startButton.bounds.centerX,
+                tapY = startButton.bounds.centerY,
+                targetHandle = targetHandle,
+                rewardUsd = rewardUsd,
+              )
+            disabledStartButton != null ->
+              ScreenDecision.WaitingForScreen("« Commencer » gris — chargement du lien…")
+            else ->
+              ScreenDecision.WaitingForScreen("Attente du bouton « Commencer »…")
+          }
+        }
+
+        TaskEventStage.SELECT_TASK -> {
+          if (!hasPrSocialModalMarkers(nodes)) {
+            val taskRow = findTopSubscriptionTaskNode(nodes, screenHeight)
+            if (taskRow != null) {
+              return ScreenDecision.TapSubscriptionTask(
+                node = taskRow,
+                tapX = taskRow.bounds.centerX,
+                tapY = taskRow.bounds.centerY,
+              )
+            }
+          } else {
+            if (countdownStartButton != null) {
+              return ScreenDecision.WaitingForScreen("Attente du compte à rebours (« Commencer dans… »)")
+            }
+            if (startButton != null) {
+              return ScreenDecision.TapStartTask(
+                node = startButton,
+                tapX = startButton.bounds.centerX,
+                tapY = startButton.bounds.centerY,
+                targetHandle = targetHandle,
+                rewardUsd = rewardUsd,
+              )
+            }
+            if (step4LinkCandidate != null && !hasExplicitStep3Markers) {
+              val calibratedX = calibratedProfileLinkTapX(step4LinkCandidate, screenWidth)
+              return ScreenDecision.TapProfileLink(
+                node = step4LinkCandidate,
+                tapX = calibratedX,
+                tapY = step4LinkCandidate.bounds.centerY,
+                targetHandle = targetHandle,
+                rewardUsd = rewardUsd,
+              )
+            }
+          }
+          if (!hasPrSocialContent) {
+            ScreenDecision.NavigateToTasksUrl(urlBar)
+          } else {
+            ScreenDecision.WaitingForScreen("Chargement de pr.social/tasks…")
+          }
+        }
+      }
+    }
 
     if ((isVerificationSubmitted || verifyButton == null) && nextTaskButton != null) {
       return ScreenDecision.WaitAndTapNextTask(
@@ -870,14 +1045,6 @@ object NodeCalibrator {
       )
     }
 
-    val hasExplicitStep3Markers =
-      nodes.any {
-        val l = it.normalizedLabel()
-        l.contains("le lien apparaît une fois") ||
-          l.contains("le lien apparait une fois") ||
-          l.contains("places restantes")
-      }
-    val step4LinkCandidate = findProfileLinkNode(nodes, screenWidth, screenHeight, urlBar, verifyButton)
     val isStep4Active =
       verifyButton != null ||
         hasActiveStep4Markers(nodes) ||
@@ -911,19 +1078,11 @@ object NodeCalibrator {
 
     // 4. Step 3: Task preview modal
     // 4a. Never click grey countdown ("Commencer dans 2 s")
-    val countdownStartButton =
-      findPrimaryActionButton(nodes, screenWidth, screenHeight) { label ->
-        isStartCountdownLabel(label)
-      }
     if (countdownStartButton != null) {
       return ScreenDecision.WaitingForScreen("Attente du compte à rebours (« Commencer dans… »)")
     }
 
     // 4b. Only click enabled "Commencer · $0.002" / "Commencer"
-    val startButton =
-      findPrimaryActionButton(nodes, screenWidth, screenHeight, requireEnabled = true) { label ->
-        isStartActionLabel(label)
-      }
     if (startButton != null) {
       return ScreenDecision.TapStartTask(
         node = startButton,
@@ -935,10 +1094,6 @@ object NodeCalibrator {
     }
 
     // 4c. Disabled/grey "Commencer" already clicked -> wait for Step 4 www.instagram.com link!
-    val disabledStartButton =
-      findPrimaryActionButton(nodes, screenWidth, screenHeight, requireEnabled = false) { label ->
-        isStartActionLabel(label)
-      }
     if (disabledStartButton != null) {
       return ScreenDecision.WaitingForScreen("« Commencer » gris — chargement du lien…")
     }

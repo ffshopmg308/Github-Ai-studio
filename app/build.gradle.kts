@@ -18,6 +18,8 @@ android {
     targetSdk = 36
     versionCode = 5
     versionName = "0.1.3"
+    // Passer à "false" pour la version finale afin de désactiver l'écran d'avertissement Bêta
+    buildConfigField("boolean", "BETA_DISCLAIMER_ENABLED", "true")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

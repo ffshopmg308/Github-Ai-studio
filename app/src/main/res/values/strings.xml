@@ -19,4 +19,12 @@
     <string name="metric_skipped_label">Places prises</string>
     <string name="overlay_verified_format">Vérifiées : %1$d</string>
     <string name="developed_by_credit">Développé par Joh Nah</string>
+
+    <string name="beta_badge_label">VERSION BÊTA</string>
+    <string name="beta_pill_short">BÊTA</string>
+    <string name="beta_disclaimer_title">Version Bêta — Avertissement</string>
+    <string name="beta_disclaimer_body">Vous êtes sur une version bêta de PR BOT. Des bugs, ralentissements ou erreurs d\'automatisation peuvent encore survenir pendant les tests.</string>
+    <string name="beta_disclaimer_note">Pour accéder au bot, confirmez que vous comprenez et acceptez ces conditions de version bêta.</string>
+    <string name="beta_accept_enter">Accepter et entrer</string>
+    <string name="beta_decline_exit">Refuser et sortir</string>
 </resources>
