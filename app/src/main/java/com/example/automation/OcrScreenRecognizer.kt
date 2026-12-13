@@ -37,6 +37,7 @@ class OcrScreenRecognizer {
     isReturningViaRecents: Boolean = false,
     preferredBrowserPackage: String = AutomationConfig.CHROME_PACKAGE,
     recentlyTappedFollow: Boolean = false,
+    lastFollowTapY: Int = -1,
     ignoreOverlayRect: Rect? = null,
   ): OcrAnalysisResult? {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
@@ -88,6 +89,7 @@ class OcrScreenRecognizer {
           hasFollowedCurrentTask = hasFollowedCurrentTask,
           preferInstagramLite = preferInstagramLite,
           recentlyTappedFollow = recentlyTappedFollow,
+          lastFollowTapY = lastFollowTapY,
           ignoreRect = paddedIgnore,
         )
       OcrAnalysisResult(
@@ -171,7 +173,7 @@ class OcrScreenRecognizer {
     val result = mutableListOf<UiNodeSnapshot>()
     var id = 10_000
     val statusBarCutoff = (screenHeight * 0.045f).toInt()
-    val navBarCutoff = (screenHeight * 0.94f).toInt()
+    val navBarCutoff = (screenHeight * 0.988f).toInt()
 
     for (block in visionText.textBlocks) {
       for (line in block.lines) {
@@ -215,8 +217,8 @@ class OcrScreenRecognizer {
   private fun findOrangeActionButtonBand(bitmap: Bitmap, ignoreRect: Rect?): ButtonBand? {
     val w = bitmap.width
     val h = bitmap.height
-    val startY = (h * 0.62f).toInt()
-    val endY = (h * 0.92f).toInt()
+    val startY = (h * 0.54f).toInt()
+    val endY = (h * 0.985f).toInt()
     val sampleXs =
       intArrayOf(
         (w * 0.20f).toInt(),
@@ -284,14 +286,15 @@ class OcrScreenRecognizer {
     val endY = maxY.coerceIn(startY, h - 1)
     if (endY - startY < (h * 0.022f).toInt()) return null
 
-    val leftXs = intArrayOf((w * 0.07f).toInt(), (w * 0.12f).toInt(), (w * 0.17f).toInt())
-    val midRightXs = intArrayOf((w * 0.34f).toInt(), (w * 0.39f).toInt())
-    val farRightXs = intArrayOf((w * 0.72f).toInt(), (w * 0.78f).toInt(), (w * 0.82f).toInt())
+    val leftXs = intArrayOf((w * 0.07f).toInt(), (w * 0.12f).toInt(), (w * 0.18f).toInt())
+    val midRightXs = intArrayOf((w * 0.34f).toInt(), (w * 0.40f).toInt())
+    val farRightXs = intArrayOf((w * 0.68f).toInt(), (w * 0.76f).toInt(), (w * 0.84f).toInt())
 
     var bandStart = -1
     var fullWidthHits = 0
     var bandRows = 0
     var bestBand: BlueButtonBand? = null
+    val minBlueHeight = (h * 0.015f).toInt().coerceAtLeast(18)
 
     var y = startY
     while (y < endY) {
@@ -314,7 +317,7 @@ class OcrScreenRecognizer {
         if (isInstagramBlue(bitmap.getPixel(cx, y))) farRightHits++
       }
 
-      val isFullWidthRow = leftHits >= 2 && farRightHits >= 2
+      val isFullWidthRow = (leftHits >= 2 && farRightHits >= 2) || (leftHits >= 2 && midRightHits >= 2 && farRightHits >= 1)
       val isHalfWidthRow = leftHits >= 1 && midRightHits >= 1 && (leftHits + midRightHits) >= 3
 
       if (isFullWidthRow || isHalfWidthRow) {
@@ -327,7 +330,7 @@ class OcrScreenRecognizer {
         if (isFullWidthRow) fullWidthHits++
       } else if (bandStart != -1) {
         val bandHeight = y - bandStart
-        if (bandHeight >= (h * 0.020f).toInt() && bestBand == null) {
+        if (bandHeight >= minBlueHeight && bestBand == null) {
           bestBand = BlueButtonBand(bandStart, y, isFullWidth = fullWidthHits * 2 >= bandRows)
         }
         bandStart = -1
@@ -336,7 +339,7 @@ class OcrScreenRecognizer {
     }
     if (bandStart != -1) {
       val bandHeight = endY - bandStart
-      if (bandHeight >= (h * 0.020f).toInt() && bestBand == null) {
+      if (bandHeight >= minBlueHeight && bestBand == null) {
         bestBand = BlueButtonBand(bandStart, endY, isFullWidth = fullWidthHits * 2 >= bandRows.coerceAtLeast(1))
       }
     }
@@ -409,14 +412,14 @@ class OcrScreenRecognizer {
     val r = Color.red(pixel)
     val g = Color.green(pixel)
     val b = Color.blue(pixel)
-    return r <= 135 && g in 50..185 && b >= 165 && (b - r) >= 50 && (b - g) >= 18
+    return r <= 145 && g in 45..190 && b >= 155 && (b - r) >= 45 && (b - g) >= 15
   }
 
   private fun isFollowedNeutralButtonPixel(pixel: Int): Boolean {
     val r = Color.red(pixel)
     val g = Color.green(pixel)
     val b = Color.blue(pixel)
-    val isDarkGrayButton = r in 28..95 && g in 28..98 && b in 32..108 && abs(b - r) < 25
+    val isDarkGrayButton = r in 34..92 && g in 34..95 && b in 38..105 && abs(b - r) < 22
     val isLightGrayButton = r in 220..248 && g in 220..248 && b in 220..248 && abs(b - r) < 12
     return isDarkGrayButton || isLightGrayButton
   }
@@ -431,6 +434,7 @@ class OcrScreenRecognizer {
     hasFollowedCurrentTask: Boolean,
     preferInstagramLite: Boolean,
     recentlyTappedFollow: Boolean,
+    lastFollowTapY: Int,
     ignoreRect: Rect?,
   ): ScreenDecision {
     // 1. Primary calibrated analysis on OCR text lines
@@ -680,7 +684,46 @@ class OcrScreenRecognizer {
           preMsgMaxY
         }
 
-      // 3a. FIRST check if the profile button has ALREADY switched to Followed (text or neutral button color)
+      // 3a. Scan for an unclicked blue "Suivre" / "S'abonner" pill FIRST so we NEVER skip a real blue button!
+      val blueSearchMinY =
+        if (msgNode != null) maxOf(minFollowY, msgNode.bounds.top - (screenHeight * 0.025f).toInt())
+        else minFollowY
+      val blueBand = findInstagramBlueFollowButtonBand(bitmap, blueSearchMinY, maxFollowY, ignoreRect)
+
+      if (blueBand != null) {
+        val baseTapX =
+          if (blueBand.isFullWidth) (screenWidth * 0.46f).toInt()
+          else (screenWidth * 0.24f).toInt()
+        val tapY = blueBand.centerY
+        val safeTapX =
+          if (blueBand.isFullWidth && ignoreRect?.contains(baseTapX, tapY) == true) {
+            val leftCandidate = (screenWidth * 0.20f).toInt()
+            val rightCandidate = (screenWidth * 0.78f).toInt()
+            if (ignoreRect.contains(leftCandidate, tapY)) rightCandidate else leftCandidate
+          } else {
+            baseTapX
+          }
+        val rightBound =
+          if (blueBand.isFullWidth) (screenWidth * 0.88f).toInt()
+          else (screenWidth * 0.45f).toInt()
+        val synthFollow =
+          UiNodeSnapshot(
+            id = 19_998,
+            parentId = null,
+            viewIdResourceName = null,
+            className = "color.InstagramFollow",
+            text = "Suivre",
+            contentDescription = null,
+            bounds = NodeBounds((screenWidth * 0.03f).toInt(), blueBand.top, rightBound, blueBand.bottom),
+            isClickable = true,
+            isVisibleToUser = true,
+            isEnabled = true,
+            depth = 1,
+          )
+        return ScreenDecision.TapFollowButton(synthFollow, safeTapX, tapY, confidence = 290)
+      }
+
+      // 3b. Only when NO blue Follow button exists in the header row, check if status is already Followed
       if (msgNode != null) {
         val leftLabel =
           ocrNodes.firstOrNull {
@@ -709,7 +752,7 @@ class OcrScreenRecognizer {
           }
         }
         if (recentlyTappedFollow && neutralHits >= 2) {
-          return ScreenDecision.FollowVerified("Abonné / Suivi(e) (couleur validée)")
+          return ScreenDecision.FollowVerified("Abonné / Suivi(e)")
         }
       } else {
         val wideFollowedLabel =
@@ -722,42 +765,16 @@ class OcrScreenRecognizer {
           return ScreenDecision.FollowVerified(wideFollowedLabel.text ?: "Abonné")
         }
 
-        if (
-          recentlyTappedFollow &&
-            hasFullWidthNeutralButtonBand(bitmap, minFollowY, maxFollowY, ignoreRect)
-        ) {
-          return ScreenDecision.FollowVerified("Abonné / Suivi(e) (pleine largeur)")
+        // Strict guard for color-only full-width verification:
+        // Only check at the exact tapped Follow Y coordinate after we actually tapped Follow!
+        if (recentlyTappedFollow && lastFollowTapY > 0) {
+          val bandTol = (screenHeight * 0.032f).toInt()
+          val rowMinY = maxOf(minFollowY, lastFollowTapY - bandTol)
+          val rowMaxY = minOf(maxFollowY, lastFollowTapY + bandTol)
+          if (hasFullWidthNeutralButtonBand(bitmap, rowMinY, rowMaxY, ignoreRect)) {
+            return ScreenDecision.FollowVerified("Abonné / Suivi(e)")
+          }
         }
-      }
-
-      // 3b. Only if NOT yet followed, look for the blue "Suivre" / "S'abonner" pill in the header row
-      val blueSearchMinY =
-        if (msgNode != null) maxOf(minFollowY, msgNode.bounds.top - (screenHeight * 0.025f).toInt())
-        else minFollowY
-      val blueBand = findInstagramBlueFollowButtonBand(bitmap, blueSearchMinY, maxFollowY, ignoreRect)
-      if (blueBand != null) {
-        val tapX =
-          if (blueBand.isFullWidth) (screenWidth * 0.46f).toInt()
-          else (screenWidth * 0.24f).toInt()
-        val tapY = blueBand.centerY
-        val rightBound =
-          if (blueBand.isFullWidth) (screenWidth * 0.86f).toInt()
-          else (screenWidth * 0.45f).toInt()
-        val synthFollow =
-          UiNodeSnapshot(
-            id = 19_998,
-            parentId = null,
-            viewIdResourceName = null,
-            className = "color.InstagramFollow",
-            text = "Suivre",
-            contentDescription = null,
-            bounds = NodeBounds((screenWidth * 0.03f).toInt(), blueBand.top, rightBound, blueBand.bottom),
-            isClickable = true,
-            isVisibleToUser = true,
-            isEnabled = true,
-            depth = 1,
-          )
-        return ScreenDecision.TapFollowButton(synthFollow, tapX, tapY, confidence = 290)
       }
     }
 

@@ -24,11 +24,11 @@ object AutomationConfig {
 
   const val DEFAULT_MAX_LOOPS_PER_CYCLE = 50
   const val COOLDOWN_DURATION_MS = 35L * 60L * 1000L // 35 minutes
-  const val POST_VERIFY_WAIT_MS = 5_000L // 5 seconds
-  const val ACTION_COOLDOWN_MS = 1_500L // Debounce between automated actions
-  const val HUMAN_JITTER_MAX_MS = 650L // Random extra human-like delay
-  const val STEP_POLL_INTERVAL_MS = 1_150L // >= 1s to respect Android takeScreenshot rate limit
-  const val TAP_GESTURE_DURATION_MS = 65L
+  const val POST_VERIFY_WAIT_MS = 4_500L // ~4.5 seconds post-verify wait
+  const val ACTION_COOLDOWN_MS = 650L // Fast debounce between automated actions
+  const val HUMAN_JITTER_MAX_MS = 280L // Subtle random extra delay when human mode is active
+  const val STEP_POLL_INTERVAL_MS = 450L // Fast tree poll; OCR internally throttles to >= 700ms
+  const val TAP_GESTURE_DURATION_MS = 50L
 
   fun isOcrSupportedOnDevice(sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
     sdkInt >= Build.VERSION_CODES.R

@@ -426,32 +426,8 @@ object NodeCalibrator {
     val maxFollowBottom =
       if (rowClampBottom != null) minOf(preMsgMaxBottom, rowClampBottom) else preMsgMaxBottom
 
-    // Step 6 FIRST: Has "Suivre"/"S'abonner" already become "Suivi(e)" / "Abonné v" / "Following"?
-    val followedNode =
-      nodes
-        .filter { node ->
-          val t = node.normalizedText()
-          val d = node.normalizedDesc()
-          val matchesFollowed = isFollowedButtonLabel(t) || isFollowedButtonLabel(d)
-          val minWidth =
-            if (node.className == "ocr.Line") (screenWidth * 0.045f).toInt()
-            else (screenWidth * 0.12f).toInt()
-          matchesFollowed &&
-            node.bounds.top >= minFollowTop &&
-            node.bounds.bottom <= maxFollowBottom &&
-            node.bounds.left < (screenWidth * 0.64f).toInt() &&
-            node.bounds.width >= minWidth &&
-            node.bounds.height >= minBtnHeight
-        }
-        .maxByOrNull { scoreProfileHeaderButton(it, messageRowNodes, screenWidth, screenHeight) }
-
-    if (followedNode != null) {
-      return ScreenDecision.FollowVerified(
-        matchedLabel = followedNode.text ?: followedNode.contentDescription ?: "Abonné"
-      )
-    }
-
-    // Step 5: Locate primary profile "Suivre" / "S'abonner" / "Follow" button (strictly above Suggestions)
+    // Step 5/6: Locate both Follow candidates and Followed candidates in header before deciding,
+    // so an unclicked primary "Suivre" / "S'abonner" button is never skipped by a weak/non-button text match.
     val followCandidates =
       nodes.filter { node ->
         val t = node.normalizedText()
@@ -476,11 +452,40 @@ object NodeCalibrator {
           node.bounds.bottom <= maxFollowBottom &&
           node.bounds.left < (screenWidth * 0.64f).toInt() &&
           node.bounds.width >= minWidth &&
-          node.bounds.height >= minBtnHeight
+          node.bounds.height in minBtnHeight..(screenHeight * 0.10f).toInt()
       }
 
     val bestFollow =
       followCandidates.maxByOrNull { scoreProfileHeaderButton(it, messageRowNodes, screenWidth, screenHeight) }
+
+    val followedCandidates =
+      nodes.filter { node ->
+        val t = node.normalizedText()
+        val d = node.normalizedDesc()
+        val matchesFollowed = isFollowedButtonLabel(t) || isFollowedButtonLabel(d)
+        val minWidth =
+          if (node.className == "ocr.Line") (screenWidth * 0.045f).toInt()
+          else (screenWidth * 0.12f).toInt()
+        matchesFollowed &&
+          node.bounds.top >= minFollowTop &&
+          node.bounds.bottom <= maxFollowBottom &&
+          node.bounds.left < (screenWidth * 0.64f).toInt() &&
+          node.bounds.width >= minWidth &&
+          node.bounds.height in minBtnHeight..(screenHeight * 0.10f).toInt()
+      }
+
+    val bestFollowed =
+      followedCandidates.maxByOrNull { scoreProfileHeaderButton(it, messageRowNodes, screenWidth, screenHeight) }
+
+    if (bestFollowed != null) {
+      val followedScore = scoreProfileHeaderButton(bestFollowed, messageRowNodes, screenWidth, screenHeight)
+      val followScore = bestFollow?.let { scoreProfileHeaderButton(it, messageRowNodes, screenWidth, screenHeight) } ?: Int.MIN_VALUE
+      if (bestFollow == null || followedScore >= followScore) {
+        return ScreenDecision.FollowVerified(
+          matchedLabel = bestFollowed.text ?: bestFollowed.contentDescription ?: "Abonné",
+        )
+      }
+    }
 
     if (bestFollow != null) {
       val confidence = scoreProfileHeaderButton(bestFollow, messageRowNodes, screenWidth, screenHeight)
@@ -499,38 +504,32 @@ object NodeCalibrator {
     return ScreenDecision.WaitingForScreen("Bouton « Suivre » du profil non encore visible…")
   }
 
+  private val trailingChevronRegex = Regex("""[\s]*[v⌄▾▼^>]+$""")
+  private val followedButtonTokens =
+    setOf(
+      "abonné",
+      "abonne",
+      "abonnée",
+      "abonnee",
+      "abonné(e)",
+      "abonne(e)",
+      "suivi(e)",
+      "suivie(e)",
+      "suivie",
+      "suivi",
+      "followed",
+      "following",
+      "demandé",
+      "demande",
+      "demandé(e)",
+      "demande(e)",
+      "requested",
+    )
+
   fun isFollowedButtonLabel(normalized: String): Boolean {
-    if (normalized.isEmpty() || normalized.length > 22) return false
-    if (
-      normalized.contains(":") ||
-        normalized.contains(" par ") ||
-        normalized.contains(" by ") ||
-        normalized == "suivi(e)s" ||
-        normalized.endsWith("suivi(e)s") ||
-        normalized.startsWith("abonnement") ||
-        normalized == "abonnés" ||
-        normalized == "abonnes" ||
-        normalized == "followers" ||
-        normalized.endsWith("followers")
-    ) {
-      return false
-    }
-    return normalized == "abonné" ||
-      normalized.startsWith("abonné ") ||
-      normalized == "abonne" ||
-      normalized.startsWith("abonne ") ||
-      normalized.startsWith("abonné(") ||
-      normalized.startsWith("abonne(") ||
-      normalized.startsWith("suivi(e)") ||
-      normalized == "suivie" ||
-      normalized.startsWith("suivie ") ||
-      normalized == "suivi" ||
-      normalized.startsWith("suivi ") ||
-      normalized == "following" ||
-      normalized.startsWith("following ") ||
-      normalized.startsWith("demandé") ||
-      normalized.startsWith("demande(") ||
-      normalized == "requested"
+    if (normalized.isEmpty() || normalized.length > 20) return false
+    val cleaned = normalized.replace(trailingChevronRegex, "").trim()
+    return cleaned in followedButtonTokens
   }
 
   private fun scoreProfileHeaderButton(
@@ -540,6 +539,21 @@ object NodeCalibrator {
     screenHeight: Int,
   ): Int {
     var score = 50
+    val norm = candidate.normalizedText().ifEmpty { candidate.normalizedDesc() }.replace(trailingChevronRegex, "").trim()
+    if (
+      norm == "suivre" ||
+        norm == "follow" ||
+        norm == "suivre en retour" ||
+        norm == "follow back" ||
+        norm == "suivi(e)" ||
+        norm == "suivie(e)" ||
+        norm == "suivie" ||
+        norm == "suivi" ||
+        norm == "followed" ||
+        norm == "following"
+    ) {
+      score += 300
+    }
     if (candidate.isClickable) score += 25
     if (candidate.bounds.left < (screenWidth * 0.48f).toInt()) score += 40
     if (candidate.bounds.width >= (screenWidth * 0.52f).toInt()) score += 80
@@ -718,12 +732,16 @@ object NodeCalibrator {
   }
 
   private fun isStartActionLabel(label: String): Boolean {
-    if (label.isEmpty() || label.contains("commencée") || label.contains("commencee")) return false
+    if (
+      label.isEmpty() ||
+        label.contains("commencée") ||
+        label.contains("commencee") ||
+        label.contains("avant de commencer")
+    ) {
+      return false
+    }
     return label == "commencer" ||
-      label.startsWith("commencer ") ||
-      label.startsWith("commencer·") ||
-      label.startsWith("commencer•") ||
-      label.startsWith("commencer ·")
+      (label.startsWith("commencer") && label.length > 9 && !label[9].isLetter())
   }
 
   private fun findPrimaryActionButton(
@@ -740,8 +758,9 @@ object NodeCalibrator {
       .filter { node ->
         val label = node.normalizedLabel()
         matcher(label) &&
-          node.bounds.top >= (screenHeight * 0.40f).toInt() &&
-          node.bounds.bottom <= (screenHeight * 0.94f).toInt() &&
+          node.bounds.top >= (screenHeight * 0.34f).toInt() &&
+          node.bounds.bottom <= (screenHeight * 0.992f).toInt() &&
+          node.bounds.centerY <= (screenHeight * 0.985f).toInt() &&
           node.bounds.height >= minLineHeight
       }
       .map { matched ->
@@ -838,8 +857,8 @@ object NodeCalibrator {
       .filter { node ->
         val label = node.normalizedLabel()
         (label.startsWith("abonnement sur instagram") || label == "abonnement sur instagram") &&
-          node.bounds.top >= (screenHeight * 0.20f).toInt() &&
-          node.bounds.bottom <= (screenHeight * 0.86f).toInt() &&
+          node.bounds.top >= (screenHeight * 0.18f).toInt() &&
+          node.bounds.bottom <= (screenHeight * 0.92f).toInt() &&
           node.bounds.height >= minHeight
       }
       .minByOrNull { it.bounds.top }

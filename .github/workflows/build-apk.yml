@@ -46,49 +46,38 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PR-BOT-APK
+          name: PR-BOT-BETA-APK
           path: app/build/outputs/apk/release/app-release.apk
 
-      - name: Preserve v0.0.3 and Publish Versioned Release
+      - name: Publish Beta Pre-release (Without Modifying Stable Releases)
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git fetch --tags --force || true
 
-          # Archive any pre-existing 'latest' release as v0.0.3 without deleting its APK
-          if gh release view latest >/dev/null 2>&1 && ! gh release view v0.0.3 >/dev/null 2>&1; then
-            if git rev-parse "refs/tags/latest" >/dev/null 2>&1; then
-              git tag -f v0.0.3 "refs/tags/latest^{commit}"
-              git push origin refs/tags/v0.0.3 || true
-            fi
-            gh release edit latest \
-              --tag "v0.0.3" \
-              --title "PR BOT v0.0.3 (Archive)" \
-              --notes-file ".github/RELEASE_NOTES_v0.0.3.md" \
-              --latest=false || true
-          fi
-
           VERSION=$(grep 'versionName' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
-          TAG="v${VERSION}"
+          TAG="v${VERSION}-beta"
           APK_NAME="PR-BOT-${TAG}.apk"
           cp app/build/outputs/apk/release/app-release.apk "$APK_NAME"
 
           NOTES_FILE=".github/RELEASE_NOTES_${TAG}.md"
           if [ ! -f "$NOTES_FILE" ]; then
-            echo "PR BOT ${TAG} — APK Release compilé automatiquement." > /tmp/release_notes.md
+            echo "PR BOT ${TAG} — Pré-version bêta compilée automatiquement." > /tmp/release_notes.md
             NOTES_FILE="/tmp/release_notes.md"
           fi
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK_NAME" --clobber
             gh release edit "$TAG" \
-              --title "PR BOT ${TAG} (Stable)" \
+              --title "PR BOT ${TAG} (Beta Test)" \
               --notes-file "$NOTES_FILE" \
-              --latest
+              --prerelease \
+              --latest=false
           else
             gh release create "$TAG" "$APK_NAME" \
-              --title "PR BOT ${TAG} (Stable)" \
+              --title "PR BOT ${TAG} (Beta Test)" \
               --notes-file "$NOTES_FILE" \
-              --latest
+              --prerelease \
+              --latest=false
           fi

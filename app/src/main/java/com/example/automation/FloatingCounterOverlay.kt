@@ -59,7 +59,7 @@ class FloatingCounterOverlay(
   private var hasLoggedOverlayError = false
   private var isExpanded = true
   private var lastState: AutomationState? = null
-  private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+  private val timeFormat = SimpleDateFormat("mm:ss", Locale.getDefault())
 
   private fun dp(value: Int): Int =
     TypedValue.applyDimension(
@@ -284,7 +284,7 @@ class FloatingCounterOverlay(
 
     val telemetryLine =
       TextView(uiCtx).apply {
-        text = "FLUX  : En attente"
+        text = "INFO  : En attente"
         setTextColor(Color.parseColor("#FDBA74"))
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
         typeface = Typeface.MONOSPACE
@@ -296,7 +296,7 @@ class FloatingCounterOverlay(
 
     val logHeader =
       TextView(uiCtx).apply {
-        text = "JOURNAL TEMPS RÉEL"
+        text = "DERNIÈRES ACTIONS"
         setTextColor(Color.parseColor("#64748B"))
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f)
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
@@ -305,15 +305,15 @@ class FloatingCounterOverlay(
     expanded.addView(logHeader)
 
     val logViews =
-      (0 until 4).map {
+      (0 until 3).map {
         TextView(uiCtx).apply {
           text = "• —"
           setTextColor(Color.parseColor("#94A3B8"))
           setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
           typeface = Typeface.MONOSPACE
-          maxLines = 1
+          maxLines = 2
           ellipsize = TextUtils.TruncateAt.END
-          setPadding(0, dp(1), 0, dp(1))
+          setPadding(0, dp(1), 0, dp(2))
         }.also { expanded.addView(it) }
       }
 
@@ -495,18 +495,16 @@ class FloatingCounterOverlay(
         state.phase == AutomationPhase.COOLDOWN_PAUSE ->
           "REPOS ${formatDuration(state.cooldownRemainingMs)}"
         state.phase == AutomationPhase.WAITING_POST_VERIFY ->
-          "[8/8] Attente ${(state.postVerifyRemainingMs / 1000L) + 1}s"
+          "8/8 • Attente ${(state.postVerifyRemainingMs / 1000L) + 1}s"
         else -> osdPhaseLabel(state.phase)
       }
     stepValueText?.text = "ÉTAPE : $stepLabel"
 
     val browserTag = AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)
     val handleTag = state.activeTargetHandle ?: "—"
-    val cacheTag =
-      if (CalibrationCache.cacheHitCount > 0) " • ⚡${CalibrationCache.cacheHitCount}" else ""
-    targetValueText?.text = "CIBLE : $handleTag • $browserTag$cacheTag"
+    targetValueText?.text = "CIBLE : $handleTag • $browserTag"
 
-    telemetryText?.text = "FLUX  : ${state.hudTelemetry}"
+    telemetryText?.text = "INFO  : ${state.hudTelemetry}"
 
     val recentLogs = state.logs.take(logFeedViews.size)
     logFeedViews.forEachIndexed { index, textView ->
@@ -575,20 +573,20 @@ class FloatingCounterOverlay(
   private fun osdPhaseLabel(phase: AutomationPhase): String =
     when (phase) {
       AutomationPhase.IDLE -> "PRÊT"
-      AutomationPhase.OPENING_CHROME -> "[1/8] Ouverture navigateur"
-      AutomationPhase.SELECTING_TASK -> "[2/8] Sélection tâche"
-      AutomationPhase.STARTING_TASK -> "[3/8] Lancement tâche"
-      AutomationPhase.OPENING_PROFILE_LINK -> "[4/8] Ouverture profil"
-      AutomationPhase.FOLLOWING_PROFILE -> "[5/8] Abonnement IG"
-      AutomationPhase.VERIFYING_FOLLOWED -> "[6/8] Abonnement OK ✓"
-      AutomationPhase.RETURNING_TO_CHROME -> "[6/8] Retour tâches"
-      AutomationPhase.VERIFYING_SUBSCRIPTION -> "[7/8] Validation tâche"
-      AutomationPhase.WAITING_POST_VERIFY -> "[8/8] Attente 5s"
-      AutomationPhase.CLICKING_NEXT_TASK -> "[8/8] Tâche suivante"
-      AutomationPhase.SKIPPING_FULL_TASK -> "[SAUT] Places prises"
-      AutomationPhase.COOLDOWN_PAUSE -> "[PAUSE] Repos 35m"
-      AutomationPhase.PAUSED -> "[PAUSE]"
-      AutomationPhase.ERROR -> "[ERREUR]"
+      AutomationPhase.OPENING_CHROME -> "1/8 • Ouverture navigateur"
+      AutomationPhase.SELECTING_TASK -> "2/8 • Choix d'une tâche"
+      AutomationPhase.STARTING_TASK -> "3/8 • Clic « Commencer »"
+      AutomationPhase.OPENING_PROFILE_LINK -> "4/8 • Ouverture profil"
+      AutomationPhase.FOLLOWING_PROFILE -> "5/8 • Clic sur « Suivre »"
+      AutomationPhase.VERIFYING_FOLLOWED -> "6/8 • Suivi OK ✓"
+      AutomationPhase.RETURNING_TO_CHROME -> "6/8 • Retour navigateur"
+      AutomationPhase.VERIFYING_SUBSCRIPTION -> "7/8 • Clic « Vérifier »"
+      AutomationPhase.WAITING_POST_VERIFY -> "8/8 • Vérification…"
+      AutomationPhase.CLICKING_NEXT_TASK -> "8/8 • Tâche suivante"
+      AutomationPhase.SKIPPING_FULL_TASK -> "SAUT • Places prises"
+      AutomationPhase.COOLDOWN_PAUSE -> "PAUSE • Repos 35m"
+      AutomationPhase.PAUSED -> "PAUSE"
+      AutomationPhase.ERROR -> "ERREUR"
     }
 
   private fun formatDuration(ms: Long): String {

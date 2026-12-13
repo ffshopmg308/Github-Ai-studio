@@ -320,16 +320,22 @@ object AutomationCoordinator {
   }
 
   fun log(level: LogLevel, message: String) {
-    val entry =
-      AutomationLogEntry(
-        id = nextLogId++,
-        timestampMs = System.currentTimeMillis(),
-        level = level,
-        message = message,
-      )
+    val now = System.currentTimeMillis()
     _state.update { state ->
-      val updated = (listOf(entry) + state.logs).take(60)
-      state.copy(logs = updated, hudTelemetry = message)
+      val latest = state.logs.firstOrNull()
+      if (latest != null && latest.message == message && (now - latest.timestampMs) < 4_000L) {
+        state.copy(hudTelemetry = message)
+      } else {
+        val entry =
+          AutomationLogEntry(
+            id = nextLogId++,
+            timestampMs = now,
+            level = level,
+            message = message,
+          )
+        val updated = (listOf(entry) + state.logs).take(60)
+        state.copy(logs = updated, hudTelemetry = message)
+      }
     }
   }
 

@@ -873,4 +873,101 @@ class NodeCalibratorTest {
     assertTrue(decision is ScreenDecision.TapOpenInInstagramPrompt)
     assertEquals("Instagram Lite", (decision as ScreenDecision.TapOpenInInstagramPrompt).promptLabel)
   }
+
+  @Test
+  fun `step 3 detects Commencer button docked at 98 percent bottom in gesture navigation mode`() {
+    val nodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "@gesture_user", top = 1120, bottom = 1180, clickable = false),
+        node(3, text = "Le lien apparaît une fois la tâche commencée.", top = 1680, bottom = 1740, clickable = false),
+        node(4, text = "Commencer · $0.0043", left = 45, top = 2215, right = 1035, bottom = 2355),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapStartTask)
+    val tap = decision as ScreenDecision.TapStartTask
+    assertEquals(2285, tap.tapY)
+    assertEquals(0.0043, tap.rewardUsd ?: 0.0, 0.00001)
+  }
+
+  @Test
+  fun `step 5 never skips full-width Suivre button when bio contains Suivi or Abonne words`() {
+    val nodes =
+      listOf(
+        node(1, text = "publications", left = 300, top = 430, right = 520, bottom = 470, clickable = false),
+        node(2, text = "abonnés", left = 550, top = 430, right = 730, bottom = 470, clickable = false),
+        node(3, text = "Suivi quotidien • Abonné VIP", left = 45, top = 740, right = 760, bottom = 800, clickable = false),
+        node(4, text = "S'abonner", left = 40, top = 960, right = 1040, bottom = 1045),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.INSTAGRAM_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapFollowButton)
+    assertEquals(4, (decision as ScreenDecision.TapFollowButton).node.id)
+    assertTrue(NodeCalibrator.isFollowedButtonLabel("abonné ⌄"))
+    assertTrue(NodeCalibrator.isFollowedButtonLabel("suivi(e) v"))
+    assertTrue(!NodeCalibrator.isFollowedButtonLabel("suivi quotidien"))
+    assertTrue(!NodeCalibrator.isFollowedButtonLabel("abonné vip"))
+  }
+
+  @Test
+  fun `step 5 prioritizes Suivre over S abonner when both exist on the same screen`() {
+    val nodes =
+      listOf(
+        node(1, text = "publications", left = 300, top = 430, right = 520, bottom = 470, clickable = false),
+        node(2, text = "followers", left = 550, top = 430, right = 730, bottom = 470, clickable = false),
+        node(3, text = "S'abonner", left = 45, top = 820, right = 450, bottom = 905),
+        node(4, text = "Suivre", left = 45, top = 960, right = 480, bottom = 1045),
+        node(5, text = "Envoyer un message", left = 500, top = 960, right = 940, bottom = 1045),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.INSTAGRAM_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapFollowButton)
+    assertEquals(4, (decision as ScreenDecision.TapFollowButton).node.id)
+  }
+
+  @Test
+  fun `recognizes all post-click labels for Suivre, S abonner, and Follow`() {
+    val validPostClickLabels =
+      listOf(
+        "suivie(e)",
+        "suivi(e)",
+        "suivie",
+        "suivi",
+        "abonné",
+        "abonnée",
+        "abonné(e)",
+        "abonné ⌄",
+        "followed",
+        "following",
+        "following v",
+      )
+    for (label in validPostClickLabels) {
+      assertTrue("Expected '$label' to match FollowVerified", NodeCalibrator.isFollowedButtonLabel(label))
+    }
+  }
 }
