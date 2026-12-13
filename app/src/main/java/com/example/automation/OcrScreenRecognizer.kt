@@ -483,6 +483,7 @@ class OcrScreenRecognizer {
 
     if (textDecision is ScreenDecision.FollowVerified ||
       textDecision is ScreenDecision.TapOpenInInstagramPrompt ||
+      textDecision is ScreenDecision.TapKeepTask ||
       textDecision is ScreenDecision.AlertInstagramBlockedOrLogin
     ) {
       return textDecision
@@ -557,7 +558,31 @@ class OcrScreenRecognizer {
           depth = 1,
         )
 
+      val hasStep4Markers =
+        allText.contains("en cours") ||
+          allText.contains("ouvrez le profil") ||
+          allText.contains("confirmez votre abonnement") ||
+          allText.contains("annuler la tâche") ||
+          allText.contains("annuler la tache") ||
+          allText.contains("le lien ne fonctionne pas") ||
+          allText.contains("instagram.com")
+
       when {
+        NodeCalibrator.hasCancelConfirmationMarkers(ocrNodes) ||
+          allText.contains("garder la tâche") ||
+          allText.contains("garder la tache") -> {
+          val keepNode =
+            ocrNodes.firstOrNull {
+              val n = NodeCalibrator.normalize(it.text)
+              n.contains("garder la tâche") || n.contains("garder la tache") || n.contains("keep task")
+            }
+          return if (keepNode != null) {
+            ScreenDecision.TapKeepTask(keepNode, keepNode.bounds.centerX, keepNode.bounds.centerY)
+          } else {
+            ScreenDecision.WaitingForScreen("Confirmation d'annulation détectée — maintien de la tâche…")
+          }
+        }
+
         NodeCalibrator.hasTaskFailedOrUnavailableMarkers(ocrNodes) ||
           allText.contains("toutes les places sont prises") ||
           allText.contains("dernière place") ->
@@ -578,9 +603,7 @@ class OcrScreenRecognizer {
             )
           }
 
-        allText.contains("annuler la tâche") ||
-          allText.contains("le lien ne fonctionne pas") ||
-          (allText.contains("en cours") && allText.contains("confirmez votre abonnement")) ||
+        hasStep4Markers ||
           (hasFollowedCurrentTask &&
             CalibrationCache.matchesOrangeBand(CalibrationCache.verifyButton, centeredY, screenHeight) &&
             (allText.contains("annuler") || allText.contains("confirmez"))) -> {
@@ -609,12 +632,12 @@ class OcrScreenRecognizer {
           return ScreenDecision.TapVerifySubscription(synthButton, centeredX, centeredY)
         }
 
-        allText.contains("le lien apparaît une fois") ||
-          allText.contains("places restantes") ||
-          (allText.contains("récompense") && allText.contains("confirmez votre abonnement")) ||
-          (!hasFollowedCurrentTask &&
-            CalibrationCache.matchesOrangeBand(CalibrationCache.startButton, centeredY, screenHeight) &&
-            (allText.contains("récompense") || allText.contains("places"))) -> {
+        !hasStep4Markers &&
+          (allText.contains("le lien apparaît une fois") ||
+            allText.contains("places restantes") ||
+            (!hasFollowedCurrentTask &&
+              CalibrationCache.matchesOrangeBand(CalibrationCache.startButton, centeredY, screenHeight) &&
+              (allText.contains("récompense") || allText.contains("places")))) -> {
             if (CalibrationCache.matchesOrangeBand(CalibrationCache.startButton, centeredY, screenHeight)) {
               CalibrationCache.recordCacheHit()
             }

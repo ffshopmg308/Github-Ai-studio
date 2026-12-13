@@ -69,6 +69,12 @@ sealed class ScreenDecision {
     val tapY: Int,
   ) : ScreenDecision()
 
+  data class TapKeepTask(
+    val node: UiNodeSnapshot,
+    val tapX: Int,
+    val tapY: Int,
+  ) : ScreenDecision()
+
   data class AlertInstagramBlockedOrLogin(val reason: String) : ScreenDecision()
 
   data class WaitingForScreen(val reason: String) : ScreenDecision()
@@ -229,6 +235,8 @@ object NodeCalibrator {
         l.contains("verifier mon abonnement") ||
         l.contains("annuler la tâche") ||
         l.contains("annuler la tache") ||
+        l.contains("garder la tâche") ||
+        l.contains("garder la tache") ||
         l.contains("le lien ne fonctionne pas") ||
         l.contains("tâche suivante") ||
         l.contains("tache suivante") ||
@@ -239,6 +247,30 @@ object NodeCalibrator {
         l.contains("en vérification") ||
         l.contains("en verification") ||
         isStartActionLabel(l)
+    }
+  }
+
+  fun hasCancelConfirmationMarkers(nodes: List<UiNodeSnapshot>): Boolean {
+    return nodes.any {
+      val l = it.normalizedLabel()
+      l.contains("garder la tâche") ||
+        l.contains("garder la tache") ||
+        l.contains("voulez-vous vraiment annuler") ||
+        l.contains("annuler cette tâche") ||
+        l.contains("annuler cette tache") ||
+        l.contains("keep task")
+    }
+  }
+
+  fun hasActiveStep4Markers(nodes: List<UiNodeSnapshot>): Boolean {
+    return nodes.any {
+      val l = it.normalizedLabel()
+      l.contains("annuler la tâche") ||
+        l.contains("annuler la tache") ||
+        l.contains("le lien ne fonctionne pas") ||
+        l.contains("ouvrez le profil et suivez-le") ||
+        l.contains("ouvrez le profil et suivez le") ||
+        l == "en cours"
     }
   }
 
@@ -676,6 +708,24 @@ object NodeCalibrator {
     val targetHandle = extractTargetHandle(nodes, screenHeight)
     val rewardUsd = extractRewardUsd(nodes, screenHeight)
 
+    // 0. Guard against accidental "Annuler la tâche ?" confirmation modal -> click "Garder la tâche" and never cancel!
+    if (hasCancelConfirmationMarkers(nodes)) {
+      val keepButton =
+        findPrimaryActionButton(nodes, screenWidth, screenHeight) { label ->
+          label.contains("garder la tâche") ||
+            label.contains("garder la tache") ||
+            label.contains("keep task")
+        }
+      if (keepButton != null) {
+        return ScreenDecision.TapKeepTask(
+          node = keepButton,
+          tapX = keepButton.bounds.centerX,
+          tapY = keepButton.bounds.centerY,
+        )
+      }
+      return ScreenDecision.WaitingForScreen("Confirmation d'annulation détectée — maintien de la tâche…")
+    }
+
     // 1. Special Case: "Toutes les places sont prises" or failed/expired task -> Click "Tâche suivante" immediately without crediting
     val hasNoSpotsOrFailed = hasTaskFailedOrUnavailableMarkers(nodes)
 
@@ -709,8 +759,10 @@ object NodeCalibrator {
       )
     }
 
-    // 3. Step 4 / Step 7: Active task modal ("Vérifier mon abonnement" is visible)
-    if (verifyButton != null) {
+    val isStep4Active = verifyButton != null || hasActiveStep4Markers(nodes)
+
+    // 3. Step 4 / Step 7: Active task modal ("Vérifier mon abonnement" or Step 4 link is visible)
+    if (isStep4Active) {
       if (!hasFollowedCurrentTask) {
         val linkNode = findProfileLinkNode(nodes, screenWidth, screenHeight, urlBar, verifyButton)
         if (linkNode != null) {
@@ -725,11 +777,14 @@ object NodeCalibrator {
         }
         return ScreenDecision.WaitingForScreen("Attente du lien profil Instagram…")
       }
-      return ScreenDecision.TapVerifySubscription(
-        node = verifyButton,
-        tapX = verifyButton.bounds.centerX,
-        tapY = verifyButton.bounds.centerY,
-      )
+      if (verifyButton != null) {
+        return ScreenDecision.TapVerifySubscription(
+          node = verifyButton,
+          tapX = verifyButton.bounds.centerX,
+          tapY = verifyButton.bounds.centerY,
+        )
+      }
+      return ScreenDecision.WaitingForScreen("Recherche du bouton « Vérifier mon abonnement »…")
     }
 
     // 4. Step 3: Task preview modal ("Commencer · $0.0043" or "Commencer")

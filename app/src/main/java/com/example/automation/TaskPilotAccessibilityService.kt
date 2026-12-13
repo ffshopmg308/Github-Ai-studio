@@ -249,6 +249,7 @@ class TaskPilotAccessibilityService :
       decision is ScreenDecision.TapVerifySubscription ||
       decision is ScreenDecision.WaitAndTapNextTask ||
       decision is ScreenDecision.TapNextTaskImmediate ||
+      decision is ScreenDecision.TapKeepTask ||
       decision is ScreenDecision.AlertInstagramBlockedOrLogin
 
   private fun refreshNextActionJitter(humanModeEnabled: Boolean, perf: PerformanceProfile) {
@@ -273,6 +274,7 @@ class TaskPilotAccessibilityService :
       is ScreenDecision.TapVerifySubscription -> "verify"
       is ScreenDecision.WaitAndTapNextTask -> "wait_next"
       is ScreenDecision.TapNextTaskImmediate -> "skip_next"
+      is ScreenDecision.TapKeepTask -> "keep"
       is ScreenDecision.AlertInstagramBlockedOrLogin -> "alert"
       is ScreenDecision.WaitingForScreen -> "wait"
     }
@@ -436,8 +438,15 @@ class TaskPilotAccessibilityService :
     val currentKind = decisionKindKey(finalDecision)
     val isActionable = finalDecision !is ScreenDecision.WaitingForScreen
     if (isActionable && currentKind == lastDecisionKind) {
+      val baseSameCooldown =
+        when (currentKind) {
+          "start" -> maxOf(1_500L, perf.sameActionDebounceMs)
+          "sub", "verify", "wait_next", "skip_next" -> maxOf(1_400L, perf.sameActionDebounceMs)
+          "keep" -> maxOf(1_200L, perf.sameActionDebounceMs)
+          else -> perf.sameActionDebounceMs
+        }
       val sameCooldown =
-        perf.sameActionDebounceMs +
+        baseSameCooldown +
           if (state.humanModeEnabled) nextActionJitterMs else 0L
       if (System.currentTimeMillis() - lastActionTimeMs < sameCooldown) {
         return
@@ -819,6 +828,15 @@ class TaskPilotAccessibilityService :
           LogLevel.WARNING,
           "⏭ Places prises → suivante (${updatedState.currentCycleLoops}/${updatedState.maxLoopsPerCycle})",
         )
+      }
+
+      is ScreenDecision.TapKeepTask -> {
+        waitingReasonCount = 0
+        executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        lastDecisionKind = currentKind
+        lastActionTimeMs = System.currentTimeMillis()
+        refreshNextActionJitter(state.humanModeEnabled, perf)
+        AutomationCoordinator.log(LogLevel.WARNING, "→ Maintien de la tâche (évite l'annulation)")
       }
 
       is ScreenDecision.AlertInstagramBlockedOrLogin -> {

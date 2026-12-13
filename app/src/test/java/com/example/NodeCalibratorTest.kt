@@ -1023,4 +1023,62 @@ class NodeCalibratorTest {
     assertEquals(485, follow.tapX)
     assertEquals(1045, follow.tapY)
   }
+
+  @Test
+  fun `step 4 modal with En cours and Annuler la tache clicks instagram link instead of starting or canceling`() {
+    val nodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "Abonnement sur Instagram", top = 660, bottom = 730, clickable = false),
+        node(3, text = "En cours", top = 740, bottom = 790, clickable = false),
+        node(4, text = "RÉCOMPENSE", top = 880, bottom = 920, clickable = false),
+        node(5, text = "$0.002", top = 940, bottom = 1000, clickable = false),
+        node(6, text = "@joh_nah_308", top = 940, bottom = 1000, clickable = false),
+        node(7, text = "Ouvrez le profil et suivez-le", top = 1180, bottom = 1240, clickable = false),
+        node(8, text = "www.instagram.com...", left = 80, top = 1280, right = 900, bottom = 1380),
+        node(9, text = "Confirmez votre abonnement", top = 1520, bottom = 1580, clickable = false),
+        node(10, text = "Annuler la tâche", left = 80, top = 2010, right = 450, bottom = 2090),
+        node(11, text = "Le lien ne fonctionne pas", left = 490, top = 2010, right = 990, bottom = 2090),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapProfileLink)
+    val link = decision as ScreenDecision.TapProfileLink
+    assertEquals(8, link.node.id)
+    assertTrue(link.tapX < 450)
+  }
+
+  @Test
+  fun `cancel confirmation dialog selects Garder la tache instead of Annuler la tache`() {
+    val nodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "Voulez-vous vraiment annuler cette tâche ?", top = 1200, bottom = 1280, clickable = false),
+        node(3, text = "Garder la tâche", left = 60, top = 1800, right = 500, bottom = 1920),
+        node(4, text = "Annuler la tâche", left = 540, top = 1800, right = 1020, bottom = 1920),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapKeepTask)
+    val keep = decision as ScreenDecision.TapKeepTask
+    assertEquals(3, keep.node.id)
+    assertEquals(280, keep.tapX)
+    assertEquals(1860, keep.tapY)
+  }
 }
