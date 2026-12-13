@@ -558,14 +558,27 @@ class OcrScreenRecognizer {
           depth = 1,
         )
 
+      val hasStep3Markers =
+        allText.contains("le lien apparaît une fois") ||
+          allText.contains("le lien apparait une fois") ||
+          allText.contains("places restantes") ||
+          ocrNodes.any { NodeCalibrator.isStartActionLabel(NodeCalibrator.normalize(it.text)) }
+
+      val hasModalInstagramLink =
+        ocrNodes.any {
+          val n = NodeCalibrator.normalize(it.text)
+          NodeCalibrator.looksLikeInstagramUrlText(n) &&
+            it.bounds.top in (screenHeight * 0.22f).toInt()..(orangeBand.top - (screenHeight * 0.02f).toInt())
+        }
+
       val hasStep4Markers =
-        allText.contains("en cours") ||
-          allText.contains("ouvrez le profil") ||
-          allText.contains("confirmez votre abonnement") ||
+        hasModalInstagramLink ||
+          allText.contains("vérifier mon abonnement") ||
+          allText.contains("verifier mon abonnement") ||
           allText.contains("annuler la tâche") ||
           allText.contains("annuler la tache") ||
           allText.contains("le lien ne fonctionne pas") ||
-          allText.contains("instagram.com")
+          (ocrNodes.any { NodeCalibrator.normalize(it.text) == "en cours" } && !hasStep3Markers)
 
       when {
         NodeCalibrator.hasCancelConfirmationMarkers(ocrNodes) ||
@@ -605,8 +618,9 @@ class OcrScreenRecognizer {
 
         hasStep4Markers ||
           (hasFollowedCurrentTask &&
+            !hasStep3Markers &&
             CalibrationCache.matchesOrangeBand(CalibrationCache.verifyButton, centeredY, screenHeight) &&
-            (allText.contains("annuler") || allText.contains("confirmez"))) -> {
+            allText.contains("annuler")) -> {
           if (!hasFollowedCurrentTask) {
             val linkNode =
               ocrNodes.firstOrNull {
@@ -633,8 +647,7 @@ class OcrScreenRecognizer {
         }
 
         !hasStep4Markers &&
-          (allText.contains("le lien apparaît une fois") ||
-            allText.contains("places restantes") ||
+          (hasStep3Markers ||
             (!hasFollowedCurrentTask &&
               CalibrationCache.matchesOrangeBand(CalibrationCache.startButton, centeredY, screenHeight) &&
               (allText.contains("récompense") || allText.contains("places")))) -> {

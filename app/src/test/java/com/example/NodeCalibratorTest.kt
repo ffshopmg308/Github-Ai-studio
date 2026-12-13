@@ -1081,4 +1081,38 @@ class NodeCalibratorTest {
     assertEquals(280, keep.tapX)
     assertEquals(1860, keep.tapY)
   }
+
+  @Test
+  fun `step 3 modal with Ouvrez le profil et suivez-le and Confirmez votre abonnement clicks Commencer`() {
+    val nodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "Abonnement sur Instagram", top = 900, bottom = 970, clickable = false),
+        node(3, text = "@massphere85", top = 975, bottom = 1030, clickable = false),
+        node(4, text = "RÉCOMPENSE", top = 1120, bottom = 1165, clickable = false),
+        node(5, text = "$0.002", top = 1220, bottom = 1280, clickable = false),
+        node(6, text = "PLACES RESTANTES", top = 1120, bottom = 1200, clickable = false),
+        node(7, text = "1,601", top = 1220, bottom = 1280, clickable = false),
+        node(8, text = "Ouvrez le profil et suivez-le", top = 1400, bottom = 1460, clickable = false),
+        node(9, text = "Le lien apparaît une fois la tâche commencée.", top = 1480, bottom = 1540, clickable = false),
+        node(10, text = "Confirmez votre abonnement", top = 1620, bottom = 1680, clickable = false),
+        node(11, text = "Nous vérifions nous-mêmes. Aucune capture d'écran n'est nécessaire.", top = 1700, bottom = 1780, clickable = false),
+        node(12, text = "Commencer · $0.002", left = 45, top = 1940, right = 1035, bottom = 2080),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapStartTask)
+    val start = decision as ScreenDecision.TapStartTask
+    assertEquals(12, start.node.id)
+    assertEquals("@massphere85", start.targetHandle)
+    assertEquals(0.002, start.rewardUsd ?: 0.0, 0.0001)
+  }
 }

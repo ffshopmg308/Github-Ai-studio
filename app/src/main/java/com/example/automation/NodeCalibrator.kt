@@ -268,8 +268,6 @@ object NodeCalibrator {
       l.contains("annuler la tâche") ||
         l.contains("annuler la tache") ||
         l.contains("le lien ne fonctionne pas") ||
-        l.contains("ouvrez le profil et suivez-le") ||
-        l.contains("ouvrez le profil et suivez le") ||
         l == "en cours"
     }
   }
@@ -759,12 +757,23 @@ object NodeCalibrator {
       )
     }
 
-    val isStep4Active = verifyButton != null || hasActiveStep4Markers(nodes)
+    val hasExplicitStep3Markers =
+      nodes.any {
+        val l = it.normalizedLabel()
+        l.contains("le lien apparaît une fois") ||
+          l.contains("le lien apparait une fois") ||
+          l.contains("places restantes")
+      }
+    val step4LinkCandidate = findProfileLinkNode(nodes, screenWidth, screenHeight, urlBar, verifyButton)
+    val isStep4Active =
+      verifyButton != null ||
+        hasActiveStep4Markers(nodes) ||
+        (step4LinkCandidate != null && !hasExplicitStep3Markers)
 
     // 3. Step 4 / Step 7: Active task modal ("Vérifier mon abonnement" or Step 4 link is visible)
     if (isStep4Active) {
       if (!hasFollowedCurrentTask) {
-        val linkNode = findProfileLinkNode(nodes, screenWidth, screenHeight, urlBar, verifyButton)
+        val linkNode = step4LinkCandidate
         if (linkNode != null) {
           val calibratedX = calibratedProfileLinkTapX(linkNode, screenWidth)
           return ScreenDecision.TapProfileLink(
@@ -847,7 +856,7 @@ object NodeCalibrator {
       rawNormalized.contains("ig.me/")
   }
 
-  private fun isStartActionLabel(label: String): Boolean {
+  fun isStartActionLabel(label: String): Boolean {
     if (
       label.isEmpty() ||
         label.contains("commencée") ||
