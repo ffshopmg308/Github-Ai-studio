@@ -502,7 +502,10 @@ class FloatingCounterOverlay(
 
     val browserTag = AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)
     val handleTag = state.activeTargetHandle ?: "—"
-    targetValueText?.text = "CIBLE : $handleTag • $browserTag"
+    val latencyTag =
+      if (state.lastReactionLatencyMs > 0L) " • ${state.lastReactionLatencyMs}ms"
+      else ""
+    targetValueText?.text = "CIBLE : $handleTag • $browserTag • ⚡${state.powerLevelPercent}%$latencyTag"
 
     telemetryText?.text = "INFO  : ${state.hudTelemetry}"
 

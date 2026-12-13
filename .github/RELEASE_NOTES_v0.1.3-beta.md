@@ -10,4 +10,4 @@ Pré-version destinée aux tests terrain, publiée séparément de la version st
   - Détection renforcée des boutons pleine largeur (profils privés/sans message) et esquive horizontale automatique de la fenêtre flottante pour éviter tout retour à vide vers *Vérifier*.
 - **Mode Full Web respecté** : PR BOT ne force plus l'ouverture manuelle d'Instagram Lite ; le navigateur gère lui-même la redirection (ou reste sur le web si configuré).
 - **Solde gagné exact** : lecture de la récompense ciblée sur la fiche tâche et crédit comptabilisé uniquement après confirmation réelle de la vérification.
-- **Vitesse & clarté des logs** : réactivité améliorée sur les changements d'écran et affichage simplifié sur l'icône flottante.
+- **Vitesse, puissance & clarté des logs** : réglage **Puissance & Performance (10% → 100%)** détectant le CPU/RAM du téléphone pour accélérer la détection, la priorité des threads et obtenir une réaction de clic quasi instantanée (~7 ms après détection à 100%), avec affichage simplifié sur l'icône flottante.

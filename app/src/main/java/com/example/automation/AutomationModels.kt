@@ -72,6 +72,11 @@ data class AutomationState(
   val showOverlayWhenIdle: Boolean = true,
   val ocrEnabled: Boolean = AutomationConfig.isOcrSupportedOnDevice(),
   val humanModeEnabled: Boolean = true,
+  val powerLevelPercent: Int = PerformanceEngine.DEFAULT_POWER_PERCENT,
+  val cpuCores: Int = Runtime.getRuntime().availableProcessors().coerceAtLeast(1),
+  val totalRamGb: Double = 0.0,
+  val isLowRamDevice: Boolean = false,
+  val lastReactionLatencyMs: Long = 0L,
   val isHudClosedByUser: Boolean = false,
   val hudTelemetry: String = "Prêt — en attente de démarrage",
   val logs: List<AutomationLogEntry> = emptyList(),
@@ -87,4 +92,15 @@ data class AutomationState(
 
   val effectiveOcrEnabled: Boolean
     get() = isOcrSupportedOnDevice && ocrEnabled
+
+  val performanceProfile: PerformanceProfile
+    get() = PerformanceEngine.computeProfile(powerLevelPercent, cpuCores)
+
+  val formattedHardwareSummary: String
+    get() =
+      if (totalRamGb > 0.0) {
+        String.format(java.util.Locale.US, "%d cœurs CPU • %.1f Go RAM", cpuCores, totalRamGb)
+      } else {
+        "$cpuCores cœurs CPU"
+      }
 }

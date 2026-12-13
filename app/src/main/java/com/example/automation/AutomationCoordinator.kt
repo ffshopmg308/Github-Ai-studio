@@ -33,7 +33,15 @@ object AutomationCoordinator {
   fun init(context: Context) {
     val appCtx = context.applicationContext
     val igLiteInstalled = AutomationConfig.isInstagramLiteInstalled(appCtx)
-    _state.update { it.copy(isInstagramLiteInstalled = igLiteInstalled) }
+    val hw = PerformanceEngine.detectDeviceHardware(appCtx)
+    _state.update {
+      it.copy(
+        isInstagramLiteInstalled = igLiteInstalled,
+        cpuCores = hw.cpuCores,
+        totalRamGb = hw.totalRamGb,
+        isLowRamDevice = hw.isLowRamDevice,
+      )
+    }
     if (initialized) return
     initialized = true
     val repo = AutomationRepository(appCtx)
@@ -54,14 +62,24 @@ object AutomationCoordinator {
           humanModeEnabled = saved.humanModeEnabled,
           useInstagramLiteIfAvailable = saved.useInstagramLiteIfAvailable,
           navigationReturnMode = saved.navigationReturnMode,
+          powerLevelPercent = saved.powerLevelPercent,
         )
       }
     }
   }
 
   fun refreshDeviceEnvironment(context: Context) {
-    val igLiteInstalled = AutomationConfig.isInstagramLiteInstalled(context.applicationContext)
-    _state.update { it.copy(isInstagramLiteInstalled = igLiteInstalled) }
+    val appCtx = context.applicationContext
+    val igLiteInstalled = AutomationConfig.isInstagramLiteInstalled(appCtx)
+    val hw = PerformanceEngine.detectDeviceHardware(appCtx)
+    _state.update {
+      it.copy(
+        isInstagramLiteInstalled = igLiteInstalled,
+        cpuCores = hw.cpuCores,
+        totalRamGb = hw.totalRamGb,
+        isLowRamDevice = hw.isLowRamDevice,
+      )
+    }
   }
 
   fun attachService(bridge: ServiceControlBridge) {
@@ -199,6 +217,10 @@ object AutomationCoordinator {
     _state.update { it.copy(hudTelemetry = telemetry) }
   }
 
+  fun updateReactionLatency(latencyMs: Long) {
+    _state.update { it.copy(lastReactionLatencyMs = latencyMs.coerceAtLeast(1L)) }
+  }
+
   fun setHasFollowedCurrentTask(followed: Boolean) {
     _state.update { it.copy(hasFollowedCurrentTask = followed) }
   }
@@ -288,7 +310,10 @@ object AutomationCoordinator {
     humanModeEnabled: Boolean = _state.value.humanModeEnabled,
     useInstagramLiteIfAvailable: Boolean = _state.value.useInstagramLiteIfAvailable,
     navigationReturnMode: NavigationReturnMode = _state.value.navigationReturnMode,
+    powerLevelPercent: Int = _state.value.powerLevelPercent,
   ) {
+    val clampedPower =
+      powerLevelPercent.coerceIn(PerformanceEngine.MIN_POWER_PERCENT, PerformanceEngine.MAX_POWER_PERCENT)
     _state.update {
       it.copy(
         maxLoopsPerCycle = maxLoopsPerCycle.coerceIn(1, 200),
@@ -299,6 +324,7 @@ object AutomationCoordinator {
         humanModeEnabled = humanModeEnabled,
         useInstagramLiteIfAvailable = useInstagramLiteIfAvailable,
         navigationReturnMode = navigationReturnMode,
+        powerLevelPercent = clampedPower,
       )
     }
     persistPreferences()
@@ -350,6 +376,7 @@ object AutomationCoordinator {
         humanModeEnabled = s.humanModeEnabled,
         useInstagramLiteIfAvailable = s.useInstagramLiteIfAvailable,
         navigationReturnMode = s.navigationReturnMode,
+        powerLevelPercent = s.powerLevelPercent,
       )
     }
   }

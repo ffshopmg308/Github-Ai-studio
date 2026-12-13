@@ -27,6 +27,7 @@ data class PersistedSettings(
   val humanModeEnabled: Boolean = true,
   val useInstagramLiteIfAvailable: Boolean = true,
   val navigationReturnMode: NavigationReturnMode = NavigationReturnMode.THREE_BUTTON_RECENTS,
+  val powerLevelPercent: Int = PerformanceEngine.DEFAULT_POWER_PERCENT,
 )
 
 class AutomationRepository(private val context: Context) {
@@ -44,6 +45,7 @@ class AutomationRepository(private val context: Context) {
     val HUMAN_MODE_ENABLED = booleanPreferencesKey("human_mode_enabled")
     val USE_INSTAGRAM_LITE = booleanPreferencesKey("use_instagram_lite")
     val NAVIGATION_RETURN_MODE = stringPreferencesKey("navigation_return_mode")
+    val POWER_LEVEL_PERCENT = intPreferencesKey("power_level_percent")
   }
 
   val settingsFlow: Flow<PersistedSettings> =
@@ -67,6 +69,9 @@ class AutomationRepository(private val context: Context) {
         humanModeEnabled = prefs[Keys.HUMAN_MODE_ENABLED] ?: true,
         useInstagramLiteIfAvailable = prefs[Keys.USE_INSTAGRAM_LITE] ?: true,
         navigationReturnMode = navMode,
+        powerLevelPercent =
+          (prefs[Keys.POWER_LEVEL_PERCENT] ?: PerformanceEngine.DEFAULT_POWER_PERCENT)
+            .coerceIn(PerformanceEngine.MIN_POWER_PERCENT, PerformanceEngine.MAX_POWER_PERCENT),
       )
     }
 
@@ -94,6 +99,7 @@ class AutomationRepository(private val context: Context) {
     humanModeEnabled: Boolean,
     useInstagramLiteIfAvailable: Boolean,
     navigationReturnMode: NavigationReturnMode,
+    powerLevelPercent: Int,
   ) {
     context.dataStore.edit { prefs ->
       prefs[Keys.MAX_LOOPS_PER_CYCLE] = maxLoopsPerCycle.coerceIn(1, 200)
@@ -103,6 +109,8 @@ class AutomationRepository(private val context: Context) {
       prefs[Keys.HUMAN_MODE_ENABLED] = humanModeEnabled
       prefs[Keys.USE_INSTAGRAM_LITE] = useInstagramLiteIfAvailable
       prefs[Keys.NAVIGATION_RETURN_MODE] = navigationReturnMode.name
+      prefs[Keys.POWER_LEVEL_PERCENT] =
+        powerLevelPercent.coerceIn(PerformanceEngine.MIN_POWER_PERCENT, PerformanceEngine.MAX_POWER_PERCENT)
     }
   }
 

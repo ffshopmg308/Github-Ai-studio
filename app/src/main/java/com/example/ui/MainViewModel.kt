@@ -83,6 +83,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     AutomationCoordinator.updatePreferences(humanModeEnabled = enabled)
   }
 
+  fun setPowerLevelPercent(percent: Int) {
+    AutomationCoordinator.updatePreferences(powerLevelPercent = percent)
+  }
+
   fun adjustMaxLoops(delta: Int) {
     val next = (state.value.maxLoopsPerCycle + delta).coerceIn(5, 100)
     AutomationCoordinator.updatePreferences(maxLoopsPerCycle = next)

@@ -220,6 +220,13 @@ fun TaskPilotDashboard(viewModel: MainViewModel) {
           item { CalibratedPipelineCard(currentPhase = state.phase) }
 
           item {
+            PowerPerformanceCard(
+              state = state,
+              onPowerLevelChange = { viewModel.setPowerLevelPercent(it) },
+            )
+          }
+
+          item {
             CalibrationSettingsCard(
               state = state,
               onSelectBrowser = { viewModel.selectBrowser(it) },

@@ -39,6 +39,7 @@ class OcrScreenRecognizer {
     recentlyTappedFollow: Boolean = false,
     lastFollowTapY: Int = -1,
     isBrowserOnInstagramHint: Boolean = false,
+    pixelScanStridePx: Int = 3,
     ignoreOverlayRect: Rect? = null,
   ): OcrAnalysisResult? {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
@@ -78,7 +79,8 @@ class OcrScreenRecognizer {
         }
       }
 
-      val orangeBand = findOrangeActionButtonBand(bitmap, paddedIgnore)
+      val stride = pixelScanStridePx.coerceIn(1, 4)
+      val orangeBand = findOrangeActionButtonBand(bitmap, paddedIgnore, stride)
       val decision =
         decideFromOcrAndColor(
           packageName = packageName,
@@ -92,6 +94,7 @@ class OcrScreenRecognizer {
           recentlyTappedFollow = recentlyTappedFollow,
           lastFollowTapY = lastFollowTapY,
           isBrowserOnInstagramHint = isBrowserOnInstagramHint,
+          pixelScanStridePx = stride,
           ignoreRect = paddedIgnore,
         )
       OcrAnalysisResult(
@@ -216,7 +219,11 @@ class OcrScreenRecognizer {
       get() = top + (bottom - top) / 2
   }
 
-  private fun findOrangeActionButtonBand(bitmap: Bitmap, ignoreRect: Rect?): ButtonBand? {
+  private fun findOrangeActionButtonBand(
+    bitmap: Bitmap,
+    ignoreRect: Rect?,
+    stridePx: Int = 3,
+  ): ButtonBand? {
     val w = bitmap.width
     val h = bitmap.height
     val startY = (h * 0.54f).toInt()
@@ -257,7 +264,7 @@ class OcrScreenRecognizer {
         }
         bandStart = -1
       }
-      y += 3
+      y += stridePx
     }
     if (bandStart != -1) {
       val bandHeight = endY - bandStart
@@ -281,6 +288,7 @@ class OcrScreenRecognizer {
     minY: Int,
     maxY: Int,
     ignoreRect: Rect?,
+    stridePx: Int = 3,
   ): BlueButtonBand? {
     val w = bitmap.width
     val h = bitmap.height
@@ -337,7 +345,7 @@ class OcrScreenRecognizer {
         }
         bandStart = -1
       }
-      y += 3
+      y += stridePx
     }
     if (bandStart != -1) {
       val bandHeight = endY - bandStart
@@ -441,6 +449,7 @@ class OcrScreenRecognizer {
     recentlyTappedFollow: Boolean,
     lastFollowTapY: Int,
     isBrowserOnInstagramHint: Boolean,
+    pixelScanStridePx: Int,
     ignoreRect: Rect?,
   ): ScreenDecision {
     // 1. Primary calibrated analysis on OCR text lines
@@ -697,7 +706,14 @@ class OcrScreenRecognizer {
       val blueSearchMinY =
         if (msgNode != null) maxOf(minFollowY, msgNode.bounds.top - (screenHeight * 0.025f).toInt())
         else minFollowY
-      val blueBand = findInstagramBlueFollowButtonBand(bitmap, blueSearchMinY, maxFollowY, ignoreRect)
+      val blueBand =
+        findInstagramBlueFollowButtonBand(
+          bitmap = bitmap,
+          minY = blueSearchMinY,
+          maxY = maxFollowY,
+          ignoreRect = ignoreRect,
+          stridePx = pixelScanStridePx,
+        )
 
       if (blueBand != null) {
         val baseTapX =
