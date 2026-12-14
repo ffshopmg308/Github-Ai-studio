@@ -14,7 +14,7 @@ android {
 
   defaultConfig {
     applicationId = "com.aistudio.taskpilot.vxrqkm"
-    minSdk = 24
+    minSdk = 25
     targetSdk = 36
     versionCode = 9
     versionName = "Prbot-pre1-bfvr-fusion"
