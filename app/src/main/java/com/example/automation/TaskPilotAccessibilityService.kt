@@ -2434,78 +2434,75 @@ class TaskPilotAccessibilityService :
   }
 
   private fun findTargetWindowRoot(includeSystemUi: Boolean = false): AccessibilityNodeInfo? {
-    val active = runCatching { rootInActiveWindow }.getOrNull()
-    val activePkg = runCatching { active?.packageName?.toString() }.getOrNull().orEmpty()
-    val isActiveIme = activePkg.contains("inputmethod") || activePkg.contains("gboard")
-    val isActiveAllowed =
-      active != null &&
-        activePkg.isNotEmpty() &&
-        activePkg != packageName &&
-        !isActiveIme &&
-        (includeSystemUi || activePkg != "com.android.systemui")
-    if (isActiveAllowed) {
-      if (runCatching { active.childCount }.getOrDefault(0) == 0) {
-        runCatching { active.refresh() }
-      }
-      return active
-    }
-
-    val allWindows = runCatching { windows }.getOrNull() ?: return null
+    val candidates = mutableListOf<Pair<AccessibilityNodeInfo, Int>>()
     val winBounds = Rect()
 
-    fun isValidTargetWindow(win: AccessibilityWindowInfo, requireAppType: Boolean): AccessibilityNodeInfo? {
-      if (requireAppType && win.type != AccessibilityWindowInfo.TYPE_APPLICATION) return null
-      val rootNode = runCatching { win.root }.getOrNull() ?: return null
-      if (runCatching { rootNode.childCount }.getOrDefault(0) == 0) {
-        runCatching { rootNode.refresh() }
-      }
-      val rootPkg = runCatching { rootNode.packageName?.toString() }.getOrNull().orEmpty()
-      if (rootPkg.isEmpty() ||
-        rootPkg == packageName ||
-        rootPkg.contains("inputmethod") ||
-        rootPkg.contains("gboard") ||
-        (!includeSystemUi && rootPkg == "com.android.systemui")
-      ) {
-        return null
-      }
-      val hasSize =
-        runCatching {
-          win.getBoundsInScreen(winBounds)
-          !winBounds.isEmpty && winBounds.width() > 50 && winBounds.height() > 50
-        }.getOrDefault(true)
-      return if (hasSize) rootNode else null
+    fun packageAllowed(root: AccessibilityNodeInfo?): String? {
+      val pkg = runCatching { root?.packageName?.toString() }.getOrNull().orEmpty()
+      if (pkg.isBlank() || pkg == packageName ||
+        pkg.contains("inputmethod", ignoreCase = true) ||
+        pkg.contains("gboard", ignoreCase = true) ||
+        (!includeSystemUi && pkg == "com.android.systemui")
+      ) return null
+      return pkg
     }
 
-    val preferredWindow =
-      runCatching {
-        allWindows
-          .mapNotNull { win -> isValidTargetWindow(win, requireAppType = true)?.let { win to it } }
-          .maxByOrNull { (win, rootNode) ->
-            val pkg = runCatching { rootNode.packageName?.toString() }.getOrNull().orEmpty()
-            var score = 0
-            if (win.isActive) score += 10
-            if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) score += 4
-            if (pkg in AutomationConfig.INSTAGRAM_PACKAGES) score += 3
-            if (runCatching { rootNode.childCount }.getOrDefault(0) > 0) score += 2
-            score
+    fun scoreRoot(root: AccessibilityNodeInfo, pkg: String, active: Boolean, appWindow: Boolean): Int {
+      runCatching { root.refresh() }
+      var score = 0
+      if (active) score += 18
+      if (appWindow) score += 8
+      if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) score += 16
+      if (pkg in AutomationConfig.INSTAGRAM_PACKAGES) score += 14
+      val rootChildren = runCatching { root.childCount }.getOrDefault(0)
+      score += minOf(rootChildren, 8)
+      // Score the actual accessible content, not only the browser's active toolbar window.
+      val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+      queue.add(root to 0)
+      var visited = 0
+      var textNodes = 0
+      var webViewNodes = 0
+      while (queue.isNotEmpty() && visited < 420) {
+        val (node, depth) = queue.removeFirst()
+        visited++
+        runCatching {
+          val text = node.text?.toString().orEmpty()
+          val description = node.contentDescription?.toString().orEmpty()
+          if (text.isNotBlank() || description.isNotBlank()) textNodes++
+          if (node.className?.toString()?.contains("WebView", ignoreCase = true) == true) webViewNodes++
+          if (depth < 14) {
+            for (i in 0 until node.childCount) {
+              node.getChild(i)?.let { queue.add(it to depth + 1) }
+            }
           }
-          ?.second
-      }.getOrNull()
-
-    return preferredWindow ?: runCatching {
-      allWindows
-        .mapNotNull { win -> isValidTargetWindow(win, requireAppType = false)?.let { win to it } }
-        .maxByOrNull { (win, rootNode) ->
-          val pkg = runCatching { rootNode.packageName?.toString() }.getOrNull().orEmpty()
-          var score = 0
-          if (win.isActive) score += 10
-          if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) score += 4
-          if (pkg in AutomationConfig.INSTAGRAM_PACKAGES) score += 3
-          if (runCatching { rootNode.childCount }.getOrDefault(0) > 0) score += 2
-          score
         }
-        ?.second
-    }.getOrNull()
+      }
+      score += minOf(textNodes, 30) * 2
+      score += minOf(webViewNodes, 3) * 10
+      return score
+    }
+
+    // rootInActiveWindow can be just the browser chrome/address bar. Keep it as a
+    // candidate, but compare it with every retrievable application window.
+    val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
+    packageAllowed(activeRoot)?.let { pkg ->
+      candidates.add(activeRoot!! to scoreRoot(activeRoot, pkg, active = true, appWindow = true))
+    }
+
+    val allWindows = runCatching { windows }.getOrNull().orEmpty()
+    for (win in allWindows) {
+      val root = runCatching { win.root }.getOrNull() ?: continue
+      val pkg = packageAllowed(root) ?: continue
+      val hasUsableBounds = runCatching {
+        win.getBoundsInScreen(winBounds)
+        !winBounds.isEmpty && winBounds.width() > 50 && winBounds.height() > 50
+      }.getOrDefault(true)
+      if (!hasUsableBounds) continue
+      val appWindow = win.type == AccessibilityWindowInfo.TYPE_APPLICATION
+      candidates.add(root to scoreRoot(root, pkg, win.isActive, appWindow))
+    }
+
+    return candidates.maxByOrNull { it.second }?.first
   }
 
   private fun checkCycleLimitReached() {
@@ -2597,9 +2594,10 @@ class TaskPilotAccessibilityService :
         }
     }
 
-    val dispatched = dispatchTap(safeX, tapY, screenW, screenH)
-    if (dispatched) return true
-    return performRawNodeClick(rawNodes[snapshot.id])
+    // Prefer the semantic accessibility click. dispatchGesture() returning true only
+    // means Android accepted the gesture for dispatch, not that the target activated.
+    if (performRawNodeClick(rawNodes[snapshot.id])) return true
+    return dispatchTap(safeX, tapY, screenW, screenH)
   }
 
   private fun performRawNodeClick(rawNode: AccessibilityNodeInfo?): Boolean {
