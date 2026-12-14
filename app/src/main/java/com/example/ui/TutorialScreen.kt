@@ -77,6 +77,7 @@ fun TutorialsTabContent(
               "2) Sur Android 13 à 16 : si Accessibilité est grisé (Paramètre restreint), ouvrez Paramètres du téléphone → Applications → PR BOT → menu ⋮ (en haut à droite) → Autoriser les paramètres restreints.",
               "3) Activez « PR BOT Automatisation » dans Accessibilité pour autoriser les clics, le menu flottant et les retours automatiques.",
               "4) Sur Android 8 à 16, autorisez « Superposer aux autres applis » pour le menu flottant OSD (automatique via Accessibilité sur Android 7.1).",
+              "5) Réglez la batterie de PR BOT sur « Sans restriction / Ne pas optimiser » (Xiaomi, Samsung, Oppo, Tecno/Infinix) afin d'éviter la fermeture du service et du menu flottant.",
             ),
           actionButtons = {
             val showOverlayBtn =

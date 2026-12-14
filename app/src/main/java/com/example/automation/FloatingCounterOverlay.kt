@@ -9,6 +9,8 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.TypedValue
@@ -57,9 +59,19 @@ class FloatingCounterOverlay(
   private var isAttached = false
   private var isUsingAppOverlayType = false
   private var hasLoggedOverlayError = false
+  private var lastAttachFailureTimeMs = 0L
   private var isExpanded = true
   private var lastState: AutomationState? = null
   private val timeFormat = SimpleDateFormat("mm:ss", Locale.getDefault())
+  private val mainHandler = Handler(Looper.getMainLooper())
+
+  private inline fun runOnMainThread(crossinline block: () -> Unit) {
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      block()
+    } else {
+      mainHandler.post { block() }
+    }
+  }
 
   private fun dp(value: Int): Int =
     TypedValue.applyDimension(
@@ -70,7 +82,7 @@ class FloatingCounterOverlay(
 
   fun getOverlayBounds(): Rect? {
     val view = containerView ?: return null
-    if (!isAttached || !view.isShown || view.width <= 0 || view.height <= 0) return null
+    if (!isAttached || !view.isAttachedToWindow || !view.isShown || view.width <= 0 || view.height <= 0) return null
     val loc = IntArray(2)
     view.getLocationOnScreen(loc)
     return Rect(loc[0], loc[1], loc[0] + view.width, loc[1] + view.height)
@@ -84,60 +96,73 @@ class FloatingCounterOverlay(
     }.getOrDefault(serviceContext)
   }
 
-  private fun resolveWindowHost(preferAppOverlay: Boolean): Triple<Context, WindowManager, Int> {
-    if (
-      preferAppOverlay &&
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-        Settings.canDrawOverlays(serviceContext)
-    ) {
+  private fun buildWindowHostCandidates(canAppOverlay: Boolean): List<Triple<Context, WindowManager, Int>> {
+    val candidates = mutableListOf<Triple<Context, WindowManager, Int>>()
+    if (canAppOverlay && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       val overlayType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         val winCtx =
           runCatching { resolveDisplayContext().createWindowContext(overlayType, null) }
-            .getOrDefault(serviceContext)
-        val wm = winCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        return Triple(winCtx, wm, overlayType)
+            .getOrNull()
+        val winWm = winCtx?.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        if (winCtx != null && winWm != null) {
+          candidates.add(Triple(winCtx, winWm, overlayType))
+        }
       }
-      val wm = serviceContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-      return Triple(serviceContext, wm, overlayType)
+      val directWm = serviceContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+      if (directWm != null) {
+        candidates.add(Triple(serviceContext, directWm, overlayType))
+      }
     }
 
-    val accWm = serviceContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    return Triple(serviceContext, accWm, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
+    val accWm = serviceContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+    if (accWm != null) {
+      candidates.add(Triple(serviceContext, accWm, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY))
+    }
+    return candidates
   }
 
   @SuppressLint("ClickableViewAccessibility")
   fun show() {
-    if (isAttached) return
-
-    val canAppOverlay =
-      Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Settings.canDrawOverlays(serviceContext)
-
-    val attempts =
-      if (canAppOverlay) listOf(true, false) else listOf(false)
-
-    var lastError: Throwable? = null
-    for (preferAppOverlay in attempts) {
-      val (uiCtx, wm, overlayType) = resolveWindowHost(preferAppOverlay)
-      val attached = tryAttachOverlay(uiCtx, wm, overlayType)
-      if (attached.isSuccess) {
-        isUsingAppOverlayType = (overlayType != WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
-        hasLoggedOverlayError = false
-        return
-      } else {
-        lastError = attached.exceptionOrNull()
+    runOnMainThread {
+      if (isAttached && containerView?.isAttachedToWindow == true) return@runOnMainThread
+      if (isAttached && containerView?.isAttachedToWindow == false) {
+        clearViewReferences()
       }
-    }
 
-    if (!hasLoggedOverlayError && lastError != null) {
-      hasLoggedOverlayError = true
-      val message =
-        if (AutomationConfig.isOverlayPermissionSupported()) {
-          "OSD flottant bloqué : autorisez « Superposer aux autres applis » (${lastError.javaClass.simpleName})."
+      val now = System.currentTimeMillis()
+      if (lastAttachFailureTimeMs > 0L && (now - lastAttachFailureTimeMs) < 3_000L) {
+        return@runOnMainThread
+      }
+
+      val canAppOverlay =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Settings.canDrawOverlays(serviceContext)
+
+      val candidates = buildWindowHostCandidates(canAppOverlay)
+      var lastError: Throwable? = null
+      for ((uiCtx, wm, overlayType) in candidates) {
+        val attached = tryAttachOverlay(uiCtx, wm, overlayType)
+        if (attached.isSuccess) {
+          isUsingAppOverlayType = (overlayType != WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
+          hasLoggedOverlayError = false
+          lastAttachFailureTimeMs = 0L
+          return@runOnMainThread
         } else {
-          "OSD flottant indisponible via Accessibilité (${lastError.javaClass.simpleName})."
+          lastError = attached.exceptionOrNull()
         }
-      AutomationCoordinator.log(LogLevel.WARNING, message)
+      }
+
+      lastAttachFailureTimeMs = now
+      if (!hasLoggedOverlayError && lastError != null) {
+        hasLoggedOverlayError = true
+        val message =
+          if (AutomationConfig.isOverlayPermissionSupported()) {
+            "OSD flottant bloqué : autorisez « Superposer aux autres applis » (${lastError.javaClass.simpleName})."
+          } else {
+            "OSD flottant indisponible via Accessibilité (${lastError.javaClass.simpleName})."
+          }
+        AutomationCoordinator.log(LogLevel.WARNING, message)
+      }
     }
   }
 
@@ -360,8 +385,11 @@ class FloatingCounterOverlay(
             isDragging = true
           }
           if (isDragging) {
-            params.x = (initialX + dx).coerceAtLeast(0)
-            params.y = (initialY + dy).coerceAtLeast(dp(20))
+            val dm = uiCtx.resources.displayMetrics
+            val maxX = (dm.widthPixels - panelWidth).coerceAtLeast(0)
+            val maxY = (dm.heightPixels - dp(90)).coerceAtLeast(dp(40))
+            params.x = (initialX + dx).coerceIn(0, maxX)
+            params.y = (initialY + dy).coerceIn(dp(20), maxY)
             runCatching { wm.updateViewLayout(root, params) }
           }
           true
@@ -465,94 +493,143 @@ class FloatingCounterOverlay(
   }
 
   fun reattachIfNeeded(state: AutomationState) {
-    hide()
-    update(state)
+    runOnMainThread {
+      hide()
+      lastAttachFailureTimeMs = 0L
+      update(state)
+    }
+  }
+
+  fun ensureVisibleIfAllowed(state: AutomationState) {
+    runOnMainThread {
+      if (state.isHudClosedByUser || (!state.isRunning && !state.showOverlayWhenIdle)) return@runOnMainThread
+      if (!isAttached || containerView?.isAttachedToWindow == false) {
+        update(state)
+      }
+    }
   }
 
   fun update(state: AutomationState) {
-    lastState = state
-    if (state.isHudClosedByUser || (!state.isRunning && !state.showOverlayWhenIdle)) {
-      hide()
-      return
-    }
-
-    val canAppOverlay =
-      Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Settings.canDrawOverlays(serviceContext)
-    if (isAttached && canAppOverlay && !isUsingAppOverlayType) {
-      hide()
-    }
-    if (!isAttached) {
-      show()
-    }
-
-    earningsValueText?.text = state.formattedEarningsUsd
-    verifiedValueText?.text = "${state.verifiedCount}"
-    cycleValueText?.text = "${state.currentCycleLoops}/${state.maxLoopsPerCycle}"
-    rateValueText?.text = "${state.successRatePercent}%"
-
-    val stepLabel =
-      when {
-        !state.isRunning -> "PRÊT (En attente)"
-        state.isPaused && state.phase == AutomationPhase.ERROR -> "ALERTE IG (Pause)"
-        state.isPaused -> "EN PAUSE"
-        state.phase == AutomationPhase.COOLDOWN_PAUSE ->
-          "REPOS ${formatDuration(state.cooldownRemainingMs)}"
-        state.phase == AutomationPhase.WAITING_POST_VERIFY ->
-          "8/8 • Attente ${(state.postVerifyRemainingMs / 1000L) + 1}s"
-        else -> osdPhaseLabel(state.phase)
+    runOnMainThread {
+      lastState = state
+      if (state.isHudClosedByUser || (!state.isRunning && !state.showOverlayWhenIdle)) {
+        hide()
+        return@runOnMainThread
       }
-    stepValueText?.text = "ÉTAPE : $stepLabel"
 
-    val browserTag = AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)
-    val handleTag = state.activeTargetHandle ?: "—"
-    val latencyTag =
-      if (state.lastReactionLatencyMs > 0L) " • ${state.lastReactionLatencyMs}ms"
-      else ""
-    targetValueText?.text = "CIBLE : $handleTag • $browserTag • ⚡${state.powerLevelPercent}%$latencyTag"
-
-    telemetryText?.text = "INFO  : ${state.hudTelemetry}"
-
-    val recentLogs = state.logs.take(logFeedViews.size)
-    logFeedViews.forEachIndexed { index, textView ->
-      val entry = recentLogs.getOrNull(index)
-      if (entry == null) {
-        textView.visibility = View.GONE
-      } else {
-        textView.visibility = View.VISIBLE
-        val ts = timeFormat.format(Date(entry.timestampMs))
-        textView.text = "$ts ${entry.message}"
-        textView.setTextColor(
-          when (entry.level) {
-            LogLevel.SUCCESS -> Color.parseColor("#4ADE80")
-            LogLevel.WARNING -> Color.parseColor("#FBBF24")
-            LogLevel.ERROR -> Color.parseColor("#F87171")
-            LogLevel.INFO -> Color.parseColor("#CBD5E1")
-          },
-        )
+      if (isAttached && containerView?.isAttachedToWindow == false) {
+        clearViewReferences()
       }
+
+      val canAppOverlay =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Settings.canDrawOverlays(serviceContext)
+      if (isAttached && canAppOverlay && !isUsingAppOverlayType) {
+        hide()
+      }
+      if (!isAttached) {
+        show()
+      }
+      if (!isAttached) return@runOnMainThread
+
+      runCatching {
+        val root = containerView
+        val params = layoutParams
+        val wm = activeWindowManager
+        if (root != null && params != null && wm != null && root.isAttachedToWindow) {
+          val dm = root.resources.displayMetrics
+          val maxX = (dm.widthPixels - params.width).coerceAtLeast(0)
+          val maxY = (dm.heightPixels - dp(90)).coerceAtLeast(dp(40))
+          val clampedX = params.x.coerceIn(0, maxX)
+          val clampedY = params.y.coerceIn(dp(20), maxY)
+          if (clampedX != params.x || clampedY != params.y) {
+            params.x = clampedX
+            params.y = clampedY
+            wm.updateViewLayout(root, params)
+          }
+        }
+      }
+
+      earningsValueText?.text = state.formattedEarningsUsd
+      verifiedValueText?.text = "${state.verifiedCount}"
+      cycleValueText?.text = "${state.currentCycleLoops}/${state.maxLoopsPerCycle}"
+      rateValueText?.text = "${state.successRatePercent}%"
+
+      val stepLabel =
+        when {
+          !state.isRunning -> "PRÊT (En attente)"
+          state.isPaused && state.phase == AutomationPhase.ERROR -> "ALERTE IG (Pause)"
+          state.isPaused -> "EN PAUSE"
+          state.phase == AutomationPhase.COOLDOWN_PAUSE ->
+            "REPOS ${formatDuration(state.cooldownRemainingMs)}"
+          state.phase == AutomationPhase.WAITING_POST_VERIFY ->
+            "8/8 • Attente ${(state.postVerifyRemainingMs / 1000L) + 1}s"
+          else -> osdPhaseLabel(state.phase)
+        }
+      stepValueText?.text = "ÉTAPE : $stepLabel"
+
+      val browserTag = AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)
+      val handleTag = state.activeTargetHandle ?: "—"
+      val latencyTag =
+        if (state.lastReactionLatencyMs > 0L) " • ${state.lastReactionLatencyMs}ms"
+        else ""
+      targetValueText?.text = "CIBLE : $handleTag • $browserTag • ⚡${state.powerLevelPercent}%$latencyTag"
+
+      telemetryText?.text = "INFO  : ${state.hudTelemetry}"
+
+      val recentLogs = state.logs.take(logFeedViews.size)
+      logFeedViews.forEachIndexed { index, textView ->
+        val entry = recentLogs.getOrNull(index)
+        if (entry == null) {
+          textView.visibility = View.GONE
+        } else {
+          textView.visibility = View.VISIBLE
+          val ts = timeFormat.format(Date(entry.timestampMs))
+          textView.text = "$ts ${entry.message}"
+          textView.setTextColor(
+            when (entry.level) {
+              LogLevel.SUCCESS -> Color.parseColor("#4ADE80")
+              LogLevel.WARNING -> Color.parseColor("#FBBF24")
+              LogLevel.ERROR -> Color.parseColor("#F87171")
+              LogLevel.INFO -> Color.parseColor("#CBD5E1")
+            },
+          )
+        }
+      }
+
+      val dotColor =
+        when {
+          !state.isRunning || state.isPaused -> Color.parseColor("#64748B")
+          state.phase == AutomationPhase.COOLDOWN_PAUSE -> Color.parseColor("#F59E0B")
+          else -> Color.parseColor("#22C55E")
+        }
+      (statusDot?.background as? GradientDrawable)?.setColor(dotColor)
+
+      stopButton?.visibility = if (state.isRunning) View.VISIBLE else View.GONE
+      actionButton?.text =
+        when {
+          !state.isRunning || state.isPaused -> "▶"
+          else -> "⏸"
+        }
     }
-
-    val dotColor =
-      when {
-        !state.isRunning || state.isPaused -> Color.parseColor("#64748B")
-        state.phase == AutomationPhase.COOLDOWN_PAUSE -> Color.parseColor("#F59E0B")
-        else -> Color.parseColor("#22C55E")
-      }
-    (statusDot?.background as? GradientDrawable)?.setColor(dotColor)
-
-    stopButton?.visibility = if (state.isRunning) View.VISIBLE else View.GONE
-    actionButton?.text =
-      when {
-        !state.isRunning || state.isPaused -> "▶"
-        else -> "⏸"
-      }
   }
 
   fun hide() {
-    if (!isAttached) return
-    runCatching {
-      containerView?.let { activeWindowManager?.removeView(it) }
+    runOnMainThread {
+      if (!isAttached && containerView == null) return@runOnMainThread
+      runCatching {
+        containerView?.let { view ->
+          if (view.isAttachedToWindow) {
+            activeWindowManager?.removeViewImmediate(view)
+          }
+        }
+      }.onFailure {
+        runCatching { containerView?.let { activeWindowManager?.removeView(it) } }
+      }
+      clearViewReferences()
     }
+  }
+
+  private fun clearViewReferences() {
     activeWindowManager = null
     containerView = null
     statusDot = null

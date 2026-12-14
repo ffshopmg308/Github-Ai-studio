@@ -24,7 +24,9 @@ data class OcrAnalysisResult(
 class OcrScreenRecognizer {
 
   private val recognizer by lazy {
-    TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    runCatching {
+      TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    }.getOrNull()
   }
 
   suspend fun captureAndAnalyze(
@@ -130,12 +132,14 @@ class OcrScreenRecognizer {
 
   private fun createOcrBitmapIfNeeded(source: Bitmap): ScaledOcrInput {
     val maxOcrWidth = 960
-    if (source.width <= maxOcrWidth) {
+    if (source.isRecycled || source.width <= 0 || source.height <= 0 || source.width <= maxOcrWidth) {
       return ScaledOcrInput(source, 1f, 1f)
     }
     val ratio = maxOcrWidth.toFloat() / source.width.toFloat()
     val targetH = (source.height * ratio).toInt().coerceAtLeast(1)
-    val scaled = Bitmap.createScaledBitmap(source, maxOcrWidth, targetH, true)
+    val scaled =
+      runCatching { Bitmap.createScaledBitmap(source, maxOcrWidth, targetH, true) }
+        .getOrNull() ?: return ScaledOcrInput(source, 1f, 1f)
     return ScaledOcrInput(
       bitmap = scaled,
       scaleX = source.width.toFloat() / scaled.width.toFloat(),
@@ -177,18 +181,25 @@ class OcrScreenRecognizer {
       }
     }
 
-  private suspend fun recognizeText(bitmap: Bitmap): Text? =
-    suspendCancellableCoroutine { cont ->
-      val image = InputImage.fromBitmap(bitmap, 0)
-      recognizer
-        .process(image)
-        .addOnSuccessListener { result ->
-          if (cont.isActive) cont.resume(result)
-        }
-        .addOnFailureListener {
-          if (cont.isActive) cont.resume(null)
-        }
+  private suspend fun recognizeText(bitmap: Bitmap): Text? {
+    val client = recognizer ?: return null
+    if (bitmap.isRecycled) return null
+    return suspendCancellableCoroutine { cont ->
+      runCatching {
+        val image = InputImage.fromBitmap(bitmap, 0)
+        client
+          .process(image)
+          .addOnSuccessListener { result ->
+            if (cont.isActive) cont.resume(result)
+          }
+          .addOnFailureListener {
+            if (cont.isActive) cont.resume(null)
+          }
+      }.onFailure {
+        if (cont.isActive) cont.resume(null)
+      }
     }
+  }
 
   private fun overlapsIgnoreRect(box: Rect, ignoreRect: Rect?): Boolean {
     if (ignoreRect == null) return false

@@ -17,6 +17,8 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import kotlin.random.Random
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -33,7 +35,15 @@ import kotlinx.coroutines.withTimeoutOrNull
 class TaskPilotAccessibilityService :
   AccessibilityService(), AutomationCoordinator.ServiceControlBridge {
 
-  private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+  private val scopeExceptionHandler =
+    CoroutineExceptionHandler { _, throwable ->
+      AutomationCoordinator.log(
+        LogLevel.WARNING,
+        "Récupération auto du moteur (${throwable.javaClass.simpleName}).",
+      )
+    }
+  private val serviceScope =
+    CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + scopeExceptionHandler)
   private val ocrRecognizer = OcrScreenRecognizer()
   private var overlay: FloatingCounterOverlay? = null
   private var automationLoopJob: Job? = null
@@ -95,20 +105,32 @@ class TaskPilotAccessibilityService :
       )
 
     AutomationCoordinator.attachService(this)
+    KeepAliveForegroundService.syncWithState(applicationContext, AutomationCoordinator.state.value)
+    runCatching { overlay?.ensureVisibleIfAllowed(AutomationCoordinator.state.value) }
 
     overlayObserverJob?.cancel()
     overlayObserverJob =
       serviceScope.launch {
         AutomationCoordinator.state.collectLatest { state ->
-          overlay?.update(state)
+          runCatching { overlay?.update(state) }
         }
       }
   }
 
   override fun onAccessibilityEvent(event: AccessibilityEvent?) {
     val state = AutomationCoordinator.state.value
-    if (!state.isRunning || state.isPaused) return
     val type = event?.eventType ?: return
+    if (
+      type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+        !state.isHudClosedByUser &&
+        (state.isRunning || state.showOverlayWhenIdle)
+    ) {
+      runCatching { overlay?.ensureVisibleIfAllowed(state) }
+    }
+    if (!state.isRunning || state.isPaused) return
+    if (automationLoopJob?.isActive != true) {
+      startLoopIfNeeded()
+    }
     if (
       type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
         type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
@@ -121,10 +143,21 @@ class TaskPilotAccessibilityService :
     AutomationCoordinator.log(LogLevel.WARNING, "Service d'accessibilité interrompu.")
   }
 
+  override fun onUnbind(intent: Intent?): Boolean {
+    automationLoopJob?.cancel()
+    overlayObserverJob?.cancel()
+    runCatching { overlay?.hide() }
+    KeepAliveForegroundService.stop(applicationContext)
+    PowerDispatcherManager.shutdown()
+    AutomationCoordinator.detachService()
+    return super.onUnbind(intent)
+  }
+
   override fun onDestroy() {
     automationLoopJob?.cancel()
     overlayObserverJob?.cancel()
-    overlay?.hide()
+    runCatching { overlay?.hide() }
+    KeepAliveForegroundService.stop(applicationContext)
     PowerDispatcherManager.shutdown()
     AutomationCoordinator.detachService()
     serviceScope.cancel()
@@ -140,9 +173,11 @@ class TaskPilotAccessibilityService :
     nextActionJitterMs = 0L
     activeDetectedBrowserPkg = null
     AutomationCoordinator.refreshDeviceEnvironment(applicationContext)
+    KeepAliveForegroundService.syncWithState(applicationContext, AutomationCoordinator.state.value)
+    runCatching { overlay?.ensureVisibleIfAllowed(AutomationCoordinator.state.value) }
 
     val preferred = AutomationCoordinator.state.value.preferredBrowserPackage
-    val currentPkg = findTargetWindowRoot()?.packageName?.toString().orEmpty()
+    val currentPkg = runCatching { findTargetWindowRoot()?.packageName?.toString() }.getOrNull().orEmpty()
     if (AutomationConfig.isPackageInPreferredFamily(currentPkg, preferred)) {
       activeDetectedBrowserPkg = currentPkg
     } else {
@@ -152,6 +187,7 @@ class TaskPilotAccessibilityService :
   }
 
   override fun onPauseToggled(paused: Boolean) {
+    KeepAliveForegroundService.syncWithState(applicationContext, AutomationCoordinator.state.value)
     if (!paused) {
       if (AutomationCoordinator.state.value.phase != AutomationPhase.COOLDOWN_PAUSE) {
         initialStageSynced = false
@@ -177,7 +213,7 @@ class TaskPilotAccessibilityService :
   }
 
   override fun onRefreshOverlayRequested() {
-    overlay?.reattachIfNeeded(AutomationCoordinator.state.value)
+    runCatching { overlay?.reattachIfNeeded(AutomationCoordinator.state.value) }
   }
 
   private fun advanceEventStage(next: TaskEventStage) {
@@ -222,17 +258,31 @@ class TaskPilotAccessibilityService :
         while (isActive) {
           val state = AutomationCoordinator.state.value
           if (!state.isRunning) break
+          runCatching { overlay?.ensureVisibleIfAllowed(state) }
+
           if (state.isPaused) {
             delay(250L)
             continue
           }
 
-          if (state.phase == AutomationPhase.COOLDOWN_PAUSE) {
-            runCooldownTickLoop()
+          try {
+            if (state.phase == AutomationPhase.COOLDOWN_PAUSE) {
+              runCooldownTickLoop()
+              continue
+            }
+
+            runSingleTick(state)
+          } catch (ce: CancellationException) {
+            throw ce
+          } catch (t: Throwable) {
+            AutomationCoordinator.log(
+              LogLevel.WARNING,
+              "Récupération d'erreur tick (${t.javaClass.simpleName}) — reprise auto…",
+            )
+            delay(350L)
             continue
           }
 
-          runSingleTick(state)
           val latestPerf = AutomationCoordinator.state.value.performanceProfile
           val pollDelay =
             if (System.currentTimeMillis() < returningViaRecentsUntilMs) latestPerf.recentsPollMs
@@ -1365,10 +1415,15 @@ class TaskPilotAccessibilityService :
 
     if (treeCard == null) {
       val extraRoots =
-        windows
-          ?.mapNotNull { it.root }
-          ?.filter { it != primaryRoot && it.packageName?.toString() != packageName }
-          .orEmpty()
+        runCatching {
+          windows
+            ?.mapNotNull { runCatching { it.root }.getOrNull() }
+            ?.filter {
+              val p = runCatching { it.packageName?.toString() }.getOrNull()
+              it != primaryRoot && p != packageName
+            }
+            .orEmpty()
+        }.getOrDefault(emptyList())
       for (winRoot in extraRoots) {
         val extraCaptured = captureTree(winRoot, enhancedCompatibility = true)
         val match =
@@ -1463,9 +1518,11 @@ class TaskPilotAccessibilityService :
 
   private fun clickSystemNavButton(keywords: List<String>): Boolean {
     val sysWindow =
-      windows?.firstOrNull { win ->
-        win.root?.packageName?.toString() == "com.android.systemui"
-      }?.root ?: return false
+      runCatching {
+        windows?.firstOrNull { win ->
+          runCatching { win.root?.packageName?.toString() == "com.android.systemui" }.getOrDefault(false)
+        }?.root
+      }.getOrNull() ?: return false
 
     val captured = captureTree(sysWindow, enhancedCompatibility = true)
     val navBtn =
@@ -1479,7 +1536,9 @@ class TaskPilotAccessibilityService :
       } ?: return false
 
     val raw = captured.rawNodes[navBtn.id]
-    if (raw?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) return true
+    if (runCatching { raw?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true }.getOrDefault(false)) {
+      return true
+    }
     val (w, h) = getRealScreenDimensions()
     return dispatchTap(navBtn.bounds.centerX, navBtn.bounds.centerY, w, h)
   }
@@ -1519,8 +1578,8 @@ class TaskPilotAccessibilityService :
   }
 
   private fun findTargetWindowRoot(includeSystemUi: Boolean = false): AccessibilityNodeInfo? {
-    val active = rootInActiveWindow
-    val activePkg = active?.packageName?.toString().orEmpty()
+    val active = runCatching { rootInActiveWindow }.getOrNull()
+    val activePkg = runCatching { active?.packageName?.toString() }.getOrNull().orEmpty()
     val isIme = activePkg.contains("inputmethod") || activePkg.contains("gboard")
     if (
       active != null &&
@@ -1531,27 +1590,30 @@ class TaskPilotAccessibilityService :
       return active
     }
 
-    val allWindows = windows ?: return active
+    val allWindows = runCatching { windows }.getOrNull() ?: return active
     val preferredWindow =
-      allWindows
-        .filter { win ->
-          val rootPkg = win.root?.packageName?.toString().orEmpty()
-          win.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
-            win.root != null &&
-            rootPkg != packageName &&
-            !rootPkg.contains("inputmethod") &&
-            (includeSystemUi || rootPkg != "com.android.systemui")
-        }
-        .maxByOrNull { win ->
-          val pkg = win.root?.packageName?.toString().orEmpty()
-          when {
-            pkg in AutomationConfig.INSTAGRAM_PACKAGES -> 3
-            pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES -> 2
-            win.isActive -> 1
-            else -> 0
+      runCatching {
+        allWindows
+          .filter { win ->
+            val rootNode = runCatching { win.root }.getOrNull()
+            val rootPkg = runCatching { rootNode?.packageName?.toString() }.getOrNull().orEmpty()
+            win.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+              rootNode != null &&
+              rootPkg != packageName &&
+              !rootPkg.contains("inputmethod") &&
+              (includeSystemUi || rootPkg != "com.android.systemui")
           }
-        }
-    return preferredWindow?.root ?: active
+          .maxByOrNull { win ->
+            val pkg = runCatching { win.root?.packageName?.toString() }.getOrNull().orEmpty()
+            when {
+              pkg in AutomationConfig.INSTAGRAM_PACKAGES -> 3
+              pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES -> 2
+              win.isActive -> 1
+              else -> 0
+            }
+          }
+      }.getOrNull()
+    return runCatching { preferredWindow?.root }.getOrNull() ?: active
   }
 
   private fun checkCycleLimitReached() {
@@ -1689,7 +1751,7 @@ class TaskPilotAccessibilityService :
         perf.tapGestureDurationMs,
       )
     val gesture = GestureDescription.Builder().addStroke(stroke).build()
-    return dispatchGesture(gesture, null, null)
+    return runCatching { dispatchGesture(gesture, null, null) }.getOrDefault(false)
   }
 
   private fun performSwipeUp(screenW: Int, screenH: Int) {
@@ -1700,7 +1762,7 @@ class TaskPilotAccessibilityService :
       }
     val stroke = GestureDescription.StrokeDescription(path, 0L, 260L)
     val gesture = GestureDescription.Builder().addStroke(stroke).build()
-    dispatchGesture(gesture, null, null)
+    runCatching { dispatchGesture(gesture, null, null) }
   }
 
   private data class CapturedTree(
@@ -1720,43 +1782,47 @@ class TaskPilotAccessibilityService :
     fun traverse(node: AccessibilityNodeInfo, parentId: Int?, depth: Int) {
       if (counter > 3500) return
       val rect = Rect()
-      node.getBoundsInScreen(rect)
-      val visible = node.isVisibleToUser
+      val readOk =
+        runCatching {
+          node.getBoundsInScreen(rect)
+          val visible = node.isVisibleToUser
+          if (!visible && depth > maxDepthVisibilityBypass) return@runCatching false
 
-      if (!visible && depth > maxDepthVisibilityBypass) return
+          val primaryText = node.text?.toString()
+          val descFallback =
+            node.contentDescription?.toString()
+              ?: if (enhancedCompatibility && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                node.hintText?.toString()
+                  ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) node.paneTitle?.toString() else null
+              } else {
+                null
+              }
 
-      val primaryText = node.text?.toString()
-      val descFallback =
-        node.contentDescription?.toString()
-          ?: if (enhancedCompatibility && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            node.hintText?.toString()
-              ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) node.paneTitle?.toString() else null
-          } else {
-            null
+          val id = counter++
+          snapshots.add(
+            UiNodeSnapshot(
+              id = id,
+              parentId = parentId,
+              viewIdResourceName = node.viewIdResourceName,
+              className = node.className?.toString(),
+              text = primaryText,
+              contentDescription = descFallback,
+              bounds = NodeBounds(rect.left, rect.top, rect.right, rect.bottom),
+              isClickable = node.isClickable,
+              isVisibleToUser = visible,
+              isEnabled = node.isEnabled,
+              depth = depth,
+            ),
+          )
+          rawMap[id] = node
+          val childCount = node.childCount
+          for (i in 0 until childCount) {
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            traverse(child, id, depth + 1)
           }
-
-      val id = counter++
-      snapshots.add(
-        UiNodeSnapshot(
-          id = id,
-          parentId = parentId,
-          viewIdResourceName = node.viewIdResourceName,
-          className = node.className?.toString(),
-          text = primaryText,
-          contentDescription = descFallback,
-          bounds = NodeBounds(rect.left, rect.top, rect.right, rect.bottom),
-          isClickable = node.isClickable,
-          isVisibleToUser = visible,
-          isEnabled = node.isEnabled,
-          depth = depth,
-        ),
-      )
-      rawMap[id] = node
-      val childCount = node.childCount
-      for (i in 0 until childCount) {
-        val child = node.getChild(i) ?: continue
-        traverse(child, id, depth + 1)
-      }
+          true
+        }.getOrDefault(false)
+      if (!readOk) return
     }
 
     traverse(root, null, 0)

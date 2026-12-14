@@ -60,6 +60,7 @@ data class AutomationState(
   val isPaused: Boolean = false,
   val isAccessibilityEnabled: Boolean = false,
   val isOverlayPermissionGranted: Boolean = false,
+  val isBatteryOptimizationIgnored: Boolean = false,
   val androidSdkInt: Int = Build.VERSION.SDK_INT,
   val androidRelease: String = Build.VERSION.RELEASE ?: "?",
   val isOcrSupportedOnDevice: Boolean = AutomationConfig.isOcrSupportedOnDevice(),

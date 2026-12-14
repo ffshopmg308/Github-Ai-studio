@@ -27,4 +27,6 @@
     <string name="beta_disclaimer_note">Pour accéder au bot, confirmez que vous comprenez et acceptez ces conditions de version bêta.</string>
     <string name="beta_accept_enter">Accepter et entrer</string>
     <string name="beta_decline_exit">Refuser et sortir</string>
+    <string name="keepalive_channel_name">PR BOT — Service actif</string>
+    <string name="keepalive_channel_desc">Maintient PR BOT et le menu flottant OSD actifs pendant le passage entre navigateur et Instagram.</string>
 </resources>

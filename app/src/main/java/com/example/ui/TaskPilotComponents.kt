@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AttachMoney
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Info
@@ -237,6 +238,80 @@ fun OverlayPermissionBannerCard(
           Spacer(Modifier.width(8.dp))
           Text("Autoriser la superposition", fontWeight = FontWeight.Bold)
         }
+      }
+    }
+  }
+}
+
+@Composable
+fun BatteryOptimizationBannerCard(
+  isIgnored: Boolean,
+  onEnableClick: () -> Unit,
+) {
+  if (isIgnored) return
+
+  Surface(
+    shape = RoundedCornerShape(18.dp),
+    color = SlateSurface,
+    border = BorderStroke(1.dp, WarmAmber.copy(alpha = 0.45f)),
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    Column(
+      modifier = Modifier.padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Box(
+          modifier =
+            Modifier.size(42.dp)
+              .clip(RoundedCornerShape(12.dp))
+              .background(WarmAmber.copy(alpha = 0.14f)),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.BatteryChargingFull,
+            contentDescription = null,
+            tint = WarmAmber,
+          )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = "Éviter l'arrêt en arrière-plan",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+          Text(
+            text =
+              "Réglez la batterie de PR BOT sur « Sans restriction » / « Ne pas optimiser » pour éviter la fermeture du bot et du menu flottant par le système.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+
+      Button(
+        onClick = onEnableClick,
+        colors =
+          ButtonDefaults.buttonColors(
+            containerColor = WarmAmber,
+            contentColor = Color(0xFF0A0E17),
+          ),
+        shape = RoundedCornerShape(12.dp),
+        modifier =
+          Modifier.fillMaxWidth()
+            .height(48.dp)
+            .testTag("enable_battery_optimization_button"),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.BatteryChargingFull,
+          contentDescription = null,
+          modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text("Désactiver la restriction batterie", fontWeight = FontWeight.Bold)
       }
     }
   }

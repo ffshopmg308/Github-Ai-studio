@@ -17,6 +17,7 @@ object AutomationCoordinator {
   private val _state = MutableStateFlow(AutomationState())
   val state: StateFlow<AutomationState> = _state.asStateFlow()
 
+  private var appContext: Context? = null
   private var repository: AutomationRepository? = null
   private var serviceBridge: ServiceControlBridge? = null
   private var nextLogId = 1L
@@ -32,6 +33,7 @@ object AutomationCoordinator {
 
   fun init(context: Context) {
     val appCtx = context.applicationContext
+    appContext = appCtx
     val igLiteInstalled = AutomationConfig.isInstagramLiteInstalled(appCtx)
     val hw = PerformanceEngine.detectDeviceHardware(appCtx)
     _state.update {
@@ -86,6 +88,7 @@ object AutomationCoordinator {
     serviceBridge = bridge
     _state.update { it.copy(isAccessibilityEnabled = true) }
     log(LogLevel.INFO, "Service d'accessibilité connecté (${AutomationConfig.androidCompatibilitySummary()}).")
+    syncKeepAliveService()
   }
 
   fun detachService() {
@@ -98,10 +101,12 @@ object AutomationCoordinator {
         phase = AutomationPhase.IDLE,
       )
     }
+    syncKeepAliveService()
   }
 
   fun setAccessibilityEnabled(enabled: Boolean) {
     _state.update { it.copy(isAccessibilityEnabled = enabled) }
+    syncKeepAliveService()
   }
 
   fun setOverlayPermissionGranted(granted: Boolean) {
@@ -112,8 +117,13 @@ object AutomationCoordinator {
     }
   }
 
+  fun setBatteryOptimizationIgnored(ignored: Boolean) {
+    _state.update { it.copy(isBatteryOptimizationIgnored = ignored) }
+  }
+
   fun refreshOverlay() {
     serviceBridge?.onRefreshOverlayRequested()
+    syncKeepAliveService()
   }
 
   fun closeOverlayFromHud() {
@@ -125,6 +135,7 @@ object AutomationCoordinator {
     }
     persistPreferences()
     serviceBridge?.onRefreshOverlayRequested()
+    syncKeepAliveService()
     log(LogLevel.INFO, "Menu flottant fermé (réactivable depuis le tableau de bord).")
   }
 
@@ -137,6 +148,7 @@ object AutomationCoordinator {
     }
     persistPreferences()
     serviceBridge?.onRefreshOverlayRequested()
+    syncKeepAliveService()
   }
 
   fun startAutomation() {
@@ -157,6 +169,7 @@ object AutomationCoordinator {
       )
     }
     log(LogLevel.INFO, "Démarrage (boucle ${current.currentCycleLoops}/${current.maxLoopsPerCycle} tâches vérifiées).")
+    syncKeepAliveService()
     serviceBridge?.onStartRequested()
   }
 
@@ -202,6 +215,7 @@ object AutomationCoordinator {
       )
     }
     log(LogLevel.INFO, "Automatisation arrêtée.")
+    syncKeepAliveService()
     serviceBridge?.onStopRequested()
   }
 
@@ -363,6 +377,11 @@ object AutomationCoordinator {
         state.copy(logs = updated, hudTelemetry = message)
       }
     }
+  }
+
+  private fun syncKeepAliveService() {
+    val ctx = appContext ?: return
+    KeepAliveForegroundService.syncWithState(ctx, _state.value)
   }
 
   private fun persistPreferences() {

@@ -59,13 +59,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.automation.AutomationConfig
@@ -87,6 +94,26 @@ fun TaskPilotDashboard(viewModel: MainViewModel) {
   val state by viewModel.state.collectAsStateWithLifecycle()
   val context = LocalContext.current
   var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+  var hasPromptedNotification by rememberSaveable { mutableStateOf(false) }
+
+  val notificationLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+      viewModel.startAutomation()
+    }
+
+  val startAutomationWithKeepAlive: () -> Unit = {
+    if (
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        !hasPromptedNotification &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+          PackageManager.PERMISSION_GRANTED
+    ) {
+      hasPromptedNotification = true
+      notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    } else {
+      viewModel.startAutomation()
+    }
+  }
 
   Scaffold(
     containerColor = ObsidianBg,
@@ -228,12 +255,21 @@ fun TaskPilotDashboard(viewModel: MainViewModel) {
             }
           }
 
+          if (!state.isBatteryOptimizationIgnored) {
+            item {
+              BatteryOptimizationBannerCard(
+                isIgnored = state.isBatteryOptimizationIgnored,
+                onEnableClick = { viewModel.openBatteryOptimizationSettings(context) },
+              )
+            }
+          }
+
           item { HeroTelemetryCard(state = state) }
 
           item {
             ControlActionBar(
               state = state,
-              onStart = { viewModel.startAutomation() },
+              onStart = startAutomationWithKeepAlive,
               onTogglePause = { viewModel.togglePause() },
               onStop = { viewModel.stopAutomation() },
             )
