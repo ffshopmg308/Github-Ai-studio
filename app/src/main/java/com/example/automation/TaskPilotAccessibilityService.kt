@@ -96,6 +96,7 @@ class TaskPilotAccessibilityService :
   private var confirmingBrokenTaskCancellationUntilMs = 0L
   private var lastTickHeartbeatMs = 0L
   private var lastStageProgressMs = 0L
+  private var lastRecognitionDiagnosticMs = 0L
   private var lastEventWindowPkg: String? = null
   private var lastEventWindowTimeMs = 0L
   private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
@@ -883,6 +884,14978 @@ class TaskPilotAccessibilityService :
             )
           }
         }
+
+      // Rate-limited trace: distinguish an empty Chromium accessibility tree from OCR failure.
+      val diagnosticNow = System.currentTimeMillis()
+      if ((treeDecision is ScreenDecision.WaitingForScreen ||
+          ocrResult == null ||
+          ocrResult.recognizedLineCount == 0) &&
+        diagnosticNow - lastRecognitionDiagnosticMs >= 8_000L
+      ) {
+        lastRecognitionDiagnosticMs = diagnosticNow
+        val treeTextCount = captured.snapshots.count {
+          !it.text.isNullOrBlank() || !it.contentDescription.isNullOrBlank()
+        }
+        val ocrSummary = ocrResult?.let {
+          "OCR=${'
+        if (lastStartTapTimeMs > 0L) {
+          val ocrShowsGreyOrStep4 =
+            ocrDecision is ScreenDecision.TapProfileLink ||
+              (ocrDecision is ScreenDecision.WaitingForScreen &&
+                (ocrDecision.reason.contains("gris", ignoreCase = true) ||
+                  ocrDecision.reason.contains("Attente du lien profil Instagram", ignoreCase = true)))
+          if (ocrShowsGreyOrStep4) {
+            hasConfirmedStartGreyOrStep4 = true
+          }
+        }
+        if (ocrDecision is ScreenDecision.TapFollowButton && !isOnPrSocial) {
+          hasEnteredInstagramForTask = true
+          if (firstEnteredInstagramMs == 0L) {
+            firstEnteredInstagramMs = System.currentTimeMillis()
+          }
+        }
+        val blockPrematureOcrFollowVerified =
+          ocrDecision is ScreenDecision.FollowVerified &&
+            (isOnPrSocial ||
+              (treeDecision is ScreenDecision.TapFollowButton && lastFollowTapTimeMs == 0L) ||
+              (lastLinkTapTimeMs == 0L && pkg !in AutomationConfig.INSTAGRAM_PACKAGES && !isBrowserOnIg))
+        val ocrBlocksStaleStart =
+          treeDecision is ScreenDecision.TapStartTask &&
+            ocrDecision is ScreenDecision.WaitingForScreen &&
+            (ocrDecision.reason.contains("gris", ignoreCase = true) ||
+              ocrDecision.reason.contains("rebours", ignoreCase = true) ||
+              ocrDecision.reason.contains("Transition", ignoreCase = true))
+        val treeBlocksStaleStart =
+          ocrDecision is ScreenDecision.TapStartTask &&
+            (treeDecision is ScreenDecision.TapProfileLink ||
+              NodeCalibrator.hasActiveStep4Markers(captured.snapshots) ||
+              (treeDecision is ScreenDecision.WaitingForScreen &&
+                (treeDecision.reason.contains("gris", ignoreCase = true) ||
+                  treeDecision.reason.contains("rebours", ignoreCase = true))))
+        val ocrBlocksStaleVerify =
+          treeDecision is ScreenDecision.TapVerifySubscription &&
+            ocrDecision is ScreenDecision.WaitingForScreen &&
+            ocrDecision.reason.contains("gris", ignoreCase = true)
+        val treeBlocksStaleVerify =
+          ocrDecision is ScreenDecision.TapVerifySubscription &&
+            treeDecision is ScreenDecision.WaitingForScreen &&
+            treeDecision.reason.contains("gris", ignoreCase = true)
+        val ocrBlocksStaleSelect =
+          treeDecision is ScreenDecision.TapSubscriptionTask &&
+            ocrDecision is ScreenDecision.WaitingForScreen &&
+            (ocrDecision.reason.contains("Tâche en cours", ignoreCase = true) ||
+              ocrDecision.reason.contains("gris", ignoreCase = true) ||
+              ocrDecision.reason.contains("rebours", ignoreCase = true) ||
+              ocrDecision.reason.contains("Transition", ignoreCase = true))
+        val treeActiveBanner =
+          NodeCalibrator.inspectActiveTaskBanner(captured.snapshots, screenH)
+        val treeBlocksStaleSelect =
+          ocrDecision is ScreenDecision.TapSubscriptionTask &&
+            ((treeActiveBanner.hasBanner && !treeActiveBanner.isNonInstagram) ||
+              treeDecision is ScreenDecision.TapResumeActiveTask ||
+              (treeDecision is ScreenDecision.WaitingForScreen &&
+                treeDecision.reason.contains("Tâche en cours", ignoreCase = true)))
+        when {
+          blockPrematureOcrFollowVerified -> {
+            finalDecision = treeDecision
+          }
+          ocrBlocksStaleStart -> {
+            finalDecision = ocrDecision
+          }
+          treeBlocksStaleStart -> {
+            finalDecision = treeDecision
+          }
+          ocrBlocksStaleVerify -> {
+            finalDecision = ocrDecision
+          }
+          treeBlocksStaleVerify -> {
+            finalDecision = treeDecision
+          }
+          ocrBlocksStaleSelect -> {
+            finalDecision = ocrDecision
+          }
+          treeBlocksStaleSelect -> {
+            finalDecision = treeDecision
+          }
+          isHighSpecificityDecision(ocrDecision) -> {
+            finalDecision =
+              when {
+                ocrDecision is ScreenDecision.TapStartTask &&
+                  treeDecision is ScreenDecision.TapStartTask ->
+                  ocrDecision.copy(
+                    targetHandle = treeDecision.targetHandle ?: ocrDecision.targetHandle,
+                    rewardUsd = treeDecision.rewardUsd ?: ocrDecision.rewardUsd,
+                  )
+                ocrDecision is ScreenDecision.TapProfileLink &&
+                  treeDecision is ScreenDecision.TapProfileLink ->
+                  ocrDecision.copy(
+                    targetHandle = treeDecision.targetHandle ?: ocrDecision.targetHandle,
+                    rewardUsd = treeDecision.rewardUsd ?: ocrDecision.rewardUsd,
+                  )
+                ocrDecision is ScreenDecision.WaitAndTapNextTask &&
+                  treeDecision is ScreenDecision.WaitAndTapNextTask ->
+                  ocrDecision.copy(
+                    isConfirmedVerification =
+                      ocrDecision.isConfirmedVerification || treeDecision.isConfirmedVerification,
+                  )
+                ocrDecision is ScreenDecision.TapVerifySubscription &&
+                  treeDecision is ScreenDecision.TapVerifySubscription ->
+                  ocrDecision.copy(
+                    isTooFastRetry = ocrDecision.isTooFastRetry || treeDecision.isTooFastRetry,
+                  )
+                else -> ocrDecision
+              }
+          }
+          isHighSpecificityDecision(treeDecision) -> {
+            finalDecision = treeDecision
+          }
+          treeDecision is ScreenDecision.WaitingForScreen &&
+            !(isBrowserOnIg && ocrDecision is ScreenDecision.NavigateToTasksUrl) -> {
+            finalDecision = ocrDecision
+          }
+          ocrDecision is ScreenDecision.TapResumeActiveTask -> {
+            finalDecision = ocrDecision
+          }
+          ocrDecision is ScreenDecision.TapSubscriptionTask -> {
+            finalDecision = ocrDecision
+          }
+        }
+      }
+    }
+
+    // Startup sync: lock onto the real on-screen event on first concrete detection after Start/Resume
+    if (!initialStageSynced) {
+      when {
+        pkg in AutomationConfig.INSTAGRAM_PACKAGES || isBrowserOnIg -> {
+          currentEventStage = TaskEventStage.FOLLOW_PROFILE
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapVerifySubscription -> {
+          currentEventStage = TaskEventStage.VERIFY_SUBSCRIPTION
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.WaitAndTapNextTask -> {
+          currentEventStage = TaskEventStage.POST_VERIFY_AND_NEXT
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapProfileLink -> {
+          currentEventStage = TaskEventStage.OPEN_PROFILE_LINK
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapStartTask ||
+          (finalDecision is ScreenDecision.WaitingForScreen &&
+            (finalDecision.reason.contains("gris", ignoreCase = true) ||
+              finalDecision.reason.contains("rebours", ignoreCase = true))) -> {
+          currentEventStage = TaskEventStage.START_TASK
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapResumeActiveTask -> {
+          currentEventStage = TaskEventStage.SELECT_TASK
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapSubscriptionTask -> {
+          currentEventStage = TaskEventStage.SELECT_TASK
+          initialStageSynced = true
+        }
+      }
+    } else {
+      // Closed-gate pre-action promotions (only forward along the pipeline)
+      when {
+        currentEventStage == TaskEventStage.SELECT_TASK &&
+          finalDecision is ScreenDecision.TapStartTask ->
+          advanceEventStage(TaskEventStage.START_TASK)
+        currentEventStage == TaskEventStage.SELECT_TASK &&
+          finalDecision is ScreenDecision.TapProfileLink ->
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+        currentEventStage == TaskEventStage.START_TASK &&
+          finalDecision is ScreenDecision.TapProfileLink ->
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+        currentEventStage == TaskEventStage.OPEN_PROFILE_LINK &&
+          (finalDecision is ScreenDecision.TapFollowButton || finalDecision is ScreenDecision.FollowVerified) ->
+          advanceEventStage(TaskEventStage.FOLLOW_PROFILE)
+        currentEventStage == TaskEventStage.VERIFY_SUBSCRIPTION &&
+          finalDecision is ScreenDecision.WaitAndTapNextTask ->
+          advanceEventStage(TaskEventStage.POST_VERIFY_AND_NEXT)
+        currentEventStage == TaskEventStage.POST_VERIFY_AND_NEXT &&
+          finalDecision is ScreenDecision.TapVerifySubscription ->
+          advanceEventStage(TaskEventStage.VERIFY_SUBSCRIPTION)
+      }
+    }
+
+    val decisionReadyNs = System.nanoTime()
+    val currentKind = decisionKindKey(finalDecision)
+    val isActionable = finalDecision !is ScreenDecision.WaitingForScreen
+    if (isActionable && currentKind == lastDecisionKind) {
+      val baseSameCooldown =
+        when (currentKind) {
+          "start" -> maxOf(1_500L, perf.sameActionDebounceMs)
+          "verify" -> maxOf(2_600L, perf.sameActionDebounceMs)
+          "sub", "resume", "wait_next", "skip_next" -> maxOf(1_400L, perf.sameActionDebounceMs)
+          "keep", "dismiss", "cancel_unfollow", "dismiss_ig_popup", "dismiss_browser_banner", "ig_unavailable" -> maxOf(1_200L, perf.sameActionDebounceMs)
+          else -> perf.sameActionDebounceMs
+        }
+      val sameCooldown =
+        baseSameCooldown +
+          if (state.humanModeEnabled) nextActionJitterMs else 0L
+      if (System.currentTimeMillis() - lastActionTimeMs < sameCooldown) {
+        return
+      }
+    }
+
+    fun executeActionClick(
+      snapshot: UiNodeSnapshot,
+      tapX: Int,
+      tapY: Int,
+      rawNodes: Map<Int, AccessibilityNodeInfo> = captured.rawNodes,
+      allowDodgeRight: Boolean = true,
+    ): Boolean {
+      val tapped =
+        performCalibratedClick(
+          rawNodes = rawNodes,
+          snapshot = snapshot,
+          tapX = tapX,
+          tapY = tapY,
+          screenW = screenW,
+          screenH = screenH,
+          allowDodgeRight = allowDodgeRight,
+        )
+      if (tapped) {
+        lastStageProgressMs = System.currentTimeMillis()
+        val latencyMs = ((System.nanoTime() - decisionReadyNs) / 1_000_000L).coerceAtLeast(1L)
+        AutomationCoordinator.updateReactionLatency(latencyMs)
+      }
+      return tapped
+    }
+
+    if (now < confirmingBrokenTaskCancellationUntilMs && isOnPrSocial && pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+      val confirmCancelBtn = NodeCalibrator.findConfirmCancelTaskButton(captured.snapshots, screenW, screenH)
+      if (confirmCancelBtn != null) {
+        val confirmed = executeActionClick(confirmCancelBtn, confirmCancelBtn.bounds.centerX, confirmCancelBtn.bounds.centerY)
+        if (confirmed) {
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 900L
+          lastDecisionKind = "skip_next"
+          lastActionTimeMs = System.currentTimeMillis()
+          AutomationCoordinator.log(LogLevel.INFO, "✓ Annulation de la tâche bloquée confirmée")
+          return
+        }
+      }
+      if (!NodeCalibrator.hasCancelConfirmationMarkers(captured.snapshots) &&
+        (confirmingBrokenTaskCancellationUntilMs - now) < 5_500L
+      ) {
+        confirmingBrokenTaskCancellationUntilMs = 0L
+      }
+    }
+
+    if (brokenLinkRecoveryPending && isOnPrSocial && pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+      val brokenBtn = NodeCalibrator.findBrokenLinkButton(captured.snapshots, screenW, screenH)
+      if (brokenBtn != null) {
+        val clickedBroken = executeActionClick(brokenBtn, brokenBtn.bounds.centerX, brokenBtn.bounds.centerY)
+        if (clickedBroken) {
+          AutomationCoordinator.recordSkippedFullTask()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 900L
+          lastDecisionKind = "skip_next"
+          lastActionTimeMs = System.currentTimeMillis()
+          AutomationCoordinator.log(LogLevel.WARNING, "⏭ Lien Instagram invalide/bloqué — signalement automatique")
+          return
+        }
+      }
+      if (sameTaskReopenCycles >= 3) {
+        val cancelBtn = NodeCalibrator.findCancelTaskButton(captured.snapshots, screenW, screenH)
+        if (cancelBtn != null) {
+          val clickedCancel = executeActionClick(cancelBtn, cancelBtn.bounds.centerX, cancelBtn.bounds.centerY)
+          if (clickedCancel) {
+            val clickedAt = System.currentTimeMillis()
+            AutomationCoordinator.recordSkippedFullTask()
+            AutomationCoordinator.setHasFollowedCurrentTask(false)
+            resetPerTaskState()
+            confirmingBrokenTaskCancellationUntilMs = clickedAt + 7_500L
+            nextTaskSettlingUntilMs = clickedAt + 700L
+            lastDecisionKind = "skip_next"
+            lastActionTimeMs = clickedAt
+            AutomationCoordinator.log(LogLevel.WARNING, "⏭ Tâche bloquée annulée — passage à la suivante")
+            return
+          }
+        }
+      }
+      val elapsedSinceRequest = now - brokenLinkRecoveryRequestedAtMs
+      if (!NodeCalibrator.hasActiveStep4Markers(captured.snapshots) && elapsedSinceRequest > 5_500L) {
+        brokenLinkRecoveryPending = false
+      }
+    }
+
+    when (finalDecision) {
+      is ScreenDecision.NavigateToTasksUrl -> {
+        if (now < awaitingInstagramUntilMs || isOnPrSocial) {
+          return
+        }
+        waitingReasonCount = 0
+        if (now - lastUrlNavigateTimeMs < 9_000L) return
+        AutomationCoordinator.updatePhase(AutomationPhase.OPENING_CHROME)
+        launchBrowserToTasksUrl()
+        lastDecisionKind = currentKind
+        lastActionTimeMs = System.currentTimeMillis()
+      }
+
+      is ScreenDecision.TapSubscriptionTask -> {
+        AutomationCoordinator.updatePhase(AutomationPhase.SELECTING_TASK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          resetPerTaskState()
+          AutomationCoordinator.clearPendingReward()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          advanceEventStage(TaskEventStage.START_TASK)
+          modalOpeningSettlingUntilMs = clickedAt + 420L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.INFO, "→ Tâche IG sélectionnée")
+        }
+      }
+
+      is ScreenDecision.TapResumeActiveTask -> {
+        AutomationCoordinator.updatePhase(AutomationPhase.SELECTING_TASK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          modalOpeningSettlingUntilMs = clickedAt + 420L
+          if (state.hasFollowedCurrentTask && hasEnteredInstagramForTask) {
+            initialStageSynced = true
+            advanceEventStage(TaskEventStage.VERIFY_SUBSCRIPTION)
+          } else {
+            // Resumed modal may open at Step 3 (Commencer) or Step 4 (Link) — sync dynamically on next frame
+            initialStageSynced = false
+            advanceEventStage(TaskEventStage.SELECT_TASK)
+          }
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.INFO, "→ Reprise « Tâche en cours » (Continuer)")
+        }
+      }
+
+      is ScreenDecision.TapStartTask -> {
+        if (lastStartTapTimeMs > 0L) {
+          val sinceStartMs = now - lastStartTapTimeMs
+          if (NodeCalibrator.hasActiveStep4Markers(captured.snapshots)) {
+            hasConfirmedStartGreyOrStep4 = true
+            AutomationCoordinator.updateTelemetry("Tâche en cours — attente du lien www.instagram.com…")
+            return
+          }
+          if (hasConfirmedStartGreyOrStep4 && sinceStartMs < 15_000L) {
+            AutomationCoordinator.updateTelemetry("« Commencer » cliqué/gris — attente du lien www.instagram.com…")
+            return
+          }
+          if (sinceStartMs < 6_500L) {
+            AutomationCoordinator.updateTelemetry("Attente validation « Commencer » (${(sinceStartMs / 1_000L) + 1}s)…")
+            return
+          }
+        }
+        AutomationCoordinator.updatePhase(AutomationPhase.STARTING_TASK, finalDecision.targetHandle)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          resetPerTaskState()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          AutomationCoordinator.setPendingRewardUsd(finalDecision.rewardUsd, resetPrevious = true)
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          advanceEventStage(TaskEventStage.START_TASK)
+          lastStartTapTimeMs = clickedAt
+          awaitingProfileLinkAfterStart = true
+          hasConfirmedStartGreyOrStep4 = false
+          CalibrationCache.recordStart(finalDecision.tapX, finalDecision.tapY)
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          val handleInfo = finalDecision.targetHandle?.let { " $it" }.orEmpty()
+          val rewardInfo = finalDecision.rewardUsd?.let { String.format(java.util.Locale.US, " ($%.4f)", it) }.orEmpty()
+          AutomationCoordinator.log(LogLevel.INFO, "→ Clic « Commencer »$handleInfo$rewardInfo")
+        }
+      }
+
+      is ScreenDecision.TapProfileLink -> {
+        waitingReasonCount = 0
+        followReturnAttempts = 0
+        val minLinkWait =
+          if (!hasLeftBrowserAfterLinkTap && lastLinkTapTimeMs > 0L) {
+            maxOf(4_500L, perf.sameActionDebounceMs * 6L)
+          } else {
+            maxOf(2_400L, perf.sameActionDebounceMs * 4L)
+          }
+        if (now - lastLinkTapTimeMs < minLinkWait) return
+        val taskKey = finalDecision.targetHandle ?: state.activeTargetHandle ?: "${finalDecision.tapY}"
+        if (lastTargetTaskKey != taskKey) {
+          sameTaskReopenCycles = 0
+          lastTargetTaskKey = taskKey
+        }
+        AutomationCoordinator.setPendingRewardUsd(finalDecision.rewardUsd, resetPrevious = false)
+        AutomationCoordinator.updatePhase(
+          AutomationPhase.OPENING_PROFILE_LINK,
+          finalDecision.targetHandle ?: state.activeTargetHandle,
+        )
+        val tapped =
+          executeActionClick(
+            snapshot = finalDecision.node,
+            tapX = finalDecision.tapX,
+            tapY = finalDecision.tapY,
+            allowDodgeRight = false,
+          )
+        if (tapped) {
+          CalibrationCache.recordProfileLink(finalDecision.tapX, finalDecision.tapY)
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          hasLeftBrowserAfterLinkTap = false
+          awaitingProfileLinkAfterStart = false
+          hasConfirmedStartGreyOrStep4 = true
+          lastLinkTapTimeMs = clickedAt
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          awaitingInstagramUntilMs = clickedAt + 12_000L
+          val handleInfo = (finalDecision.targetHandle ?: state.activeTargetHandle)?.let { " $it" }.orEmpty()
+          AutomationCoordinator.log(LogLevel.INFO, "→ Ouverture du profil$handleInfo")
+        }
+      }
+
+      is ScreenDecision.TapOpenInInstagramPrompt -> {
+        waitingReasonCount = 0
+        val minPromptWait = maxOf(900L, perf.sameActionDebounceMs * 2L)
+        if (now - lastPromptTapTimeMs < minPromptWait) return
+        AutomationCoordinator.updatePhase(AutomationPhase.OPENING_PROFILE_LINK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          lastPromptTapTimeMs = clickedAt
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          awaitingInstagramUntilMs = clickedAt + 12_000L
+          AutomationCoordinator.log(LogLevel.INFO, "→ Ouverture dans ${finalDecision.promptLabel}")
+        }
+      }
+
+      is ScreenDecision.TapFollowButton -> {
+        waitingReasonCount = 0
+        awaitingInstagramUntilMs = 0L
+        hasLeftBrowserAfterLinkTap = true
+        hasEnteredInstagramForTask = true
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
+        awaitingProfileLinkAfterStart = false
+        preFollowedConfirmStreak = 0
+
+        val elapsedInIg = now - firstEnteredInstagramMs
+        val expectedHandle = state.activeTargetHandle?.trim()?.removePrefix("@")?.lowercase()
+        val visibleHandle = NodeCalibrator.detectVisibleInstagramHandle(captured.snapshots, screenW, screenH)
+        val expectedHandleVisible =
+          expectedHandle == null ||
+            NodeCalibrator.containsExpectedInstagramHandle(captured.snapshots, expectedHandle, screenH)
+
+        // Reopen at most ONCE if an obviously stale previous profile stayed on screen; never loop endlessly (handles may have been renamed).
+        if (expectedHandle != null &&
+          !expectedHandleVisible &&
+          visibleHandle != null &&
+          visibleHandle != expectedHandle &&
+          !visibleHandle.contains(expectedHandle) &&
+          !expectedHandle.contains(visibleHandle) &&
+          followLinkReopenCount < 1
+        ) {
+          instagramProfileReadyAtMs = 0L
+          if (elapsedInIg >= 3_500L) {
+            followLinkReopenCount++
+            sameTaskReopenCycles++
+            hasEnteredInstagramForTask = false
+            firstEnteredInstagramMs = 0L
+            lastFollowTapTimeMs = 0L
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Ancien profil affiché (@$visibleHandle) — réouverture du lien…")
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            bringBrowserToFront(state.preferredBrowserPackage)
+            return
+          }
+          AutomationCoordinator.updateTelemetry("Redirection vers @$expectedHandle en cours…")
+          return
+        }
+
+        val hasProfileStructure =
+          finalDecision.node.className == "color.InstagramFollow" ||
+            NodeCalibrator.hasInstagramProfileStructure(captured.snapshots, screenH) ||
+            expectedHandleVisible ||
+            isBrowserOnIg
+
+        val looksLikeFeedScreen =
+          expectedHandle != null &&
+            !expectedHandleVisible &&
+            NodeCalibrator.looksLikeInstagramFeedScreen(captured.snapshots, screenH)
+
+        if (looksLikeFeedScreen || (!hasProfileStructure && elapsedInIg >= 5_500L)) {
+          if (followLinkReopenCount < 1) {
+            followLinkReopenCount++
+            sameTaskReopenCycles++
+            hasEnteredInstagramForTask = false
+            firstEnteredInstagramMs = 0L
+            instagramProfileReadyAtMs = 0L
+            lastFollowTapTimeMs = 0L
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Fil d'actualité / hors profil détecté — réouverture du lien…")
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            bringBrowserToFront(state.preferredBrowserPackage)
+            return
+          }
+          AutomationCoordinator.updateTelemetry("Attente du profil @$expectedHandle…")
+          return
+        }
+
+        if (!hasProfileStructure && elapsedInIg < 4_500L) {
+          instagramProfileReadyAtMs = 0L
+          AutomationCoordinator.updateTelemetry("Chargement du profil Instagram…")
+          return
+        }
+
+        if (expectedHandle != null && !expectedHandleVisible && elapsedInIg < 2_200L) {
+          AutomationCoordinator.updateTelemetry("Attente affichage de @$expectedHandle…")
+          return
+        }
+
+        if (instagramProfileReadyAtMs == 0L) {
+          instagramProfileReadyAtMs = now
+        }
+        val settleSinceReady = now - instagramProfileReadyAtMs
+        if (settleSinceReady < 480L) {
+          AutomationCoordinator.updateTelemetry("Stabilisation du profil Instagram…")
+          return
+        }
+
+        if (followTapAttempts >= 4) {
+          sameTaskReopenCycles++
+          followTapAttempts = 0
+          hasEnteredInstagramForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          lastFollowTapTimeMs = 0L
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ « Suivre » bloqué 3× — signalement lien cassé…")
+          } else {
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ « Suivre » sans réaction — réouverture du profil…")
+          }
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          return
+        }
+
+        val minFollowWait = maxOf(3_200L, perf.sameActionDebounceMs * 4L)
+        if (lastFollowTapTimeMs > 0L && now - lastFollowTapTimeMs < minFollowWait) return
+        AutomationCoordinator.updatePhase(AutomationPhase.FOLLOWING_PROFILE)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          followTapAttempts++
+          CalibrationCache.recordFollow(finalDecision.tapX, finalDecision.tapY)
+          lastFollowTapTimeMs = System.currentTimeMillis()
+          lastFollowTapY = finalDecision.tapY
+          lastDecisionKind = currentKind
+          lastActionTimeMs = lastFollowTapTimeMs
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(
+            LogLevel.INFO,
+            if (followTapAttempts > 1) "→ Nouvel essai sur « Suivre » (#$followTapAttempts)"
+            else "→ Clic sur « Suivre »",
+          )
+        }
+      }
+
+      is ScreenDecision.FollowVerified -> {
+        // Safety guard: never treat pr.social or a pre-link state as followed!
+        if ((isOnPrSocial && pkg !in AutomationConfig.INSTAGRAM_PACKAGES) ||
+          (!hasEnteredInstagramForTask && pkg !in AutomationConfig.INSTAGRAM_PACKAGES)
+        ) {
+          preFollowedConfirmStreak = 0
+          AutomationCoordinator.updateTelemetry("Attente ouverture du profil Instagram…")
+          return
+        }
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
+        val elapsedInIg = now - firstEnteredInstagramMs
+        val expectedHandle = state.activeTargetHandle?.trim()?.removePrefix("@")?.lowercase()
+        val visibleHandle = NodeCalibrator.detectVisibleInstagramHandle(captured.snapshots, screenW, screenH)
+        val expectedHandleVisible =
+          expectedHandle == null ||
+            NodeCalibrator.containsExpectedInstagramHandle(captured.snapshots, expectedHandle, screenH)
+
+        if (expectedHandle != null &&
+          !expectedHandleVisible &&
+          visibleHandle != null &&
+          visibleHandle != expectedHandle &&
+          !visibleHandle.contains(expectedHandle) &&
+          !expectedHandle.contains(visibleHandle) &&
+          followLinkReopenCount < 1
+        ) {
+          preFollowedConfirmStreak = 0
+          if (elapsedInIg >= 3_800L) {
+            followLinkReopenCount++
+            sameTaskReopenCycles++
+            hasEnteredInstagramForTask = false
+            firstEnteredInstagramMs = 0L
+            instagramProfileReadyAtMs = 0L
+            lastFollowTapTimeMs = 0L
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Profil Instagram incorrect (@$visibleHandle) — réouverture du lien…")
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            bringBrowserToFront(state.preferredBrowserPackage)
+            return
+          }
+          AutomationCoordinator.updateTelemetry("Attente redirection vers @$expectedHandle…")
+          return
+        }
+
+        // If Follow was NOT tapped by us during this task, guard against stale previous IG profile screens
+        // or premature matches before the target profile actually finishes loading.
+        if (lastFollowTapTimeMs == 0L) {
+          if (lastLinkTapTimeMs == 0L && pkg !in AutomationConfig.INSTAGRAM_PACKAGES && !isBrowserOnIg) {
+            preFollowedConfirmStreak = 0
+            AutomationCoordinator.updateTelemetry("Attente ouverture du lien Instagram…")
+            return
+          }
+          val hasProfileLoaded =
+            NodeCalibrator.hasInstagramProfileStructure(captured.snapshots, screenH) ||
+              expectedHandleVisible ||
+              isBrowserOnIg
+          if (!hasProfileLoaded && elapsedInIg < 6_000L) {
+            preFollowedConfirmStreak = 0
+            AutomationCoordinator.updateTelemetry("Chargement du profil Instagram…")
+            return
+          }
+          preFollowedConfirmStreak++
+          val elapsedSinceLink = if (lastLinkTapTimeMs > 0L) now - lastLinkTapTimeMs else elapsedInIg
+          val minIgWait = if (expectedHandle != null && !expectedHandleVisible) 4_800L else 4_200L
+          val minStreak = if (expectedHandle != null && !expectedHandleVisible) 5 else 4
+          if (preFollowedConfirmStreak < minStreak || elapsedInIg < minIgWait || elapsedSinceLink < 4_200L) {
+            val remSec = ((maxOf(minIgWait - elapsedInIg, 4_200L - elapsedSinceLink)).coerceAtLeast(0L) / 1000L) + 1L
+            AutomationCoordinator.updateTelemetry("Vérification du profil sur Instagram (${remSec}s)…")
+            return
+          }
+        }
+        waitingReasonCount = 0
+        awaitingInstagramUntilMs = 0L
+        awaitingProfileLinkAfterStart = false
+        followReturnAttempts = 0
+        AutomationCoordinator.setHasFollowedCurrentTask(true)
+        AutomationCoordinator.updatePhase(AutomationPhase.VERIFYING_FOLLOWED)
+        AutomationCoordinator.log(LogLevel.SUCCESS, "✓ Suivi confirmé (${finalDecision.matchedLabel})")
+
+        // Keep Instagram in foreground long enough after tapping Follow so the follow request completes cleanly
+        val minFollowDwell =
+          if (lastFollowTapTimeMs > 0L) {
+            val targetAt = lastFollowTapTimeMs + maxOf(1_500L, perf.postVerifyFollowDelayMs * 4L)
+            (targetAt - System.currentTimeMillis()).coerceAtLeast(perf.postVerifyFollowDelayMs)
+          } else {
+            perf.postVerifyFollowDelayMs
+          }
+        var dwellRemaining = minFollowDwell
+        while (dwellRemaining > 0L) {
+          lastTickHeartbeatMs = System.currentTimeMillis()
+          lastStageProgressMs = lastTickHeartbeatMs
+          val cur = AutomationCoordinator.state.value
+          if (!cur.isRunning || cur.isPaused) return
+          val step = minOf(250L, dwellRemaining)
+          delay(step)
+          dwellRemaining -= step
+        }
+
+        // Close Event 4 (FOLLOW_PROFILE) definitively and open Event 5 (RETURN_TO_BROWSER)
+        initialStageSynced = true
+        advanceEventStage(TaskEventStage.RETURN_TO_BROWSER)
+        triggerReturnToBrowserFromStage5(state, pkg, screenW, screenH, perf, workDispatcher)
+        lastDecisionKind = currentKind
+        lastActionTimeMs = System.currentTimeMillis()
+      }
+
+      is ScreenDecision.TapRecentsBrowserCard -> {
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          returningViaRecentsUntilMs = 0L
+          recentsSwitchAttempts = 0
+          returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(350L, perf.returnSettlementMs * 2L)
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          AutomationCoordinator.log(LogLevel.INFO, "→ Retour sur ${finalDecision.browserName}")
+        }
+      }
+
+      is ScreenDecision.TapVerifySubscription -> {
+        // Safety guard: never click Verify unless Instagram profile follow genuinely happened!
+        val actuallyVisitedIg = hasEnteredInstagramForTask &&
+          (lastLinkTapTimeMs > 0L || lastFollowTapTimeMs > 0L || state.hasFollowedCurrentTask)
+        if (!state.hasFollowedCurrentTask || awaitingProfileLinkAfterStart || !actuallyVisitedIg) {
+          tooFastDetectedAtMs = 0L
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          hasEnteredInstagramForTask = false
+          preFollowedConfirmStreak = 0
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          AutomationCoordinator.updateTelemetry(
+            if (awaitingProfileLinkAfterStart) {
+              "Attente du clic sur www.instagram.com avant vérification…"
+            } else {
+              "Suivi non effectué — ouverture du lien Instagram requise…"
+            },
+          )
+          return
+        }
+        waitingReasonCount = 0
+        followReturnAttempts = 0
+
+        if (finalDecision.isTooFastRetry) {
+          if (tooFastRetryCount >= 4 || verifyTapRetries >= 7) {
+            sameTaskReopenCycles++
+            AutomationCoordinator.log(
+              LogLevel.WARNING,
+              if (sameTaskReopenCycles >= 3) "⚠ « Revérifier » bloqué — signalement lien cassé…"
+              else "⚠ « Revérifier » épuisé — réouverture du profil Instagram…",
+            )
+            AutomationCoordinator.setHasFollowedCurrentTask(false)
+            hasEnteredInstagramForTask = false
+            hasLeftBrowserAfterLinkTap = false
+            hasClickedVerifyForTask = false
+            firstEnteredInstagramMs = 0L
+            instagramProfileReadyAtMs = 0L
+            followTapAttempts = 0
+            followReturnAttempts = 0
+            preFollowedConfirmStreak = 0
+            lastFollowTapTimeMs = 0L
+            verifyTapRetries = 0
+            tooFastDetectedAtMs = 0L
+            tooFastRetryCount = 0
+            if (sameTaskReopenCycles >= 3) {
+              brokenLinkRecoveryPending = true
+              brokenLinkRecoveryRequestedAtMs = now
+            }
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            return
+          }
+          if (tooFastDetectedAtMs == 0L) {
+            tooFastDetectedAtMs = now
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ « Un peu trop vite » détecté — pause avant « Revérifier »")
+          }
+          val requiredWaitMs = 5_500L + (tooFastRetryCount * 2_000L)
+          val waitedMs = now - tooFastDetectedAtMs
+          if (waitedMs < requiredWaitMs) {
+            val remSec = ((requiredWaitMs - waitedMs) / 1000L) + 1L
+            AutomationCoordinator.updateTelemetry("« Un peu trop vite » — « Revérifier » dans ${remSec}s…")
+            return
+          }
+        } else {
+          tooFastDetectedAtMs = 0L
+          if (verifyTapRetries == 0 && lastLinkTapTimeMs > 0L) {
+            val elapsedSinceLink = now - lastLinkTapTimeMs
+            val minTotalBeforeVerifyMs = 6_200L
+            if (elapsedSinceLink < minTotalBeforeVerifyMs) {
+              val remSec = ((minTotalBeforeVerifyMs - elapsedSinceLink) / 1000L) + 1L
+              AutomationCoordinator.updateTelemetry("Attente anti « trop vite » (${remSec}s)…")
+              return
+            }
+          }
+        }
+
+        if (verifyTapRetries >= 7) {
+          sameTaskReopenCycles++
+          AutomationCoordinator.log(
+            LogLevel.WARNING,
+            if (sameTaskReopenCycles >= 3) "⚠ Vérification bloquée — signalement lien cassé…"
+            else "⚠ Vérification bloquée — reprise du lien Instagram",
+          )
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          hasEnteredInstagramForTask = false
+          hasLeftBrowserAfterLinkTap = false
+          hasClickedVerifyForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          followTapAttempts = 0
+          followReturnAttempts = 0
+          preFollowedConfirmStreak = 0
+          lastFollowTapTimeMs = 0L
+          verifyTapRetries = 0
+          tooFastDetectedAtMs = 0L
+          tooFastRetryCount = 0
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+          }
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          return
+        }
+        if (AutomationCoordinator.state.value.pendingRewardUsd <= 0.0) {
+          AutomationCoordinator.setPendingRewardUsd(
+            NodeCalibrator.extractRewardUsd(captured.snapshots, screenH),
+            resetPrevious = false,
+          )
+        }
+        AutomationCoordinator.updatePhase(AutomationPhase.VERIFYING_SUBSCRIPTION)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          verifyTapRetries++
+          if (finalDecision.isTooFastRetry) {
+            tooFastRetryCount++
+            tooFastDetectedAtMs = 0L
+          }
+          hasClickedVerifyForTask = true
+          CalibrationCache.recordVerify(finalDecision.tapX, finalDecision.tapY)
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(
+            LogLevel.INFO,
+            if (finalDecision.isTooFastRetry) "→ Clic « Revérifier » (#$tooFastRetryCount)"
+            else "→ Clic « Vérifier mon abonnement »",
+          )
+        }
+      }
+
+      is ScreenDecision.WaitAndTapNextTask -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.updatePhase(AutomationPhase.WAITING_POST_VERIFY)
+        var remaining = AutomationConfig.POST_VERIFY_WAIT_MS
+        while (remaining > 0L) {
+          lastTickHeartbeatMs = System.currentTimeMillis()
+          lastStageProgressMs = lastTickHeartbeatMs
+          val cur = AutomationCoordinator.state.value
+          if (!cur.isRunning) return
+          if (!cur.isPaused) {
+            AutomationCoordinator.updatePostVerifyRemaining(remaining)
+            delay(250L)
+            remaining -= 250L
+          } else {
+            delay(350L)
+          }
+        }
+        AutomationCoordinator.updatePostVerifyRemaining(0L)
+
+        var nextTapX = finalDecision.tapX
+        var nextTapY = finalDecision.tapY
+        var nextNode = finalDecision.node
+        var nextRawNodes = captured.rawNodes
+
+        var freshRoot = findTargetWindowRoot()
+        if (freshRoot == null) {
+          delay(450L)
+          freshRoot = findTargetWindowRoot()
+        }
+        val freshCaptured = freshRoot?.let { captureTree(it, screenHeight = screenH, enhancedCompatibility = !state.effectiveOcrEnabled) }
+        val freshTreeDecision =
+          freshCaptured?.let {
+            NodeCalibrator.analyzeScreen(
+              packageName = freshRoot.packageName?.toString().orEmpty(),
+              nodes = it.snapshots,
+              screenWidth = screenW,
+              screenHeight = screenH,
+              hasFollowedCurrentTask = true,
+              preferInstagramLite = preferIgLite,
+              expectedStage = TaskEventStage.POST_VERIFY_AND_NEXT,
+              knownOwnCompteHandle = ownAccountHandle,
+            )
+          }
+
+        var freshOcrDecision: ScreenDecision? = null
+        if (freshTreeDecision is ScreenDecision.WaitAndTapNextTask) {
+          nextTapX = freshTreeDecision.tapX
+          nextTapY = freshTreeDecision.tapY
+          nextNode = freshTreeDecision.node
+          nextRawNodes = freshCaptured.rawNodes
+        } else if (
+          freshTreeDecision !is ScreenDecision.TapNextTaskImmediate &&
+            freshTreeDecision !is ScreenDecision.TapVerifySubscription &&
+            state.effectiveOcrEnabled &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        ) {
+          lastScreenshotTimeMs = System.currentTimeMillis()
+          val freshOcr =
+            withTimeoutOrNull(4_500L) {
+              ocrRecognizer.captureAndAnalyze(
+                service = this@TaskPilotAccessibilityService,
+                packageName = freshRoot?.packageName?.toString().orEmpty(),
+                screenWidth = screenW,
+                screenHeight = screenH,
+                hasFollowedCurrentTask = true,
+                preferInstagramLite = preferIgLite,
+                recentlyTappedFollow = false,
+                isOnPrSocialHint = true,
+                ignoreOverlayRect = overlay?.getOverlayBounds(),
+                expectedStage = TaskEventStage.POST_VERIFY_AND_NEXT,
+                knownOwnCompteHandle = ownAccountHandle,
+              )
+            }
+          freshOcrDecision = freshOcr?.decision
+          if (freshOcrDecision is ScreenDecision.WaitAndTapNextTask) {
+            nextTapX = freshOcrDecision.tapX
+            nextTapY = freshOcrDecision.tapY
+            nextNode = freshOcrDecision.node
+          }
+        }
+
+        // If verification reverted back to "Vérifier mon abonnement", reopen Event 6 and retry instead of counting or skipping
+        if (freshTreeDecision is ScreenDecision.TapVerifySubscription ||
+          freshOcrDecision is ScreenDecision.TapVerifySubscription
+        ) {
+          advanceEventStage(TaskEventStage.VERIFY_SUBSCRIPTION)
+          AutomationCoordinator.updateTelemetry("Vérification à relancer — nouvel essai…")
+          return
+        }
+
+        // If PR Social switched to failure / unavailable ("Toutes les places...", "Échoué", etc.) during the 5s wait, DO NOT credit!
+        val postWaitFailed =
+          (freshTreeDecision as? ScreenDecision.TapNextTaskImmediate)
+            ?: (freshOcrDecision as? ScreenDecision.TapNextTaskImmediate)
+        if (postWaitFailed != null) {
+          AutomationCoordinator.updatePhase(AutomationPhase.SKIPPING_FULL_TASK)
+          val skippedTapped =
+            executeActionClick(
+              postWaitFailed.node,
+              postWaitFailed.tapX,
+              postWaitFailed.tapY,
+              freshCaptured?.rawNodes ?: nextRawNodes,
+            )
+          if (skippedTapped) {
+            CalibrationCache.recordNextTask(postWaitFailed.tapX, postWaitFailed.tapY)
+            AutomationCoordinator.recordSkippedFullTask()
+            AutomationCoordinator.setHasFollowedCurrentTask(false)
+            resetPerTaskState()
+            nextTaskSettlingUntilMs = System.currentTimeMillis() + 500L
+            lastDecisionKind = "skip_next"
+            lastActionTimeMs = System.currentTimeMillis()
+            refreshNextActionJitter(state.humanModeEnabled, perf)
+            AutomationCoordinator.log(
+              LogLevel.WARNING,
+              "Vérification non créditée — passage à la tâche suivante sans compter de gain.",
+            )
+          }
+          return
+        }
+
+        if (AutomationCoordinator.state.value.pendingRewardUsd <= 0.0) {
+          val fallbackReward =
+            NodeCalibrator.extractRewardUsd(freshCaptured?.snapshots ?: captured.snapshots, screenH)
+          AutomationCoordinator.setPendingRewardUsd(fallbackReward, resetPrevious = false)
+        }
+
+        val confirmedAfterWait =
+          finalDecision.isConfirmedVerification ||
+            (freshTreeDecision as? ScreenDecision.WaitAndTapNextTask)?.isConfirmedVerification == true ||
+            (freshOcrDecision as? ScreenDecision.WaitAndTapNextTask)?.isConfirmedVerification == true ||
+            (hasClickedVerifyForTask && hasEnteredInstagramForTask)
+
+        if (!verifiedThisTask) {
+          if (confirmedAfterWait && hasEnteredInstagramForTask) {
+            verifiedThisTask = true
+            AutomationCoordinator.recordVerifiedTask()
+            val updatedState = AutomationCoordinator.state.value
+            AutomationCoordinator.log(
+              LogLevel.SUCCESS,
+              "✓ Tâche vérifiée • Gains : ${updatedState.formattedEarningsUsd} (${updatedState.currentCycleLoops}/${updatedState.maxLoopsPerCycle})",
+            )
+          } else {
+            AutomationCoordinator.clearPendingReward()
+            AutomationCoordinator.log(
+              LogLevel.WARNING,
+              "⚠ Gain non confirmé — tâche suivante",
+            )
+          }
+        }
+
+        val freshNextStillVisible =
+          freshTreeDecision is ScreenDecision.WaitAndTapNextTask ||
+            freshOcrDecision is ScreenDecision.WaitAndTapNextTask
+        val modalAlreadyClosed =
+          freshCaptured != null && !NodeCalibrator.hasPrSocialModalMarkers(freshCaptured.snapshots)
+
+        if (!freshNextStillVisible && (modalAlreadyClosed || (freshCaptured == null && freshOcrDecision == null))) {
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 300L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          checkCycleLimitReached()
+          return
+        }
+
+        AutomationCoordinator.updatePhase(AutomationPhase.CLICKING_NEXT_TASK)
+        val tappedNext = executeActionClick(nextNode, nextTapX, nextTapY, nextRawNodes)
+        if (tappedNext) {
+          CalibrationCache.recordNextTask(nextTapX, nextTapY)
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 500L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.INFO, "→ Passage à la tâche suivante")
+          checkCycleLimitReached()
+        }
+      }
+
+      is ScreenDecision.TapNextTaskImmediate -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.updatePhase(AutomationPhase.SKIPPING_FULL_TASK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          CalibrationCache.recordNextTask(finalDecision.tapX, finalDecision.tapY)
+          AutomationCoordinator.recordSkippedFullTask()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 500L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          val updatedState = AutomationCoordinator.state.value
+          AutomationCoordinator.log(
+            LogLevel.WARNING,
+            "⏭ Places prises → suivante (${updatedState.currentCycleLoops}/${updatedState.maxLoopsPerCycle})",
+          )
+        }
+      }
+
+      is ScreenDecision.TapKeepTask -> {
+        if (now < confirmingBrokenTaskCancellationUntilMs) {
+          return
+        }
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.WARNING, "→ Maintien de la tâche (évite l'annulation)")
+        }
+      }
+
+      is ScreenDecision.DismissWrongTaskModal -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.clearPendingReward()
+        AutomationCoordinator.setHasFollowedCurrentTask(false)
+        resetPerTaskState()
+        nextTaskSettlingUntilMs = System.currentTimeMillis() + 400L
+        val closeNode = finalDecision.node
+        val dismissed =
+          if (closeNode != null) {
+            executeActionClick(closeNode, finalDecision.tapX, finalDecision.tapY)
+          } else {
+            performBack3Button()
+          }
+        if (!dismissed) {
+          performBack3Button()
+        }
+        lastDecisionKind = currentKind
+        lastActionTimeMs = System.currentTimeMillis()
+        refreshNextActionJitter(state.humanModeEnabled, perf)
+        AutomationCoordinator.log(
+          LogLevel.INFO,
+          "⏭ Tâche non-Instagram ignorée (${finalDecision.detectedLabel})",
+        )
+      }
+
+      is ScreenDecision.TapCancelUnfollowModal -> {
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          lastFollowTapTimeMs = clickedAt
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          nextTaskSettlingUntilMs = clickedAt + 900L
+          AutomationCoordinator.log(LogLevel.WARNING, "🛡 Pop-up « Se désabonner » évitée (clic « Annuler »)")
+        }
+      }
+
+      is ScreenDecision.DismissInstagramPopup -> {
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          nextTaskSettlingUntilMs = clickedAt + 650L
+          AutomationCoordinator.log(LogLevel.INFO, "→ Pop-up Instagram fermée (${finalDecision.label})")
+        }
+      }
+
+      is ScreenDecision.DismissBrowserBanner -> {
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          nextTaskSettlingUntilMs = clickedAt + 550L
+          AutomationCoordinator.log(LogLevel.INFO, "→ Bannière navigateur fermée (${finalDecision.label})")
+        }
+      }
+
+      is ScreenDecision.InstagramProfileUnavailable -> {
+        waitingReasonCount = 0
+        hasEnteredInstagramForTask = true
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
+        val elapsedInIg = now - firstEnteredInstagramMs
+        if (elapsedInIg < 2_400L) {
+          AutomationCoordinator.updateTelemetry("Vérification de la disponibilité du profil…")
+          return
+        }
+        sameTaskReopenCycles++
+        if (followLinkReopenCount < 1 && sameTaskReopenCycles <= 1) {
+          followLinkReopenCount++
+          hasEnteredInstagramForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          lastFollowTapTimeMs = 0L
+          AutomationCoordinator.log(LogLevel.WARNING, "↻ Profil indisponible — réessai d'ouverture du lien…")
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          nextTaskSettlingUntilMs = now + 700L
+        } else {
+          brokenLinkRecoveryPending = true
+          brokenLinkRecoveryRequestedAtMs = now
+          hasEnteredInstagramForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          lastFollowTapTimeMs = 0L
+          AutomationCoordinator.log(LogLevel.WARNING, "⚠ ${finalDecision.reason} Retour pour signaler le lien…")
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          nextTaskSettlingUntilMs = now + 700L
+        }
+      }
+
+      is ScreenDecision.AlertInstagramBlockedOrLogin -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.pauseForAlert(finalDecision.reason)
+      }
+
+      is ScreenDecision.WaitingForScreen -> {
+        waitingReasonCount++
+        AutomationCoordinator.updateTelemetry(finalDecision.reason)
+        if (
+          finalDecision.reason.contains("recherche de « Continuer »", ignoreCase = true) &&
+            waitingReasonCount >= 2
+        ) {
+          val hudBounds = overlay?.getOverlayBounds()
+          if (hudBounds != null && hudBounds.top < (screenH * 0.48f).toInt()) {
+            overlay?.nudgeAwayFromTargetY((screenH * 0.22f).toInt(), screenH)
+          }
+        }
+        val isOnInstagramScreen =
+          pkg in AutomationConfig.INSTAGRAM_PACKAGES ||
+            isOnInstagramBrowserScreen(captured.snapshots, screenH)
+        val isOnPrSocialScreen =
+          isOnPrSocial ||
+            captured.snapshots.any {
+              val t = it.text?.lowercase().orEmpty()
+              t.contains("pr.social") || t.contains("abonnement sur instagram") || t.contains("tâches")
+            }
+        val activeBanner = NodeCalibrator.inspectActiveTaskBanner(captured.snapshots, screenH)
+        val stallElapsedMs = if (lastStageProgressMs > 0L) now - lastStageProgressMs else 0L
+
+        if (
+          currentEventStage == TaskEventStage.START_TASK &&
+            lastStartTapTimeMs == 0L &&
+            isOnPrSocialScreen &&
+            pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES &&
+            !NodeCalibrator.hasPrSocialModalMarkers(captured.snapshots) &&
+            now >= modalOpeningSettlingUntilMs &&
+            stallElapsedMs >= 2_400L
+        ) {
+          waitingReasonCount = 0
+          lastDecisionKind = null
+          lastActionTimeMs = 0L
+          advanceEventStage(TaskEventStage.SELECT_TASK)
+          AutomationCoordinator.log(LogLevel.INFO, "↻ Réouverture de la tâche…")
+          wakeSignal.trySend(Unit)
+        } else if (
+          currentEventStage == TaskEventStage.SELECT_TASK &&
+            stallElapsedMs >= 22_000L &&
+            now >= awaitingInstagramUntilMs &&
+            now - lastUrlNavigateTimeMs >= 18_000L
+        ) {
+          lastStageProgressMs = now
+          waitingReasonCount = 0
+          selectScrollSwipeCount = 0
+          AutomationCoordinator.log(LogLevel.INFO, "↻ Actualisation automatique de pr.social/tasks…")
+          launchBrowserToTasksUrl()
+          nextTaskSettlingUntilMs = now + 1_200L
+        } else if (
+          currentEventStage == TaskEventStage.FOLLOW_PROFILE &&
+            lastFollowTapTimeMs == 0L &&
+            ((followLinkReopenCount < 1 && stallElapsedMs >= 11_000L) ||
+              (followLinkReopenCount >= 1 && stallElapsedMs >= 16_000L))
+        ) {
+          followLinkReopenCount++
+          sameTaskReopenCycles++
+          lastStageProgressMs = now
+          waitingReasonCount = 0
+          hasEnteredInstagramForTask = false
+          hasLeftBrowserAfterLinkTap = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          preFollowedConfirmStreak = 0
+          followTapAttempts = 0
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ Profil Instagram injoignable — signalement lien cassé…")
+          } else {
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Profil Instagram non chargé — réouverture du lien…")
+          }
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          nextTaskSettlingUntilMs = now + 700L
+        } else if (
+          currentEventStage != TaskEventStage.SELECT_TASK &&
+            stallElapsedMs >= 28_000L &&
+            now >= awaitingInstagramUntilMs
+        ) {
+          sameTaskReopenCycles++
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+          }
+          lastStageProgressMs = now
+          waitingReasonCount = 0
+          initialStageSynced = false
+          awaitingProfileLinkAfterStart = false
+          returningViaRecentsUntilMs = 0L
+          hasEnteredInstagramForTask = false
+          hasLeftBrowserAfterLinkTap = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          preFollowedConfirmStreak = 0
+          followTapAttempts = 0
+          followReturnAttempts = 0
+          AutomationCoordinator.log(LogLevel.WARNING, "↻ Blocage détecté (${currentEventStage.name}) — resynchronisation auto…")
+          if (pkg !in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+            bringBrowserToFront(state.preferredBrowserPackage)
+          }
+          advanceEventStage(TaskEventStage.SELECT_TASK)
+          nextTaskSettlingUntilMs = now + 700L
+        } else if (
+          currentEventStage == TaskEventStage.SELECT_TASK &&
+            waitingReasonCount >= 6 &&
+            now >= awaitingInstagramUntilMs &&
+            now - lastSwipeUpTimeMs >= 2_800L &&
+            !isOnInstagramScreen &&
+            isOnPrSocialScreen &&
+            pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES &&
+            (!activeBanner.hasBanner || activeBanner.isNonInstagram) &&
+            !NodeCalibrator.hasPrSocialModalMarkers(captured.snapshots) &&
+            !finalDecision.reason.contains("Aucune tâche", ignoreCase = true) &&
+            !finalDecision.reason.contains("Session pr.social", ignoreCase = true) &&
+            !finalDecision.reason.contains("Cloudflare", ignoreCase = true)
+        ) {
+          if (selectScrollSwipeCount % 2 == 0) {
+            performSwipeUp(screenW, screenH)
+          } else {
+            performSwipeDown(screenW, screenH)
+          }
+          selectScrollSwipeCount++
+          lastSwipeUpTimeMs = System.currentTimeMillis()
+          nextTaskSettlingUntilMs = lastSwipeUpTimeMs + 500L
+          waitingReasonCount = 0
+        } else if (waitingReasonCount >= 18) {
+          waitingReasonCount = 0
+          AutomationCoordinator.log(LogLevel.INFO, finalDecision.reason)
+        }
+      }
+    }
+  }
+
+  private suspend fun triggerReturnToBrowserFromStage5(
+    state: AutomationState,
+    pkg: String,
+    screenW: Int,
+    screenH: Int,
+    perf: PerformanceProfile,
+    workDispatcher: kotlinx.coroutines.CoroutineDispatcher,
+  ) {
+    followReturnAttempts++
+    AutomationCoordinator.updatePhase(AutomationPhase.RETURNING_TO_CHROME)
+    val isInExternalIgApp = pkg in AutomationConfig.INSTAGRAM_PACKAGES
+    val useRecentsSwitch =
+      isInExternalIgApp &&
+        followReturnAttempts == 1 &&
+        (state.navigationReturnMode == NavigationReturnMode.THREE_BUTTON_RECENTS ||
+          pkg == AutomationConfig.INSTAGRAM_LITE_PACKAGE)
+
+    if (useRecentsSwitch) {
+      val openedRecents = openRecents3Button()
+      if (openedRecents) {
+        returningViaRecentsUntilMs = System.currentTimeMillis() + 2_600L
+        recentsSwitchAttempts = 0
+        val browserLabel = AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)
+        AutomationCoordinator.log(LogLevel.INFO, "→ Retour $browserLabel (Récents)")
+        delay(maxOf(220L, perf.returnSettlementMs))
+        val recentsPkg = rootInActiveWindow?.packageName?.toString().orEmpty()
+        if (recentsPkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+          returningViaRecentsUntilMs = 0L
+          returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(350L, perf.returnSettlementMs * 2L)
+        } else {
+          handleRecentsReturnTick(state, recentsPkg, screenW, screenH, perf, workDispatcher)
+        }
+      } else {
+        bringBrowserToFront(state.preferredBrowserPackage)
+        returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+      }
+    } else if (isInExternalIgApp && state.navigationReturnMode == NavigationReturnMode.THREE_BUTTON_BACK && followReturnAttempts == 1) {
+      val backed = performBack3Button()
+      delay(maxOf(220L, perf.returnSettlementMs))
+      val currentPkg = findTargetWindowRoot()?.packageName?.toString().orEmpty()
+      if (!backed || currentPkg in AutomationConfig.INSTAGRAM_PACKAGES) {
+        bringBrowserToFront(state.preferredBrowserPackage)
+        returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+      }
+    } else if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+      // Instagram opened inside a browser tab (not external IG app): Back exits IG tab back to pr.social/tasks!
+      if (followReturnAttempts <= 2) {
+        val backed = performBack3Button()
+        delay(maxOf(260L, perf.returnSettlementMs * 2L))
+        if (!backed) {
+          launchBrowserToTasksUrl()
+        } else {
+          returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+        }
+      } else {
+        launchBrowserToTasksUrl()
+      }
+    } else {
+      // NEVER send GLOBAL_ACTION_BACK once Recents/Browser transition is underway — Back inside Brave/Chrome closes the PR Social modal!
+      bringBrowserToFront(state.preferredBrowserPackage)
+      returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+    }
+    lastActionTimeMs = System.currentTimeMillis()
+  }
+
+  private suspend fun handleRecentsReturnTick(
+    state: AutomationState,
+    activePkg: String,
+    screenW: Int,
+    screenH: Int,
+    perf: PerformanceProfile,
+    workDispatcher: kotlinx.coroutines.CoroutineDispatcher,
+  ) {
+    recentsSwitchAttempts++
+    val candidateSnapshots = mutableListOf<UiNodeSnapshot>()
+    val candidateRawNodes = mutableMapOf<Int, AccessibilityNodeInfo>()
+
+    val primaryRoot = rootInActiveWindow ?: findTargetWindowRoot(includeSystemUi = true)
+    if (primaryRoot != null) {
+      val captured = captureTree(primaryRoot, enhancedCompatibility = true)
+      candidateSnapshots.addAll(captured.snapshots)
+      candidateRawNodes.putAll(captured.rawNodes)
+    }
+
+    // Also inspect all visible launcher/system windows if primary root didn't yield the browser card
+    var treeCard =
+      NodeCalibrator.findBrowserInRecents(
+        nodes = candidateSnapshots,
+        preferredBrowserPackage = state.preferredBrowserPackage,
+        screenWidth = screenW,
+        screenHeight = screenH,
+      )
+
+    if (treeCard == null) {
+      val extraRoots =
+        runCatching {
+          windows
+            ?.mapNotNull { runCatching { it.root }.getOrNull() }
+            ?.filter {
+              val p = runCatching { it.packageName?.toString() }.getOrNull()
+              it != primaryRoot && p != packageName
+            }
+            .orEmpty()
+        }.getOrDefault(emptyList())
+      for (winRoot in extraRoots) {
+        val extraCaptured = captureTree(winRoot, enhancedCompatibility = true)
+        val match =
+          NodeCalibrator.findBrowserInRecents(
+            nodes = extraCaptured.snapshots,
+            preferredBrowserPackage = state.preferredBrowserPackage,
+            screenWidth = screenW,
+            screenHeight = screenH,
+          )
+        if (match != null) {
+          treeCard = match
+          candidateRawNodes.putAll(extraCaptured.rawNodes)
+          break
+        }
+      }
+    }
+
+    val now = System.currentTimeMillis()
+    val chosenDecision =
+      if (treeCard != null) {
+        treeCard
+      } else if (
+        state.effectiveOcrEnabled &&
+          Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+          (now - lastScreenshotTimeMs >= ocrRecognizer.effectiveCooldownMs(minOf(550L, perf.ocrThrottleMs)))
+      ) {
+        lastScreenshotTimeMs = now
+        withTimeoutOrNull(3_000L) {
+          withContext(workDispatcher) {
+            ocrRecognizer.captureAndAnalyze(
+              service = this@TaskPilotAccessibilityService,
+              packageName = activePkg,
+              screenWidth = screenW,
+              screenHeight = screenH,
+              hasFollowedCurrentTask = true,
+              isReturningViaRecents = true,
+              preferredBrowserPackage = state.preferredBrowserPackage,
+              pixelScanStridePx = perf.pixelScanStridePx,
+              ignoreOverlayRect = overlay?.getOverlayBounds(),
+              expectedStage = TaskEventStage.RETURN_TO_BROWSER,
+            )?.decision as? ScreenDecision.TapRecentsBrowserCard
+          }
+        }
+      } else {
+        null
+      }
+
+    if (chosenDecision != null) {
+      performCalibratedClick(
+        rawNodes = candidateRawNodes,
+        snapshot = chosenDecision.node,
+        tapX = chosenDecision.tapX,
+        tapY = chosenDecision.tapY,
+        screenW = screenW,
+        screenH = screenH,
+      )
+      returningViaRecentsUntilMs = 0L
+      recentsSwitchAttempts = 0
+      val clickedAt = System.currentTimeMillis()
+      returnBrowserSettlingUntilMs = clickedAt + maxOf(420L, perf.returnSettlementMs * 2L)
+      lastDecisionKind = "recents"
+      lastActionTimeMs = clickedAt
+      AutomationCoordinator.log(
+        LogLevel.INFO,
+        "→ Retour sur ${chosenDecision.browserName}",
+      )
+      return
+    }
+
+    if (recentsSwitchAttempts >= 2) {
+      returningViaRecentsUntilMs = 0L
+      recentsSwitchAttempts = 0
+      val clickedAt = System.currentTimeMillis()
+      returnBrowserSettlingUntilMs = clickedAt + maxOf(420L, perf.returnSettlementMs * 2L)
+      AutomationCoordinator.log(
+        LogLevel.INFO,
+        "Bascule directe vers ${AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)}.",
+      )
+      bringBrowserToFront(state.preferredBrowserPackage)
+      lastDecisionKind = "recents"
+      lastActionTimeMs = clickedAt
+    }
+  }
+
+  private fun openRecents3Button(): Boolean {
+    if (performGlobalAction(GLOBAL_ACTION_RECENTS)) return true
+    return clickSystemNavButton(listOf("recent_apps", "recents", "récents", "aperçu"))
+  }
+
+  private fun performBack3Button(): Boolean {
+    if (performGlobalAction(GLOBAL_ACTION_BACK)) return true
+    return clickSystemNavButton(listOf("back", "retour"))
+  }
+
+  private fun clickSystemNavButton(keywords: List<String>): Boolean {
+    val sysWindow =
+      runCatching {
+        windows?.firstOrNull { win ->
+          runCatching { win.root?.packageName?.toString() == "com.android.systemui" }.getOrDefault(false)
+        }?.root
+      }.getOrNull() ?: return false
+
+    val captured = captureTree(sysWindow, enhancedCompatibility = true)
+    val navBtn =
+      captured.snapshots.firstOrNull { node ->
+        val id = node.viewIdResourceName?.lowercase().orEmpty()
+        val desc = NodeCalibrator.normalize(node.contentDescription)
+        val txt = NodeCalibrator.normalize(node.text)
+        keywords.any { kw -> id.contains(kw) || desc.contains(kw) || txt.contains(kw) } &&
+          node.isVisibleToUser &&
+          node.bounds.isValid()
+      } ?: return false
+
+    val raw = captured.rawNodes[navBtn.id]
+    if (runCatching { raw?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true }.getOrDefault(false)) {
+      return true
+    }
+    val (w, h) = getRealScreenDimensions()
+    return dispatchTap(navBtn.bounds.centerX, navBtn.bounds.centerY, w, h)
+  }
+
+  private fun isOnPrSocialBrowserPage(
+    snapshots: List<UiNodeSnapshot>,
+    screenH: Int,
+  ): Boolean {
+    if (NodeCalibrator.hasPrSocialModalMarkers(snapshots)) return true
+    val hasIgUrlBar =
+      snapshots.any {
+        val id = it.viewIdResourceName.orEmpty().lowercase()
+        val l = NodeCalibrator.normalize(it.text ?: it.contentDescription)
+        (id.endsWith("url_bar") || id.endsWith("omnibox_text_input") || id.endsWith("location_bar")) &&
+          (l.contains("instagram.com") || l.contains("ig.me"))
+      }
+    if (hasIgUrlBar) return false
+    if (NodeCalibrator.hasInstagramProfileStructure(snapshots, screenH)) return false
+    return snapshots.any {
+      val l = NodeCalibrator.normalize(it.text ?: it.contentDescription)
+      l.contains("pr.social") ||
+        l.contains(".social/tasks") ||
+        (l.contains("abonnement sur instagram") && it.bounds.top < (screenH * 0.85f).toInt()) ||
+        l.contains("j'aime sur instagram") ||
+        l.contains("j’aime sur instagram") ||
+        l.contains("les mieux payées") ||
+        l.contains("les mieux payees") ||
+        l.contains("mes tâches") ||
+        l.contains("mes taches") ||
+        l.contains("portefeuille") ||
+        l.contains("associer un compte") ||
+        l.contains("autres réseaux") ||
+        l.contains("autres reseaux") ||
+        l.contains("aucune tâche disponible") ||
+        l.contains("aucune tache disponible") ||
+        l.contains("tâche en cours") ||
+        l.contains("tache en cours")
+    }
+  }
+
+  private fun isOnInstagramBrowserScreen(
+    snapshots: List<UiNodeSnapshot>,
+    screenH: Int,
+  ): Boolean {
+    if (isOnPrSocialBrowserPage(snapshots, screenH)) return false
+    return snapshots.any {
+      (it.bounds.top < (screenH * 0.18f).toInt() || it.bounds.bottom > (screenH * 0.85f).toInt()) &&
+        (it.text?.contains("instagram.com", ignoreCase = true) == true ||
+          it.text?.contains("ig.me", ignoreCase = true) == true)
+    }
+  }
+
+  private fun findTargetWindowRoot(includeSystemUi: Boolean = false): AccessibilityNodeInfo? {
+    val candidates = mutableListOf<Pair<AccessibilityNodeInfo, Int>>()
+    val winBounds = Rect()
+
+    fun packageAllowed(root: AccessibilityNodeInfo?): String? {
+      val pkg = runCatching { root?.packageName?.toString() }.getOrNull().orEmpty()
+      if (pkg.isBlank() || pkg == packageName ||
+        pkg.contains("inputmethod", ignoreCase = true) ||
+        pkg.contains("gboard", ignoreCase = true) ||
+        (!includeSystemUi && pkg == "com.android.systemui")
+      ) return null
+      return pkg
+    }
+
+    fun scoreRoot(root: AccessibilityNodeInfo, pkg: String, active: Boolean, appWindow: Boolean): Int {
+      runCatching { root.refresh() }
+      var score = 0
+      if (active) score += 18
+      if (appWindow) score += 8
+      if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) score += 16
+      if (pkg in AutomationConfig.INSTAGRAM_PACKAGES) score += 14
+      val rootChildren = runCatching { root.childCount }.getOrDefault(0)
+      score += minOf(rootChildren, 8)
+      // Score the actual accessible content, not only the browser's active toolbar window.
+      val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+      queue.add(root to 0)
+      var visited = 0
+      var textNodes = 0
+      var webViewNodes = 0
+      var taskPageSignals = 0
+      while (queue.isNotEmpty() && visited < 420) {
+        val (node, depth) = queue.removeFirst()
+        visited++
+        runCatching {
+          val text = node.text?.toString().orEmpty()
+          val description = node.contentDescription?.toString().orEmpty()
+          if (text.isNotBlank() || description.isNotBlank()) textNodes++
+          val visibleCopy = "$text $description".lowercase()
+          if (listOf("pr.social", "commencer", "tâches", "tasks", "s'abonner", "suivre", "suivi(e)", "vérifier").any { visibleCopy.contains(it) }) {
+            taskPageSignals++
+          }
+          if (node.className?.toString()?.contains("WebView", ignoreCase = true) == true) webViewNodes++
+          if (depth < 14) {
+            for (i in 0 until node.childCount) {
+              node.getChild(i)?.let { queue.add(it to depth + 1) }
+            }
+          }
+        }
+      }
+      score += minOf(textNodes, 30) * 2
+      score += minOf(webViewNodes, 3) * 10
+      score += minOf(taskPageSignals, 8) * 18
+      return score
+    }
+
+    // rootInActiveWindow can be just the browser chrome/address bar. Keep it as a
+    // candidate, but compare it with every retrievable application window.
+    val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
+    packageAllowed(activeRoot)?.let { pkg ->
+      candidates.add(activeRoot!! to scoreRoot(activeRoot, pkg, active = true, appWindow = true))
+    }
+
+    val allWindows = runCatching { windows }.getOrNull().orEmpty()
+    for (win in allWindows) {
+      val root = runCatching { win.root }.getOrNull() ?: continue
+      val pkg = packageAllowed(root) ?: continue
+      val hasUsableBounds = runCatching {
+        win.getBoundsInScreen(winBounds)
+        !winBounds.isEmpty && winBounds.width() > 50 && winBounds.height() > 50
+      }.getOrDefault(true)
+      if (!hasUsableBounds) continue
+      val appWindow = win.type == AccessibilityWindowInfo.TYPE_APPLICATION
+      candidates.add(root to scoreRoot(root, pkg, win.isActive, appWindow))
+    }
+
+    return candidates.maxByOrNull { it.second }?.first
+  }
+
+  private fun checkCycleLimitReached() {
+    val current = AutomationCoordinator.state.value
+    if (current.currentCycleLoops >= current.maxLoopsPerCycle) {
+      AutomationCoordinator.beginCooldownCycle()
+    }
+  }
+
+  private fun launchBrowserToTasksUrl() {
+    val now = System.currentTimeMillis()
+    lastUrlNavigateTimeMs = now
+    unexpectedWindowSinceMs = 0L
+    nextTaskSettlingUntilMs = maxOf(nextTaskSettlingUntilMs, now + 1_400L)
+    AutomationCoordinator.updatePhase(AutomationPhase.OPENING_CHROME)
+    val preferred = AutomationCoordinator.state.value.preferredBrowserPackage
+    val targetPkg = resolveInstalledBrowserPackage(preferred)
+    val browserName = AutomationConfig.displayNameForPackage(targetPkg ?: preferred)
+    AutomationCoordinator.log(LogLevel.INFO, "Ouverture de $browserName → pr.social/tasks")
+
+    val intent =
+      Intent(Intent.ACTION_VIEW, Uri.parse(AutomationConfig.TARGET_TASKS_URL)).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        putExtra(Browser.EXTRA_APPLICATION_ID, packageName)
+        if (targetPkg != null) {
+          setPackage(targetPkg)
+        }
+      }
+    runCatching { startActivity(intent) }
+      .onFailure {
+        val fallback =
+          Intent(Intent.ACTION_VIEW, Uri.parse(AutomationConfig.TARGET_TASKS_URL)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(Browser.EXTRA_APPLICATION_ID, packageName)
+          }
+        runCatching { startActivity(fallback) }
+      }
+  }
+
+  private fun bringBrowserToFront(preferred: String) {
+    val targetPkg = resolveInstalledBrowserPackage(preferred) ?: return
+    val launchIntent =
+      packageManager.getLaunchIntentForPackage(targetPkg)?.apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+      }
+    if (launchIntent != null) {
+      runCatching { startActivity(launchIntent) }
+    }
+  }
+
+  private fun resolveInstalledBrowserPackage(preferred: String): String? {
+    return AutomationConfig.resolveBrowserPackage(applicationContext, preferred)
+  }
+
+  private fun performCalibratedClick(
+    rawNodes: Map<Int, AccessibilityNodeInfo>,
+    snapshot: UiNodeSnapshot,
+    tapX: Int,
+    tapY: Int,
+    screenW: Int,
+    screenH: Int,
+    allowDodgeRight: Boolean = true,
+  ): Boolean {
+    if (screenW <= 0 || screenH <= 0 || tapX <= 0 || tapX >= screenW || tapY <= 0 || tapY >= screenH) {
+      return false
+    }
+    // Safety guard: dodge HUD horizontally on wide buttons, or fall back to direct ACTION_CLICK underneath HUD
+    var safeX = tapX
+    val hudBounds = overlay?.getOverlayBounds()
+    if (hudBounds != null && hudBounds.contains(safeX, tapY)) {
+      val b = snapshot.bounds
+      val candidateLeft = (b.left + (b.width * 0.18f).toInt()).coerceIn((screenW * 0.05f).toInt(), (screenW * 0.95f).toInt())
+      val candidateRight = (b.right - (b.width * 0.18f).toInt()).coerceIn((screenW * 0.05f).toInt(), (screenW * 0.95f).toInt())
+      safeX =
+        when {
+          b.isValid() && !hudBounds.contains(candidateLeft, tapY) -> candidateLeft
+          allowDodgeRight && b.isValid() && !hudBounds.contains(candidateRight, tapY) -> candidateRight
+          else -> {
+            val rawClickWorked = performRawNodeClick(rawNodes[snapshot.id])
+            if (!rawClickWorked) {
+              overlay?.nudgeAwayFromTargetY(tapY, screenH)
+              AutomationCoordinator.log(
+                LogLevel.INFO,
+                "↺ Déplacement auto du panneau OSD hors du bouton",
+              )
+            }
+            return rawClickWorked
+          }
+        }
+    }
+
+    // Prefer the semantic accessibility click. dispatchGesture() returning true only
+    // means Android accepted the gesture for dispatch, not that the target activated.
+    if (performRawNodeClick(rawNodes[snapshot.id])) return true
+    return dispatchTap(safeX, tapY, screenW, screenH)
+  }
+
+  private fun performRawNodeClick(rawNode: AccessibilityNodeInfo?): Boolean {
+    var clickableTarget: AccessibilityNodeInfo? = rawNode ?: return false
+    var hops = 0
+    while (clickableTarget != null && !clickableTarget.isClickable && hops < 4) {
+      clickableTarget = runCatching { clickableTarget.parent }.getOrNull()
+      hops++
+    }
+    return runCatching {
+      clickableTarget?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+    }.getOrDefault(false)
+  }
+
+  private fun dispatchTap(x: Int, y: Int, screenW: Int, screenH: Int): Boolean {
+    val curState = AutomationCoordinator.state.value
+    val humanMode = curState.humanModeEnabled
+    val perf = curState.performanceProfile
+    val maxJitterX = (screenW * 0.005f).toInt().coerceIn(2, 7)
+    val maxJitterY = (screenH * 0.0022f).toInt().coerceIn(1, 4)
+    val jitterX = if (humanMode) Random.nextInt(-maxJitterX, maxJitterX + 1) else 0
+    val jitterY = if (humanMode) Random.nextInt(-maxJitterY, maxJitterY + 1) else 0
+    val clampedX = (x + jitterX).coerceIn(2, (screenW - 2).coerceAtLeast(2))
+    val maxSafeBottomY = (screenH * 0.978f).toInt().coerceAtLeast(2)
+    val clampedY = (y + jitterY).coerceIn(2, maxSafeBottomY)
+    val path = Path().apply { moveTo(clampedX.toFloat(), clampedY.toFloat()) }
+    val stroke =
+      GestureDescription.StrokeDescription(
+        path,
+        0L,
+        perf.tapGestureDurationMs,
+      )
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    val callback =
+      object : AccessibilityService.GestureResultCallback() {
+        override fun onCancelled(gestureDescription: GestureDescription?) {
+          lastActionTimeMs = 0L
+          lastDecisionKind = null
+        }
+      }
+    return runCatching { dispatchGesture(gesture, callback, null) }.getOrDefault(false)
+  }
+
+  private fun performSwipeUp(screenW: Int, screenH: Int) {
+    val path =
+      Path().apply {
+        moveTo(screenW * 0.5f, screenH * 0.68f)
+        lineTo(screenW * 0.5f, screenH * 0.34f)
+      }
+    val stroke = GestureDescription.StrokeDescription(path, 0L, 260L)
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    runCatching { dispatchGesture(gesture, null, null) }
+  }
+
+  private fun performSwipeDown(screenW: Int, screenH: Int) {
+    val path =
+      Path().apply {
+        moveTo(screenW * 0.5f, screenH * 0.34f)
+        lineTo(screenW * 0.5f, screenH * 0.70f)
+      }
+    val stroke = GestureDescription.StrokeDescription(path, 0L, 260L)
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    runCatching { dispatchGesture(gesture, null, null) }
+  }
+
+  private data class CapturedTree(
+    val snapshots: List<UiNodeSnapshot>,
+    val rawNodes: Map<Int, AccessibilityNodeInfo>,
+  )
+
+  private fun captureTree(
+    root: AccessibilityNodeInfo,
+    screenHeight: Int = 0,
+    enhancedCompatibility: Boolean = false,
+  ): CapturedTree {
+    // Always refresh the root snapshot so Chromium/Brave WebViews expose freshly rendered DOM subtrees even when native toolbars exist
+    runCatching { root.refresh() }
+    val snapshots = mutableListOf<UiNodeSnapshot>()
+    val rawMap = mutableMapOf<Int, AccessibilityNodeInfo>()
+    var counter = 0
+    val maxDepthVisibilityBypass = 48
+    val maxNodes = 5_500
+
+    fun traverse(node: AccessibilityNodeInfo, parentId: Int?, depth: Int) {
+      if (counter >= maxNodes) return
+      val rect = Rect()
+      val readOk =
+        runCatching {
+          node.getBoundsInScreen(rect)
+          val visible = node.isVisibleToUser
+          val farOffscreen =
+            screenHeight > 0 &&
+              (rect.bottom < -250 || rect.top > screenHeight + 250)
+          if (!visible && (depth > maxDepthVisibilityBypass || farOffscreen)) return@runCatching false
+
+          val clsName = node.className?.toString()
+          val initialChildCount = node.childCount
+          if (
+            initialChildCount == 0 &&
+              depth in 1..14 &&
+              (clsName?.contains("WebView", ignoreCase = true) == true ||
+                (rect.width() > 300 && rect.height() > 300))
+          ) {
+            runCatching {
+              node.refresh()
+              node.getBoundsInScreen(rect)
+            }
+          }
+
+          val primaryText = node.text?.toString()
+          val descFallback =
+            node.contentDescription?.toString()
+              ?: if (enhancedCompatibility && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                node.hintText?.toString()
+                  ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) node.paneTitle?.toString() else null
+              } else {
+                null
+              }
+
+          val id = counter++
+          snapshots.add(
+            UiNodeSnapshot(
+              id = id,
+              parentId = parentId,
+              viewIdResourceName = node.viewIdResourceName,
+              className = clsName,
+              text = primaryText,
+              contentDescription = descFallback,
+              bounds = NodeBounds(rect.left, rect.top, rect.right, rect.bottom),
+              isClickable = node.isClickable,
+              isVisibleToUser = node.isVisibleToUser,
+              isEnabled = node.isEnabled,
+              depth = depth,
+            ),
+          )
+          rawMap[id] = node
+          val childCount = node.childCount
+          for (i in 0 until childCount) {
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            traverse(child, id, depth + 1)
+          }
+          true
+        }.getOrDefault(false)
+      if (!readOk) return
+    }
+
+    traverse(root, null, 0)
+    return CapturedTree(snapshots, rawMap)
+  }
+}
+}{it.recognizedLineCount} lignes/${'
+        if (lastStartTapTimeMs > 0L) {
+          val ocrShowsGreyOrStep4 =
+            ocrDecision is ScreenDecision.TapProfileLink ||
+              (ocrDecision is ScreenDecision.WaitingForScreen &&
+                (ocrDecision.reason.contains("gris", ignoreCase = true) ||
+                  ocrDecision.reason.contains("Attente du lien profil Instagram", ignoreCase = true)))
+          if (ocrShowsGreyOrStep4) {
+            hasConfirmedStartGreyOrStep4 = true
+          }
+        }
+        if (ocrDecision is ScreenDecision.TapFollowButton && !isOnPrSocial) {
+          hasEnteredInstagramForTask = true
+          if (firstEnteredInstagramMs == 0L) {
+            firstEnteredInstagramMs = System.currentTimeMillis()
+          }
+        }
+        val blockPrematureOcrFollowVerified =
+          ocrDecision is ScreenDecision.FollowVerified &&
+            (isOnPrSocial ||
+              (treeDecision is ScreenDecision.TapFollowButton && lastFollowTapTimeMs == 0L) ||
+              (lastLinkTapTimeMs == 0L && pkg !in AutomationConfig.INSTAGRAM_PACKAGES && !isBrowserOnIg))
+        val ocrBlocksStaleStart =
+          treeDecision is ScreenDecision.TapStartTask &&
+            ocrDecision is ScreenDecision.WaitingForScreen &&
+            (ocrDecision.reason.contains("gris", ignoreCase = true) ||
+              ocrDecision.reason.contains("rebours", ignoreCase = true) ||
+              ocrDecision.reason.contains("Transition", ignoreCase = true))
+        val treeBlocksStaleStart =
+          ocrDecision is ScreenDecision.TapStartTask &&
+            (treeDecision is ScreenDecision.TapProfileLink ||
+              NodeCalibrator.hasActiveStep4Markers(captured.snapshots) ||
+              (treeDecision is ScreenDecision.WaitingForScreen &&
+                (treeDecision.reason.contains("gris", ignoreCase = true) ||
+                  treeDecision.reason.contains("rebours", ignoreCase = true))))
+        val ocrBlocksStaleVerify =
+          treeDecision is ScreenDecision.TapVerifySubscription &&
+            ocrDecision is ScreenDecision.WaitingForScreen &&
+            ocrDecision.reason.contains("gris", ignoreCase = true)
+        val treeBlocksStaleVerify =
+          ocrDecision is ScreenDecision.TapVerifySubscription &&
+            treeDecision is ScreenDecision.WaitingForScreen &&
+            treeDecision.reason.contains("gris", ignoreCase = true)
+        val ocrBlocksStaleSelect =
+          treeDecision is ScreenDecision.TapSubscriptionTask &&
+            ocrDecision is ScreenDecision.WaitingForScreen &&
+            (ocrDecision.reason.contains("Tâche en cours", ignoreCase = true) ||
+              ocrDecision.reason.contains("gris", ignoreCase = true) ||
+              ocrDecision.reason.contains("rebours", ignoreCase = true) ||
+              ocrDecision.reason.contains("Transition", ignoreCase = true))
+        val treeActiveBanner =
+          NodeCalibrator.inspectActiveTaskBanner(captured.snapshots, screenH)
+        val treeBlocksStaleSelect =
+          ocrDecision is ScreenDecision.TapSubscriptionTask &&
+            ((treeActiveBanner.hasBanner && !treeActiveBanner.isNonInstagram) ||
+              treeDecision is ScreenDecision.TapResumeActiveTask ||
+              (treeDecision is ScreenDecision.WaitingForScreen &&
+                treeDecision.reason.contains("Tâche en cours", ignoreCase = true)))
+        when {
+          blockPrematureOcrFollowVerified -> {
+            finalDecision = treeDecision
+          }
+          ocrBlocksStaleStart -> {
+            finalDecision = ocrDecision
+          }
+          treeBlocksStaleStart -> {
+            finalDecision = treeDecision
+          }
+          ocrBlocksStaleVerify -> {
+            finalDecision = ocrDecision
+          }
+          treeBlocksStaleVerify -> {
+            finalDecision = treeDecision
+          }
+          ocrBlocksStaleSelect -> {
+            finalDecision = ocrDecision
+          }
+          treeBlocksStaleSelect -> {
+            finalDecision = treeDecision
+          }
+          isHighSpecificityDecision(ocrDecision) -> {
+            finalDecision =
+              when {
+                ocrDecision is ScreenDecision.TapStartTask &&
+                  treeDecision is ScreenDecision.TapStartTask ->
+                  ocrDecision.copy(
+                    targetHandle = treeDecision.targetHandle ?: ocrDecision.targetHandle,
+                    rewardUsd = treeDecision.rewardUsd ?: ocrDecision.rewardUsd,
+                  )
+                ocrDecision is ScreenDecision.TapProfileLink &&
+                  treeDecision is ScreenDecision.TapProfileLink ->
+                  ocrDecision.copy(
+                    targetHandle = treeDecision.targetHandle ?: ocrDecision.targetHandle,
+                    rewardUsd = treeDecision.rewardUsd ?: ocrDecision.rewardUsd,
+                  )
+                ocrDecision is ScreenDecision.WaitAndTapNextTask &&
+                  treeDecision is ScreenDecision.WaitAndTapNextTask ->
+                  ocrDecision.copy(
+                    isConfirmedVerification =
+                      ocrDecision.isConfirmedVerification || treeDecision.isConfirmedVerification,
+                  )
+                ocrDecision is ScreenDecision.TapVerifySubscription &&
+                  treeDecision is ScreenDecision.TapVerifySubscription ->
+                  ocrDecision.copy(
+                    isTooFastRetry = ocrDecision.isTooFastRetry || treeDecision.isTooFastRetry,
+                  )
+                else -> ocrDecision
+              }
+          }
+          isHighSpecificityDecision(treeDecision) -> {
+            finalDecision = treeDecision
+          }
+          treeDecision is ScreenDecision.WaitingForScreen &&
+            !(isBrowserOnIg && ocrDecision is ScreenDecision.NavigateToTasksUrl) -> {
+            finalDecision = ocrDecision
+          }
+          ocrDecision is ScreenDecision.TapResumeActiveTask -> {
+            finalDecision = ocrDecision
+          }
+          ocrDecision is ScreenDecision.TapSubscriptionTask -> {
+            finalDecision = ocrDecision
+          }
+        }
+      }
+    }
+
+    // Startup sync: lock onto the real on-screen event on first concrete detection after Start/Resume
+    if (!initialStageSynced) {
+      when {
+        pkg in AutomationConfig.INSTAGRAM_PACKAGES || isBrowserOnIg -> {
+          currentEventStage = TaskEventStage.FOLLOW_PROFILE
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapVerifySubscription -> {
+          currentEventStage = TaskEventStage.VERIFY_SUBSCRIPTION
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.WaitAndTapNextTask -> {
+          currentEventStage = TaskEventStage.POST_VERIFY_AND_NEXT
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapProfileLink -> {
+          currentEventStage = TaskEventStage.OPEN_PROFILE_LINK
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapStartTask ||
+          (finalDecision is ScreenDecision.WaitingForScreen &&
+            (finalDecision.reason.contains("gris", ignoreCase = true) ||
+              finalDecision.reason.contains("rebours", ignoreCase = true))) -> {
+          currentEventStage = TaskEventStage.START_TASK
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapResumeActiveTask -> {
+          currentEventStage = TaskEventStage.SELECT_TASK
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapSubscriptionTask -> {
+          currentEventStage = TaskEventStage.SELECT_TASK
+          initialStageSynced = true
+        }
+      }
+    } else {
+      // Closed-gate pre-action promotions (only forward along the pipeline)
+      when {
+        currentEventStage == TaskEventStage.SELECT_TASK &&
+          finalDecision is ScreenDecision.TapStartTask ->
+          advanceEventStage(TaskEventStage.START_TASK)
+        currentEventStage == TaskEventStage.SELECT_TASK &&
+          finalDecision is ScreenDecision.TapProfileLink ->
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+        currentEventStage == TaskEventStage.START_TASK &&
+          finalDecision is ScreenDecision.TapProfileLink ->
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+        currentEventStage == TaskEventStage.OPEN_PROFILE_LINK &&
+          (finalDecision is ScreenDecision.TapFollowButton || finalDecision is ScreenDecision.FollowVerified) ->
+          advanceEventStage(TaskEventStage.FOLLOW_PROFILE)
+        currentEventStage == TaskEventStage.VERIFY_SUBSCRIPTION &&
+          finalDecision is ScreenDecision.WaitAndTapNextTask ->
+          advanceEventStage(TaskEventStage.POST_VERIFY_AND_NEXT)
+        currentEventStage == TaskEventStage.POST_VERIFY_AND_NEXT &&
+          finalDecision is ScreenDecision.TapVerifySubscription ->
+          advanceEventStage(TaskEventStage.VERIFY_SUBSCRIPTION)
+      }
+    }
+
+    val decisionReadyNs = System.nanoTime()
+    val currentKind = decisionKindKey(finalDecision)
+    val isActionable = finalDecision !is ScreenDecision.WaitingForScreen
+    if (isActionable && currentKind == lastDecisionKind) {
+      val baseSameCooldown =
+        when (currentKind) {
+          "start" -> maxOf(1_500L, perf.sameActionDebounceMs)
+          "verify" -> maxOf(2_600L, perf.sameActionDebounceMs)
+          "sub", "resume", "wait_next", "skip_next" -> maxOf(1_400L, perf.sameActionDebounceMs)
+          "keep", "dismiss", "cancel_unfollow", "dismiss_ig_popup", "dismiss_browser_banner", "ig_unavailable" -> maxOf(1_200L, perf.sameActionDebounceMs)
+          else -> perf.sameActionDebounceMs
+        }
+      val sameCooldown =
+        baseSameCooldown +
+          if (state.humanModeEnabled) nextActionJitterMs else 0L
+      if (System.currentTimeMillis() - lastActionTimeMs < sameCooldown) {
+        return
+      }
+    }
+
+    fun executeActionClick(
+      snapshot: UiNodeSnapshot,
+      tapX: Int,
+      tapY: Int,
+      rawNodes: Map<Int, AccessibilityNodeInfo> = captured.rawNodes,
+      allowDodgeRight: Boolean = true,
+    ): Boolean {
+      val tapped =
+        performCalibratedClick(
+          rawNodes = rawNodes,
+          snapshot = snapshot,
+          tapX = tapX,
+          tapY = tapY,
+          screenW = screenW,
+          screenH = screenH,
+          allowDodgeRight = allowDodgeRight,
+        )
+      if (tapped) {
+        lastStageProgressMs = System.currentTimeMillis()
+        val latencyMs = ((System.nanoTime() - decisionReadyNs) / 1_000_000L).coerceAtLeast(1L)
+        AutomationCoordinator.updateReactionLatency(latencyMs)
+      }
+      return tapped
+    }
+
+    if (now < confirmingBrokenTaskCancellationUntilMs && isOnPrSocial && pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+      val confirmCancelBtn = NodeCalibrator.findConfirmCancelTaskButton(captured.snapshots, screenW, screenH)
+      if (confirmCancelBtn != null) {
+        val confirmed = executeActionClick(confirmCancelBtn, confirmCancelBtn.bounds.centerX, confirmCancelBtn.bounds.centerY)
+        if (confirmed) {
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 900L
+          lastDecisionKind = "skip_next"
+          lastActionTimeMs = System.currentTimeMillis()
+          AutomationCoordinator.log(LogLevel.INFO, "✓ Annulation de la tâche bloquée confirmée")
+          return
+        }
+      }
+      if (!NodeCalibrator.hasCancelConfirmationMarkers(captured.snapshots) &&
+        (confirmingBrokenTaskCancellationUntilMs - now) < 5_500L
+      ) {
+        confirmingBrokenTaskCancellationUntilMs = 0L
+      }
+    }
+
+    if (brokenLinkRecoveryPending && isOnPrSocial && pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+      val brokenBtn = NodeCalibrator.findBrokenLinkButton(captured.snapshots, screenW, screenH)
+      if (brokenBtn != null) {
+        val clickedBroken = executeActionClick(brokenBtn, brokenBtn.bounds.centerX, brokenBtn.bounds.centerY)
+        if (clickedBroken) {
+          AutomationCoordinator.recordSkippedFullTask()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 900L
+          lastDecisionKind = "skip_next"
+          lastActionTimeMs = System.currentTimeMillis()
+          AutomationCoordinator.log(LogLevel.WARNING, "⏭ Lien Instagram invalide/bloqué — signalement automatique")
+          return
+        }
+      }
+      if (sameTaskReopenCycles >= 3) {
+        val cancelBtn = NodeCalibrator.findCancelTaskButton(captured.snapshots, screenW, screenH)
+        if (cancelBtn != null) {
+          val clickedCancel = executeActionClick(cancelBtn, cancelBtn.bounds.centerX, cancelBtn.bounds.centerY)
+          if (clickedCancel) {
+            val clickedAt = System.currentTimeMillis()
+            AutomationCoordinator.recordSkippedFullTask()
+            AutomationCoordinator.setHasFollowedCurrentTask(false)
+            resetPerTaskState()
+            confirmingBrokenTaskCancellationUntilMs = clickedAt + 7_500L
+            nextTaskSettlingUntilMs = clickedAt + 700L
+            lastDecisionKind = "skip_next"
+            lastActionTimeMs = clickedAt
+            AutomationCoordinator.log(LogLevel.WARNING, "⏭ Tâche bloquée annulée — passage à la suivante")
+            return
+          }
+        }
+      }
+      val elapsedSinceRequest = now - brokenLinkRecoveryRequestedAtMs
+      if (!NodeCalibrator.hasActiveStep4Markers(captured.snapshots) && elapsedSinceRequest > 5_500L) {
+        brokenLinkRecoveryPending = false
+      }
+    }
+
+    when (finalDecision) {
+      is ScreenDecision.NavigateToTasksUrl -> {
+        if (now < awaitingInstagramUntilMs || isOnPrSocial) {
+          return
+        }
+        waitingReasonCount = 0
+        if (now - lastUrlNavigateTimeMs < 9_000L) return
+        AutomationCoordinator.updatePhase(AutomationPhase.OPENING_CHROME)
+        launchBrowserToTasksUrl()
+        lastDecisionKind = currentKind
+        lastActionTimeMs = System.currentTimeMillis()
+      }
+
+      is ScreenDecision.TapSubscriptionTask -> {
+        AutomationCoordinator.updatePhase(AutomationPhase.SELECTING_TASK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          resetPerTaskState()
+          AutomationCoordinator.clearPendingReward()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          advanceEventStage(TaskEventStage.START_TASK)
+          modalOpeningSettlingUntilMs = clickedAt + 420L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.INFO, "→ Tâche IG sélectionnée")
+        }
+      }
+
+      is ScreenDecision.TapResumeActiveTask -> {
+        AutomationCoordinator.updatePhase(AutomationPhase.SELECTING_TASK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          modalOpeningSettlingUntilMs = clickedAt + 420L
+          if (state.hasFollowedCurrentTask && hasEnteredInstagramForTask) {
+            initialStageSynced = true
+            advanceEventStage(TaskEventStage.VERIFY_SUBSCRIPTION)
+          } else {
+            // Resumed modal may open at Step 3 (Commencer) or Step 4 (Link) — sync dynamically on next frame
+            initialStageSynced = false
+            advanceEventStage(TaskEventStage.SELECT_TASK)
+          }
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.INFO, "→ Reprise « Tâche en cours » (Continuer)")
+        }
+      }
+
+      is ScreenDecision.TapStartTask -> {
+        if (lastStartTapTimeMs > 0L) {
+          val sinceStartMs = now - lastStartTapTimeMs
+          if (NodeCalibrator.hasActiveStep4Markers(captured.snapshots)) {
+            hasConfirmedStartGreyOrStep4 = true
+            AutomationCoordinator.updateTelemetry("Tâche en cours — attente du lien www.instagram.com…")
+            return
+          }
+          if (hasConfirmedStartGreyOrStep4 && sinceStartMs < 15_000L) {
+            AutomationCoordinator.updateTelemetry("« Commencer » cliqué/gris — attente du lien www.instagram.com…")
+            return
+          }
+          if (sinceStartMs < 6_500L) {
+            AutomationCoordinator.updateTelemetry("Attente validation « Commencer » (${(sinceStartMs / 1_000L) + 1}s)…")
+            return
+          }
+        }
+        AutomationCoordinator.updatePhase(AutomationPhase.STARTING_TASK, finalDecision.targetHandle)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          resetPerTaskState()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          AutomationCoordinator.setPendingRewardUsd(finalDecision.rewardUsd, resetPrevious = true)
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          advanceEventStage(TaskEventStage.START_TASK)
+          lastStartTapTimeMs = clickedAt
+          awaitingProfileLinkAfterStart = true
+          hasConfirmedStartGreyOrStep4 = false
+          CalibrationCache.recordStart(finalDecision.tapX, finalDecision.tapY)
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          val handleInfo = finalDecision.targetHandle?.let { " $it" }.orEmpty()
+          val rewardInfo = finalDecision.rewardUsd?.let { String.format(java.util.Locale.US, " ($%.4f)", it) }.orEmpty()
+          AutomationCoordinator.log(LogLevel.INFO, "→ Clic « Commencer »$handleInfo$rewardInfo")
+        }
+      }
+
+      is ScreenDecision.TapProfileLink -> {
+        waitingReasonCount = 0
+        followReturnAttempts = 0
+        val minLinkWait =
+          if (!hasLeftBrowserAfterLinkTap && lastLinkTapTimeMs > 0L) {
+            maxOf(4_500L, perf.sameActionDebounceMs * 6L)
+          } else {
+            maxOf(2_400L, perf.sameActionDebounceMs * 4L)
+          }
+        if (now - lastLinkTapTimeMs < minLinkWait) return
+        val taskKey = finalDecision.targetHandle ?: state.activeTargetHandle ?: "${finalDecision.tapY}"
+        if (lastTargetTaskKey != taskKey) {
+          sameTaskReopenCycles = 0
+          lastTargetTaskKey = taskKey
+        }
+        AutomationCoordinator.setPendingRewardUsd(finalDecision.rewardUsd, resetPrevious = false)
+        AutomationCoordinator.updatePhase(
+          AutomationPhase.OPENING_PROFILE_LINK,
+          finalDecision.targetHandle ?: state.activeTargetHandle,
+        )
+        val tapped =
+          executeActionClick(
+            snapshot = finalDecision.node,
+            tapX = finalDecision.tapX,
+            tapY = finalDecision.tapY,
+            allowDodgeRight = false,
+          )
+        if (tapped) {
+          CalibrationCache.recordProfileLink(finalDecision.tapX, finalDecision.tapY)
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          hasLeftBrowserAfterLinkTap = false
+          awaitingProfileLinkAfterStart = false
+          hasConfirmedStartGreyOrStep4 = true
+          lastLinkTapTimeMs = clickedAt
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          awaitingInstagramUntilMs = clickedAt + 12_000L
+          val handleInfo = (finalDecision.targetHandle ?: state.activeTargetHandle)?.let { " $it" }.orEmpty()
+          AutomationCoordinator.log(LogLevel.INFO, "→ Ouverture du profil$handleInfo")
+        }
+      }
+
+      is ScreenDecision.TapOpenInInstagramPrompt -> {
+        waitingReasonCount = 0
+        val minPromptWait = maxOf(900L, perf.sameActionDebounceMs * 2L)
+        if (now - lastPromptTapTimeMs < minPromptWait) return
+        AutomationCoordinator.updatePhase(AutomationPhase.OPENING_PROFILE_LINK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          lastPromptTapTimeMs = clickedAt
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          awaitingInstagramUntilMs = clickedAt + 12_000L
+          AutomationCoordinator.log(LogLevel.INFO, "→ Ouverture dans ${finalDecision.promptLabel}")
+        }
+      }
+
+      is ScreenDecision.TapFollowButton -> {
+        waitingReasonCount = 0
+        awaitingInstagramUntilMs = 0L
+        hasLeftBrowserAfterLinkTap = true
+        hasEnteredInstagramForTask = true
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
+        awaitingProfileLinkAfterStart = false
+        preFollowedConfirmStreak = 0
+
+        val elapsedInIg = now - firstEnteredInstagramMs
+        val expectedHandle = state.activeTargetHandle?.trim()?.removePrefix("@")?.lowercase()
+        val visibleHandle = NodeCalibrator.detectVisibleInstagramHandle(captured.snapshots, screenW, screenH)
+        val expectedHandleVisible =
+          expectedHandle == null ||
+            NodeCalibrator.containsExpectedInstagramHandle(captured.snapshots, expectedHandle, screenH)
+
+        // Reopen at most ONCE if an obviously stale previous profile stayed on screen; never loop endlessly (handles may have been renamed).
+        if (expectedHandle != null &&
+          !expectedHandleVisible &&
+          visibleHandle != null &&
+          visibleHandle != expectedHandle &&
+          !visibleHandle.contains(expectedHandle) &&
+          !expectedHandle.contains(visibleHandle) &&
+          followLinkReopenCount < 1
+        ) {
+          instagramProfileReadyAtMs = 0L
+          if (elapsedInIg >= 3_500L) {
+            followLinkReopenCount++
+            sameTaskReopenCycles++
+            hasEnteredInstagramForTask = false
+            firstEnteredInstagramMs = 0L
+            lastFollowTapTimeMs = 0L
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Ancien profil affiché (@$visibleHandle) — réouverture du lien…")
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            bringBrowserToFront(state.preferredBrowserPackage)
+            return
+          }
+          AutomationCoordinator.updateTelemetry("Redirection vers @$expectedHandle en cours…")
+          return
+        }
+
+        val hasProfileStructure =
+          finalDecision.node.className == "color.InstagramFollow" ||
+            NodeCalibrator.hasInstagramProfileStructure(captured.snapshots, screenH) ||
+            expectedHandleVisible ||
+            isBrowserOnIg
+
+        val looksLikeFeedScreen =
+          expectedHandle != null &&
+            !expectedHandleVisible &&
+            NodeCalibrator.looksLikeInstagramFeedScreen(captured.snapshots, screenH)
+
+        if (looksLikeFeedScreen || (!hasProfileStructure && elapsedInIg >= 5_500L)) {
+          if (followLinkReopenCount < 1) {
+            followLinkReopenCount++
+            sameTaskReopenCycles++
+            hasEnteredInstagramForTask = false
+            firstEnteredInstagramMs = 0L
+            instagramProfileReadyAtMs = 0L
+            lastFollowTapTimeMs = 0L
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Fil d'actualité / hors profil détecté — réouverture du lien…")
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            bringBrowserToFront(state.preferredBrowserPackage)
+            return
+          }
+          AutomationCoordinator.updateTelemetry("Attente du profil @$expectedHandle…")
+          return
+        }
+
+        if (!hasProfileStructure && elapsedInIg < 4_500L) {
+          instagramProfileReadyAtMs = 0L
+          AutomationCoordinator.updateTelemetry("Chargement du profil Instagram…")
+          return
+        }
+
+        if (expectedHandle != null && !expectedHandleVisible && elapsedInIg < 2_200L) {
+          AutomationCoordinator.updateTelemetry("Attente affichage de @$expectedHandle…")
+          return
+        }
+
+        if (instagramProfileReadyAtMs == 0L) {
+          instagramProfileReadyAtMs = now
+        }
+        val settleSinceReady = now - instagramProfileReadyAtMs
+        if (settleSinceReady < 480L) {
+          AutomationCoordinator.updateTelemetry("Stabilisation du profil Instagram…")
+          return
+        }
+
+        if (followTapAttempts >= 4) {
+          sameTaskReopenCycles++
+          followTapAttempts = 0
+          hasEnteredInstagramForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          lastFollowTapTimeMs = 0L
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ « Suivre » bloqué 3× — signalement lien cassé…")
+          } else {
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ « Suivre » sans réaction — réouverture du profil…")
+          }
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          return
+        }
+
+        val minFollowWait = maxOf(3_200L, perf.sameActionDebounceMs * 4L)
+        if (lastFollowTapTimeMs > 0L && now - lastFollowTapTimeMs < minFollowWait) return
+        AutomationCoordinator.updatePhase(AutomationPhase.FOLLOWING_PROFILE)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          followTapAttempts++
+          CalibrationCache.recordFollow(finalDecision.tapX, finalDecision.tapY)
+          lastFollowTapTimeMs = System.currentTimeMillis()
+          lastFollowTapY = finalDecision.tapY
+          lastDecisionKind = currentKind
+          lastActionTimeMs = lastFollowTapTimeMs
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(
+            LogLevel.INFO,
+            if (followTapAttempts > 1) "→ Nouvel essai sur « Suivre » (#$followTapAttempts)"
+            else "→ Clic sur « Suivre »",
+          )
+        }
+      }
+
+      is ScreenDecision.FollowVerified -> {
+        // Safety guard: never treat pr.social or a pre-link state as followed!
+        if ((isOnPrSocial && pkg !in AutomationConfig.INSTAGRAM_PACKAGES) ||
+          (!hasEnteredInstagramForTask && pkg !in AutomationConfig.INSTAGRAM_PACKAGES)
+        ) {
+          preFollowedConfirmStreak = 0
+          AutomationCoordinator.updateTelemetry("Attente ouverture du profil Instagram…")
+          return
+        }
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
+        val elapsedInIg = now - firstEnteredInstagramMs
+        val expectedHandle = state.activeTargetHandle?.trim()?.removePrefix("@")?.lowercase()
+        val visibleHandle = NodeCalibrator.detectVisibleInstagramHandle(captured.snapshots, screenW, screenH)
+        val expectedHandleVisible =
+          expectedHandle == null ||
+            NodeCalibrator.containsExpectedInstagramHandle(captured.snapshots, expectedHandle, screenH)
+
+        if (expectedHandle != null &&
+          !expectedHandleVisible &&
+          visibleHandle != null &&
+          visibleHandle != expectedHandle &&
+          !visibleHandle.contains(expectedHandle) &&
+          !expectedHandle.contains(visibleHandle) &&
+          followLinkReopenCount < 1
+        ) {
+          preFollowedConfirmStreak = 0
+          if (elapsedInIg >= 3_800L) {
+            followLinkReopenCount++
+            sameTaskReopenCycles++
+            hasEnteredInstagramForTask = false
+            firstEnteredInstagramMs = 0L
+            instagramProfileReadyAtMs = 0L
+            lastFollowTapTimeMs = 0L
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Profil Instagram incorrect (@$visibleHandle) — réouverture du lien…")
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            bringBrowserToFront(state.preferredBrowserPackage)
+            return
+          }
+          AutomationCoordinator.updateTelemetry("Attente redirection vers @$expectedHandle…")
+          return
+        }
+
+        // If Follow was NOT tapped by us during this task, guard against stale previous IG profile screens
+        // or premature matches before the target profile actually finishes loading.
+        if (lastFollowTapTimeMs == 0L) {
+          if (lastLinkTapTimeMs == 0L && pkg !in AutomationConfig.INSTAGRAM_PACKAGES && !isBrowserOnIg) {
+            preFollowedConfirmStreak = 0
+            AutomationCoordinator.updateTelemetry("Attente ouverture du lien Instagram…")
+            return
+          }
+          val hasProfileLoaded =
+            NodeCalibrator.hasInstagramProfileStructure(captured.snapshots, screenH) ||
+              expectedHandleVisible ||
+              isBrowserOnIg
+          if (!hasProfileLoaded && elapsedInIg < 6_000L) {
+            preFollowedConfirmStreak = 0
+            AutomationCoordinator.updateTelemetry("Chargement du profil Instagram…")
+            return
+          }
+          preFollowedConfirmStreak++
+          val elapsedSinceLink = if (lastLinkTapTimeMs > 0L) now - lastLinkTapTimeMs else elapsedInIg
+          val minIgWait = if (expectedHandle != null && !expectedHandleVisible) 4_800L else 4_200L
+          val minStreak = if (expectedHandle != null && !expectedHandleVisible) 5 else 4
+          if (preFollowedConfirmStreak < minStreak || elapsedInIg < minIgWait || elapsedSinceLink < 4_200L) {
+            val remSec = ((maxOf(minIgWait - elapsedInIg, 4_200L - elapsedSinceLink)).coerceAtLeast(0L) / 1000L) + 1L
+            AutomationCoordinator.updateTelemetry("Vérification du profil sur Instagram (${remSec}s)…")
+            return
+          }
+        }
+        waitingReasonCount = 0
+        awaitingInstagramUntilMs = 0L
+        awaitingProfileLinkAfterStart = false
+        followReturnAttempts = 0
+        AutomationCoordinator.setHasFollowedCurrentTask(true)
+        AutomationCoordinator.updatePhase(AutomationPhase.VERIFYING_FOLLOWED)
+        AutomationCoordinator.log(LogLevel.SUCCESS, "✓ Suivi confirmé (${finalDecision.matchedLabel})")
+
+        // Keep Instagram in foreground long enough after tapping Follow so the follow request completes cleanly
+        val minFollowDwell =
+          if (lastFollowTapTimeMs > 0L) {
+            val targetAt = lastFollowTapTimeMs + maxOf(1_500L, perf.postVerifyFollowDelayMs * 4L)
+            (targetAt - System.currentTimeMillis()).coerceAtLeast(perf.postVerifyFollowDelayMs)
+          } else {
+            perf.postVerifyFollowDelayMs
+          }
+        var dwellRemaining = minFollowDwell
+        while (dwellRemaining > 0L) {
+          lastTickHeartbeatMs = System.currentTimeMillis()
+          lastStageProgressMs = lastTickHeartbeatMs
+          val cur = AutomationCoordinator.state.value
+          if (!cur.isRunning || cur.isPaused) return
+          val step = minOf(250L, dwellRemaining)
+          delay(step)
+          dwellRemaining -= step
+        }
+
+        // Close Event 4 (FOLLOW_PROFILE) definitively and open Event 5 (RETURN_TO_BROWSER)
+        initialStageSynced = true
+        advanceEventStage(TaskEventStage.RETURN_TO_BROWSER)
+        triggerReturnToBrowserFromStage5(state, pkg, screenW, screenH, perf, workDispatcher)
+        lastDecisionKind = currentKind
+        lastActionTimeMs = System.currentTimeMillis()
+      }
+
+      is ScreenDecision.TapRecentsBrowserCard -> {
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          returningViaRecentsUntilMs = 0L
+          recentsSwitchAttempts = 0
+          returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(350L, perf.returnSettlementMs * 2L)
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          AutomationCoordinator.log(LogLevel.INFO, "→ Retour sur ${finalDecision.browserName}")
+        }
+      }
+
+      is ScreenDecision.TapVerifySubscription -> {
+        // Safety guard: never click Verify unless Instagram profile follow genuinely happened!
+        val actuallyVisitedIg = hasEnteredInstagramForTask &&
+          (lastLinkTapTimeMs > 0L || lastFollowTapTimeMs > 0L || state.hasFollowedCurrentTask)
+        if (!state.hasFollowedCurrentTask || awaitingProfileLinkAfterStart || !actuallyVisitedIg) {
+          tooFastDetectedAtMs = 0L
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          hasEnteredInstagramForTask = false
+          preFollowedConfirmStreak = 0
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          AutomationCoordinator.updateTelemetry(
+            if (awaitingProfileLinkAfterStart) {
+              "Attente du clic sur www.instagram.com avant vérification…"
+            } else {
+              "Suivi non effectué — ouverture du lien Instagram requise…"
+            },
+          )
+          return
+        }
+        waitingReasonCount = 0
+        followReturnAttempts = 0
+
+        if (finalDecision.isTooFastRetry) {
+          if (tooFastRetryCount >= 4 || verifyTapRetries >= 7) {
+            sameTaskReopenCycles++
+            AutomationCoordinator.log(
+              LogLevel.WARNING,
+              if (sameTaskReopenCycles >= 3) "⚠ « Revérifier » bloqué — signalement lien cassé…"
+              else "⚠ « Revérifier » épuisé — réouverture du profil Instagram…",
+            )
+            AutomationCoordinator.setHasFollowedCurrentTask(false)
+            hasEnteredInstagramForTask = false
+            hasLeftBrowserAfterLinkTap = false
+            hasClickedVerifyForTask = false
+            firstEnteredInstagramMs = 0L
+            instagramProfileReadyAtMs = 0L
+            followTapAttempts = 0
+            followReturnAttempts = 0
+            preFollowedConfirmStreak = 0
+            lastFollowTapTimeMs = 0L
+            verifyTapRetries = 0
+            tooFastDetectedAtMs = 0L
+            tooFastRetryCount = 0
+            if (sameTaskReopenCycles >= 3) {
+              brokenLinkRecoveryPending = true
+              brokenLinkRecoveryRequestedAtMs = now
+            }
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            return
+          }
+          if (tooFastDetectedAtMs == 0L) {
+            tooFastDetectedAtMs = now
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ « Un peu trop vite » détecté — pause avant « Revérifier »")
+          }
+          val requiredWaitMs = 5_500L + (tooFastRetryCount * 2_000L)
+          val waitedMs = now - tooFastDetectedAtMs
+          if (waitedMs < requiredWaitMs) {
+            val remSec = ((requiredWaitMs - waitedMs) / 1000L) + 1L
+            AutomationCoordinator.updateTelemetry("« Un peu trop vite » — « Revérifier » dans ${remSec}s…")
+            return
+          }
+        } else {
+          tooFastDetectedAtMs = 0L
+          if (verifyTapRetries == 0 && lastLinkTapTimeMs > 0L) {
+            val elapsedSinceLink = now - lastLinkTapTimeMs
+            val minTotalBeforeVerifyMs = 6_200L
+            if (elapsedSinceLink < minTotalBeforeVerifyMs) {
+              val remSec = ((minTotalBeforeVerifyMs - elapsedSinceLink) / 1000L) + 1L
+              AutomationCoordinator.updateTelemetry("Attente anti « trop vite » (${remSec}s)…")
+              return
+            }
+          }
+        }
+
+        if (verifyTapRetries >= 7) {
+          sameTaskReopenCycles++
+          AutomationCoordinator.log(
+            LogLevel.WARNING,
+            if (sameTaskReopenCycles >= 3) "⚠ Vérification bloquée — signalement lien cassé…"
+            else "⚠ Vérification bloquée — reprise du lien Instagram",
+          )
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          hasEnteredInstagramForTask = false
+          hasLeftBrowserAfterLinkTap = false
+          hasClickedVerifyForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          followTapAttempts = 0
+          followReturnAttempts = 0
+          preFollowedConfirmStreak = 0
+          lastFollowTapTimeMs = 0L
+          verifyTapRetries = 0
+          tooFastDetectedAtMs = 0L
+          tooFastRetryCount = 0
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+          }
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          return
+        }
+        if (AutomationCoordinator.state.value.pendingRewardUsd <= 0.0) {
+          AutomationCoordinator.setPendingRewardUsd(
+            NodeCalibrator.extractRewardUsd(captured.snapshots, screenH),
+            resetPrevious = false,
+          )
+        }
+        AutomationCoordinator.updatePhase(AutomationPhase.VERIFYING_SUBSCRIPTION)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          verifyTapRetries++
+          if (finalDecision.isTooFastRetry) {
+            tooFastRetryCount++
+            tooFastDetectedAtMs = 0L
+          }
+          hasClickedVerifyForTask = true
+          CalibrationCache.recordVerify(finalDecision.tapX, finalDecision.tapY)
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(
+            LogLevel.INFO,
+            if (finalDecision.isTooFastRetry) "→ Clic « Revérifier » (#$tooFastRetryCount)"
+            else "→ Clic « Vérifier mon abonnement »",
+          )
+        }
+      }
+
+      is ScreenDecision.WaitAndTapNextTask -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.updatePhase(AutomationPhase.WAITING_POST_VERIFY)
+        var remaining = AutomationConfig.POST_VERIFY_WAIT_MS
+        while (remaining > 0L) {
+          lastTickHeartbeatMs = System.currentTimeMillis()
+          lastStageProgressMs = lastTickHeartbeatMs
+          val cur = AutomationCoordinator.state.value
+          if (!cur.isRunning) return
+          if (!cur.isPaused) {
+            AutomationCoordinator.updatePostVerifyRemaining(remaining)
+            delay(250L)
+            remaining -= 250L
+          } else {
+            delay(350L)
+          }
+        }
+        AutomationCoordinator.updatePostVerifyRemaining(0L)
+
+        var nextTapX = finalDecision.tapX
+        var nextTapY = finalDecision.tapY
+        var nextNode = finalDecision.node
+        var nextRawNodes = captured.rawNodes
+
+        var freshRoot = findTargetWindowRoot()
+        if (freshRoot == null) {
+          delay(450L)
+          freshRoot = findTargetWindowRoot()
+        }
+        val freshCaptured = freshRoot?.let { captureTree(it, screenHeight = screenH, enhancedCompatibility = !state.effectiveOcrEnabled) }
+        val freshTreeDecision =
+          freshCaptured?.let {
+            NodeCalibrator.analyzeScreen(
+              packageName = freshRoot.packageName?.toString().orEmpty(),
+              nodes = it.snapshots,
+              screenWidth = screenW,
+              screenHeight = screenH,
+              hasFollowedCurrentTask = true,
+              preferInstagramLite = preferIgLite,
+              expectedStage = TaskEventStage.POST_VERIFY_AND_NEXT,
+              knownOwnCompteHandle = ownAccountHandle,
+            )
+          }
+
+        var freshOcrDecision: ScreenDecision? = null
+        if (freshTreeDecision is ScreenDecision.WaitAndTapNextTask) {
+          nextTapX = freshTreeDecision.tapX
+          nextTapY = freshTreeDecision.tapY
+          nextNode = freshTreeDecision.node
+          nextRawNodes = freshCaptured.rawNodes
+        } else if (
+          freshTreeDecision !is ScreenDecision.TapNextTaskImmediate &&
+            freshTreeDecision !is ScreenDecision.TapVerifySubscription &&
+            state.effectiveOcrEnabled &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        ) {
+          lastScreenshotTimeMs = System.currentTimeMillis()
+          val freshOcr =
+            withTimeoutOrNull(4_500L) {
+              ocrRecognizer.captureAndAnalyze(
+                service = this@TaskPilotAccessibilityService,
+                packageName = freshRoot?.packageName?.toString().orEmpty(),
+                screenWidth = screenW,
+                screenHeight = screenH,
+                hasFollowedCurrentTask = true,
+                preferInstagramLite = preferIgLite,
+                recentlyTappedFollow = false,
+                isOnPrSocialHint = true,
+                ignoreOverlayRect = overlay?.getOverlayBounds(),
+                expectedStage = TaskEventStage.POST_VERIFY_AND_NEXT,
+                knownOwnCompteHandle = ownAccountHandle,
+              )
+            }
+          freshOcrDecision = freshOcr?.decision
+          if (freshOcrDecision is ScreenDecision.WaitAndTapNextTask) {
+            nextTapX = freshOcrDecision.tapX
+            nextTapY = freshOcrDecision.tapY
+            nextNode = freshOcrDecision.node
+          }
+        }
+
+        // If verification reverted back to "Vérifier mon abonnement", reopen Event 6 and retry instead of counting or skipping
+        if (freshTreeDecision is ScreenDecision.TapVerifySubscription ||
+          freshOcrDecision is ScreenDecision.TapVerifySubscription
+        ) {
+          advanceEventStage(TaskEventStage.VERIFY_SUBSCRIPTION)
+          AutomationCoordinator.updateTelemetry("Vérification à relancer — nouvel essai…")
+          return
+        }
+
+        // If PR Social switched to failure / unavailable ("Toutes les places...", "Échoué", etc.) during the 5s wait, DO NOT credit!
+        val postWaitFailed =
+          (freshTreeDecision as? ScreenDecision.TapNextTaskImmediate)
+            ?: (freshOcrDecision as? ScreenDecision.TapNextTaskImmediate)
+        if (postWaitFailed != null) {
+          AutomationCoordinator.updatePhase(AutomationPhase.SKIPPING_FULL_TASK)
+          val skippedTapped =
+            executeActionClick(
+              postWaitFailed.node,
+              postWaitFailed.tapX,
+              postWaitFailed.tapY,
+              freshCaptured?.rawNodes ?: nextRawNodes,
+            )
+          if (skippedTapped) {
+            CalibrationCache.recordNextTask(postWaitFailed.tapX, postWaitFailed.tapY)
+            AutomationCoordinator.recordSkippedFullTask()
+            AutomationCoordinator.setHasFollowedCurrentTask(false)
+            resetPerTaskState()
+            nextTaskSettlingUntilMs = System.currentTimeMillis() + 500L
+            lastDecisionKind = "skip_next"
+            lastActionTimeMs = System.currentTimeMillis()
+            refreshNextActionJitter(state.humanModeEnabled, perf)
+            AutomationCoordinator.log(
+              LogLevel.WARNING,
+              "Vérification non créditée — passage à la tâche suivante sans compter de gain.",
+            )
+          }
+          return
+        }
+
+        if (AutomationCoordinator.state.value.pendingRewardUsd <= 0.0) {
+          val fallbackReward =
+            NodeCalibrator.extractRewardUsd(freshCaptured?.snapshots ?: captured.snapshots, screenH)
+          AutomationCoordinator.setPendingRewardUsd(fallbackReward, resetPrevious = false)
+        }
+
+        val confirmedAfterWait =
+          finalDecision.isConfirmedVerification ||
+            (freshTreeDecision as? ScreenDecision.WaitAndTapNextTask)?.isConfirmedVerification == true ||
+            (freshOcrDecision as? ScreenDecision.WaitAndTapNextTask)?.isConfirmedVerification == true ||
+            (hasClickedVerifyForTask && hasEnteredInstagramForTask)
+
+        if (!verifiedThisTask) {
+          if (confirmedAfterWait && hasEnteredInstagramForTask) {
+            verifiedThisTask = true
+            AutomationCoordinator.recordVerifiedTask()
+            val updatedState = AutomationCoordinator.state.value
+            AutomationCoordinator.log(
+              LogLevel.SUCCESS,
+              "✓ Tâche vérifiée • Gains : ${updatedState.formattedEarningsUsd} (${updatedState.currentCycleLoops}/${updatedState.maxLoopsPerCycle})",
+            )
+          } else {
+            AutomationCoordinator.clearPendingReward()
+            AutomationCoordinator.log(
+              LogLevel.WARNING,
+              "⚠ Gain non confirmé — tâche suivante",
+            )
+          }
+        }
+
+        val freshNextStillVisible =
+          freshTreeDecision is ScreenDecision.WaitAndTapNextTask ||
+            freshOcrDecision is ScreenDecision.WaitAndTapNextTask
+        val modalAlreadyClosed =
+          freshCaptured != null && !NodeCalibrator.hasPrSocialModalMarkers(freshCaptured.snapshots)
+
+        if (!freshNextStillVisible && (modalAlreadyClosed || (freshCaptured == null && freshOcrDecision == null))) {
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 300L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          checkCycleLimitReached()
+          return
+        }
+
+        AutomationCoordinator.updatePhase(AutomationPhase.CLICKING_NEXT_TASK)
+        val tappedNext = executeActionClick(nextNode, nextTapX, nextTapY, nextRawNodes)
+        if (tappedNext) {
+          CalibrationCache.recordNextTask(nextTapX, nextTapY)
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 500L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.INFO, "→ Passage à la tâche suivante")
+          checkCycleLimitReached()
+        }
+      }
+
+      is ScreenDecision.TapNextTaskImmediate -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.updatePhase(AutomationPhase.SKIPPING_FULL_TASK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          CalibrationCache.recordNextTask(finalDecision.tapX, finalDecision.tapY)
+          AutomationCoordinator.recordSkippedFullTask()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 500L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          val updatedState = AutomationCoordinator.state.value
+          AutomationCoordinator.log(
+            LogLevel.WARNING,
+            "⏭ Places prises → suivante (${updatedState.currentCycleLoops}/${updatedState.maxLoopsPerCycle})",
+          )
+        }
+      }
+
+      is ScreenDecision.TapKeepTask -> {
+        if (now < confirmingBrokenTaskCancellationUntilMs) {
+          return
+        }
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.WARNING, "→ Maintien de la tâche (évite l'annulation)")
+        }
+      }
+
+      is ScreenDecision.DismissWrongTaskModal -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.clearPendingReward()
+        AutomationCoordinator.setHasFollowedCurrentTask(false)
+        resetPerTaskState()
+        nextTaskSettlingUntilMs = System.currentTimeMillis() + 400L
+        val closeNode = finalDecision.node
+        val dismissed =
+          if (closeNode != null) {
+            executeActionClick(closeNode, finalDecision.tapX, finalDecision.tapY)
+          } else {
+            performBack3Button()
+          }
+        if (!dismissed) {
+          performBack3Button()
+        }
+        lastDecisionKind = currentKind
+        lastActionTimeMs = System.currentTimeMillis()
+        refreshNextActionJitter(state.humanModeEnabled, perf)
+        AutomationCoordinator.log(
+          LogLevel.INFO,
+          "⏭ Tâche non-Instagram ignorée (${finalDecision.detectedLabel})",
+        )
+      }
+
+      is ScreenDecision.TapCancelUnfollowModal -> {
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          lastFollowTapTimeMs = clickedAt
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          nextTaskSettlingUntilMs = clickedAt + 900L
+          AutomationCoordinator.log(LogLevel.WARNING, "🛡 Pop-up « Se désabonner » évitée (clic « Annuler »)")
+        }
+      }
+
+      is ScreenDecision.DismissInstagramPopup -> {
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          nextTaskSettlingUntilMs = clickedAt + 650L
+          AutomationCoordinator.log(LogLevel.INFO, "→ Pop-up Instagram fermée (${finalDecision.label})")
+        }
+      }
+
+      is ScreenDecision.DismissBrowserBanner -> {
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          nextTaskSettlingUntilMs = clickedAt + 550L
+          AutomationCoordinator.log(LogLevel.INFO, "→ Bannière navigateur fermée (${finalDecision.label})")
+        }
+      }
+
+      is ScreenDecision.InstagramProfileUnavailable -> {
+        waitingReasonCount = 0
+        hasEnteredInstagramForTask = true
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
+        val elapsedInIg = now - firstEnteredInstagramMs
+        if (elapsedInIg < 2_400L) {
+          AutomationCoordinator.updateTelemetry("Vérification de la disponibilité du profil…")
+          return
+        }
+        sameTaskReopenCycles++
+        if (followLinkReopenCount < 1 && sameTaskReopenCycles <= 1) {
+          followLinkReopenCount++
+          hasEnteredInstagramForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          lastFollowTapTimeMs = 0L
+          AutomationCoordinator.log(LogLevel.WARNING, "↻ Profil indisponible — réessai d'ouverture du lien…")
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          nextTaskSettlingUntilMs = now + 700L
+        } else {
+          brokenLinkRecoveryPending = true
+          brokenLinkRecoveryRequestedAtMs = now
+          hasEnteredInstagramForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          lastFollowTapTimeMs = 0L
+          AutomationCoordinator.log(LogLevel.WARNING, "⚠ ${finalDecision.reason} Retour pour signaler le lien…")
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          nextTaskSettlingUntilMs = now + 700L
+        }
+      }
+
+      is ScreenDecision.AlertInstagramBlockedOrLogin -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.pauseForAlert(finalDecision.reason)
+      }
+
+      is ScreenDecision.WaitingForScreen -> {
+        waitingReasonCount++
+        AutomationCoordinator.updateTelemetry(finalDecision.reason)
+        if (
+          finalDecision.reason.contains("recherche de « Continuer »", ignoreCase = true) &&
+            waitingReasonCount >= 2
+        ) {
+          val hudBounds = overlay?.getOverlayBounds()
+          if (hudBounds != null && hudBounds.top < (screenH * 0.48f).toInt()) {
+            overlay?.nudgeAwayFromTargetY((screenH * 0.22f).toInt(), screenH)
+          }
+        }
+        val isOnInstagramScreen =
+          pkg in AutomationConfig.INSTAGRAM_PACKAGES ||
+            isOnInstagramBrowserScreen(captured.snapshots, screenH)
+        val isOnPrSocialScreen =
+          isOnPrSocial ||
+            captured.snapshots.any {
+              val t = it.text?.lowercase().orEmpty()
+              t.contains("pr.social") || t.contains("abonnement sur instagram") || t.contains("tâches")
+            }
+        val activeBanner = NodeCalibrator.inspectActiveTaskBanner(captured.snapshots, screenH)
+        val stallElapsedMs = if (lastStageProgressMs > 0L) now - lastStageProgressMs else 0L
+
+        if (
+          currentEventStage == TaskEventStage.START_TASK &&
+            lastStartTapTimeMs == 0L &&
+            isOnPrSocialScreen &&
+            pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES &&
+            !NodeCalibrator.hasPrSocialModalMarkers(captured.snapshots) &&
+            now >= modalOpeningSettlingUntilMs &&
+            stallElapsedMs >= 2_400L
+        ) {
+          waitingReasonCount = 0
+          lastDecisionKind = null
+          lastActionTimeMs = 0L
+          advanceEventStage(TaskEventStage.SELECT_TASK)
+          AutomationCoordinator.log(LogLevel.INFO, "↻ Réouverture de la tâche…")
+          wakeSignal.trySend(Unit)
+        } else if (
+          currentEventStage == TaskEventStage.SELECT_TASK &&
+            stallElapsedMs >= 22_000L &&
+            now >= awaitingInstagramUntilMs &&
+            now - lastUrlNavigateTimeMs >= 18_000L
+        ) {
+          lastStageProgressMs = now
+          waitingReasonCount = 0
+          selectScrollSwipeCount = 0
+          AutomationCoordinator.log(LogLevel.INFO, "↻ Actualisation automatique de pr.social/tasks…")
+          launchBrowserToTasksUrl()
+          nextTaskSettlingUntilMs = now + 1_200L
+        } else if (
+          currentEventStage == TaskEventStage.FOLLOW_PROFILE &&
+            lastFollowTapTimeMs == 0L &&
+            ((followLinkReopenCount < 1 && stallElapsedMs >= 11_000L) ||
+              (followLinkReopenCount >= 1 && stallElapsedMs >= 16_000L))
+        ) {
+          followLinkReopenCount++
+          sameTaskReopenCycles++
+          lastStageProgressMs = now
+          waitingReasonCount = 0
+          hasEnteredInstagramForTask = false
+          hasLeftBrowserAfterLinkTap = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          preFollowedConfirmStreak = 0
+          followTapAttempts = 0
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ Profil Instagram injoignable — signalement lien cassé…")
+          } else {
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Profil Instagram non chargé — réouverture du lien…")
+          }
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          nextTaskSettlingUntilMs = now + 700L
+        } else if (
+          currentEventStage != TaskEventStage.SELECT_TASK &&
+            stallElapsedMs >= 28_000L &&
+            now >= awaitingInstagramUntilMs
+        ) {
+          sameTaskReopenCycles++
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+          }
+          lastStageProgressMs = now
+          waitingReasonCount = 0
+          initialStageSynced = false
+          awaitingProfileLinkAfterStart = false
+          returningViaRecentsUntilMs = 0L
+          hasEnteredInstagramForTask = false
+          hasLeftBrowserAfterLinkTap = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          preFollowedConfirmStreak = 0
+          followTapAttempts = 0
+          followReturnAttempts = 0
+          AutomationCoordinator.log(LogLevel.WARNING, "↻ Blocage détecté (${currentEventStage.name}) — resynchronisation auto…")
+          if (pkg !in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+            bringBrowserToFront(state.preferredBrowserPackage)
+          }
+          advanceEventStage(TaskEventStage.SELECT_TASK)
+          nextTaskSettlingUntilMs = now + 700L
+        } else if (
+          currentEventStage == TaskEventStage.SELECT_TASK &&
+            waitingReasonCount >= 6 &&
+            now >= awaitingInstagramUntilMs &&
+            now - lastSwipeUpTimeMs >= 2_800L &&
+            !isOnInstagramScreen &&
+            isOnPrSocialScreen &&
+            pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES &&
+            (!activeBanner.hasBanner || activeBanner.isNonInstagram) &&
+            !NodeCalibrator.hasPrSocialModalMarkers(captured.snapshots) &&
+            !finalDecision.reason.contains("Aucune tâche", ignoreCase = true) &&
+            !finalDecision.reason.contains("Session pr.social", ignoreCase = true) &&
+            !finalDecision.reason.contains("Cloudflare", ignoreCase = true)
+        ) {
+          if (selectScrollSwipeCount % 2 == 0) {
+            performSwipeUp(screenW, screenH)
+          } else {
+            performSwipeDown(screenW, screenH)
+          }
+          selectScrollSwipeCount++
+          lastSwipeUpTimeMs = System.currentTimeMillis()
+          nextTaskSettlingUntilMs = lastSwipeUpTimeMs + 500L
+          waitingReasonCount = 0
+        } else if (waitingReasonCount >= 18) {
+          waitingReasonCount = 0
+          AutomationCoordinator.log(LogLevel.INFO, finalDecision.reason)
+        }
+      }
+    }
+  }
+
+  private suspend fun triggerReturnToBrowserFromStage5(
+    state: AutomationState,
+    pkg: String,
+    screenW: Int,
+    screenH: Int,
+    perf: PerformanceProfile,
+    workDispatcher: kotlinx.coroutines.CoroutineDispatcher,
+  ) {
+    followReturnAttempts++
+    AutomationCoordinator.updatePhase(AutomationPhase.RETURNING_TO_CHROME)
+    val isInExternalIgApp = pkg in AutomationConfig.INSTAGRAM_PACKAGES
+    val useRecentsSwitch =
+      isInExternalIgApp &&
+        followReturnAttempts == 1 &&
+        (state.navigationReturnMode == NavigationReturnMode.THREE_BUTTON_RECENTS ||
+          pkg == AutomationConfig.INSTAGRAM_LITE_PACKAGE)
+
+    if (useRecentsSwitch) {
+      val openedRecents = openRecents3Button()
+      if (openedRecents) {
+        returningViaRecentsUntilMs = System.currentTimeMillis() + 2_600L
+        recentsSwitchAttempts = 0
+        val browserLabel = AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)
+        AutomationCoordinator.log(LogLevel.INFO, "→ Retour $browserLabel (Récents)")
+        delay(maxOf(220L, perf.returnSettlementMs))
+        val recentsPkg = rootInActiveWindow?.packageName?.toString().orEmpty()
+        if (recentsPkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+          returningViaRecentsUntilMs = 0L
+          returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(350L, perf.returnSettlementMs * 2L)
+        } else {
+          handleRecentsReturnTick(state, recentsPkg, screenW, screenH, perf, workDispatcher)
+        }
+      } else {
+        bringBrowserToFront(state.preferredBrowserPackage)
+        returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+      }
+    } else if (isInExternalIgApp && state.navigationReturnMode == NavigationReturnMode.THREE_BUTTON_BACK && followReturnAttempts == 1) {
+      val backed = performBack3Button()
+      delay(maxOf(220L, perf.returnSettlementMs))
+      val currentPkg = findTargetWindowRoot()?.packageName?.toString().orEmpty()
+      if (!backed || currentPkg in AutomationConfig.INSTAGRAM_PACKAGES) {
+        bringBrowserToFront(state.preferredBrowserPackage)
+        returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+      }
+    } else if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+      // Instagram opened inside a browser tab (not external IG app): Back exits IG tab back to pr.social/tasks!
+      if (followReturnAttempts <= 2) {
+        val backed = performBack3Button()
+        delay(maxOf(260L, perf.returnSettlementMs * 2L))
+        if (!backed) {
+          launchBrowserToTasksUrl()
+        } else {
+          returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+        }
+      } else {
+        launchBrowserToTasksUrl()
+      }
+    } else {
+      // NEVER send GLOBAL_ACTION_BACK once Recents/Browser transition is underway — Back inside Brave/Chrome closes the PR Social modal!
+      bringBrowserToFront(state.preferredBrowserPackage)
+      returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+    }
+    lastActionTimeMs = System.currentTimeMillis()
+  }
+
+  private suspend fun handleRecentsReturnTick(
+    state: AutomationState,
+    activePkg: String,
+    screenW: Int,
+    screenH: Int,
+    perf: PerformanceProfile,
+    workDispatcher: kotlinx.coroutines.CoroutineDispatcher,
+  ) {
+    recentsSwitchAttempts++
+    val candidateSnapshots = mutableListOf<UiNodeSnapshot>()
+    val candidateRawNodes = mutableMapOf<Int, AccessibilityNodeInfo>()
+
+    val primaryRoot = rootInActiveWindow ?: findTargetWindowRoot(includeSystemUi = true)
+    if (primaryRoot != null) {
+      val captured = captureTree(primaryRoot, enhancedCompatibility = true)
+      candidateSnapshots.addAll(captured.snapshots)
+      candidateRawNodes.putAll(captured.rawNodes)
+    }
+
+    // Also inspect all visible launcher/system windows if primary root didn't yield the browser card
+    var treeCard =
+      NodeCalibrator.findBrowserInRecents(
+        nodes = candidateSnapshots,
+        preferredBrowserPackage = state.preferredBrowserPackage,
+        screenWidth = screenW,
+        screenHeight = screenH,
+      )
+
+    if (treeCard == null) {
+      val extraRoots =
+        runCatching {
+          windows
+            ?.mapNotNull { runCatching { it.root }.getOrNull() }
+            ?.filter {
+              val p = runCatching { it.packageName?.toString() }.getOrNull()
+              it != primaryRoot && p != packageName
+            }
+            .orEmpty()
+        }.getOrDefault(emptyList())
+      for (winRoot in extraRoots) {
+        val extraCaptured = captureTree(winRoot, enhancedCompatibility = true)
+        val match =
+          NodeCalibrator.findBrowserInRecents(
+            nodes = extraCaptured.snapshots,
+            preferredBrowserPackage = state.preferredBrowserPackage,
+            screenWidth = screenW,
+            screenHeight = screenH,
+          )
+        if (match != null) {
+          treeCard = match
+          candidateRawNodes.putAll(extraCaptured.rawNodes)
+          break
+        }
+      }
+    }
+
+    val now = System.currentTimeMillis()
+    val chosenDecision =
+      if (treeCard != null) {
+        treeCard
+      } else if (
+        state.effectiveOcrEnabled &&
+          Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+          (now - lastScreenshotTimeMs >= ocrRecognizer.effectiveCooldownMs(minOf(550L, perf.ocrThrottleMs)))
+      ) {
+        lastScreenshotTimeMs = now
+        withTimeoutOrNull(3_000L) {
+          withContext(workDispatcher) {
+            ocrRecognizer.captureAndAnalyze(
+              service = this@TaskPilotAccessibilityService,
+              packageName = activePkg,
+              screenWidth = screenW,
+              screenHeight = screenH,
+              hasFollowedCurrentTask = true,
+              isReturningViaRecents = true,
+              preferredBrowserPackage = state.preferredBrowserPackage,
+              pixelScanStridePx = perf.pixelScanStridePx,
+              ignoreOverlayRect = overlay?.getOverlayBounds(),
+              expectedStage = TaskEventStage.RETURN_TO_BROWSER,
+            )?.decision as? ScreenDecision.TapRecentsBrowserCard
+          }
+        }
+      } else {
+        null
+      }
+
+    if (chosenDecision != null) {
+      performCalibratedClick(
+        rawNodes = candidateRawNodes,
+        snapshot = chosenDecision.node,
+        tapX = chosenDecision.tapX,
+        tapY = chosenDecision.tapY,
+        screenW = screenW,
+        screenH = screenH,
+      )
+      returningViaRecentsUntilMs = 0L
+      recentsSwitchAttempts = 0
+      val clickedAt = System.currentTimeMillis()
+      returnBrowserSettlingUntilMs = clickedAt + maxOf(420L, perf.returnSettlementMs * 2L)
+      lastDecisionKind = "recents"
+      lastActionTimeMs = clickedAt
+      AutomationCoordinator.log(
+        LogLevel.INFO,
+        "→ Retour sur ${chosenDecision.browserName}",
+      )
+      return
+    }
+
+    if (recentsSwitchAttempts >= 2) {
+      returningViaRecentsUntilMs = 0L
+      recentsSwitchAttempts = 0
+      val clickedAt = System.currentTimeMillis()
+      returnBrowserSettlingUntilMs = clickedAt + maxOf(420L, perf.returnSettlementMs * 2L)
+      AutomationCoordinator.log(
+        LogLevel.INFO,
+        "Bascule directe vers ${AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)}.",
+      )
+      bringBrowserToFront(state.preferredBrowserPackage)
+      lastDecisionKind = "recents"
+      lastActionTimeMs = clickedAt
+    }
+  }
+
+  private fun openRecents3Button(): Boolean {
+    if (performGlobalAction(GLOBAL_ACTION_RECENTS)) return true
+    return clickSystemNavButton(listOf("recent_apps", "recents", "récents", "aperçu"))
+  }
+
+  private fun performBack3Button(): Boolean {
+    if (performGlobalAction(GLOBAL_ACTION_BACK)) return true
+    return clickSystemNavButton(listOf("back", "retour"))
+  }
+
+  private fun clickSystemNavButton(keywords: List<String>): Boolean {
+    val sysWindow =
+      runCatching {
+        windows?.firstOrNull { win ->
+          runCatching { win.root?.packageName?.toString() == "com.android.systemui" }.getOrDefault(false)
+        }?.root
+      }.getOrNull() ?: return false
+
+    val captured = captureTree(sysWindow, enhancedCompatibility = true)
+    val navBtn =
+      captured.snapshots.firstOrNull { node ->
+        val id = node.viewIdResourceName?.lowercase().orEmpty()
+        val desc = NodeCalibrator.normalize(node.contentDescription)
+        val txt = NodeCalibrator.normalize(node.text)
+        keywords.any { kw -> id.contains(kw) || desc.contains(kw) || txt.contains(kw) } &&
+          node.isVisibleToUser &&
+          node.bounds.isValid()
+      } ?: return false
+
+    val raw = captured.rawNodes[navBtn.id]
+    if (runCatching { raw?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true }.getOrDefault(false)) {
+      return true
+    }
+    val (w, h) = getRealScreenDimensions()
+    return dispatchTap(navBtn.bounds.centerX, navBtn.bounds.centerY, w, h)
+  }
+
+  private fun isOnPrSocialBrowserPage(
+    snapshots: List<UiNodeSnapshot>,
+    screenH: Int,
+  ): Boolean {
+    if (NodeCalibrator.hasPrSocialModalMarkers(snapshots)) return true
+    val hasIgUrlBar =
+      snapshots.any {
+        val id = it.viewIdResourceName.orEmpty().lowercase()
+        val l = NodeCalibrator.normalize(it.text ?: it.contentDescription)
+        (id.endsWith("url_bar") || id.endsWith("omnibox_text_input") || id.endsWith("location_bar")) &&
+          (l.contains("instagram.com") || l.contains("ig.me"))
+      }
+    if (hasIgUrlBar) return false
+    if (NodeCalibrator.hasInstagramProfileStructure(snapshots, screenH)) return false
+    return snapshots.any {
+      val l = NodeCalibrator.normalize(it.text ?: it.contentDescription)
+      l.contains("pr.social") ||
+        l.contains(".social/tasks") ||
+        (l.contains("abonnement sur instagram") && it.bounds.top < (screenH * 0.85f).toInt()) ||
+        l.contains("j'aime sur instagram") ||
+        l.contains("j’aime sur instagram") ||
+        l.contains("les mieux payées") ||
+        l.contains("les mieux payees") ||
+        l.contains("mes tâches") ||
+        l.contains("mes taches") ||
+        l.contains("portefeuille") ||
+        l.contains("associer un compte") ||
+        l.contains("autres réseaux") ||
+        l.contains("autres reseaux") ||
+        l.contains("aucune tâche disponible") ||
+        l.contains("aucune tache disponible") ||
+        l.contains("tâche en cours") ||
+        l.contains("tache en cours")
+    }
+  }
+
+  private fun isOnInstagramBrowserScreen(
+    snapshots: List<UiNodeSnapshot>,
+    screenH: Int,
+  ): Boolean {
+    if (isOnPrSocialBrowserPage(snapshots, screenH)) return false
+    return snapshots.any {
+      (it.bounds.top < (screenH * 0.18f).toInt() || it.bounds.bottom > (screenH * 0.85f).toInt()) &&
+        (it.text?.contains("instagram.com", ignoreCase = true) == true ||
+          it.text?.contains("ig.me", ignoreCase = true) == true)
+    }
+  }
+
+  private fun findTargetWindowRoot(includeSystemUi: Boolean = false): AccessibilityNodeInfo? {
+    val candidates = mutableListOf<Pair<AccessibilityNodeInfo, Int>>()
+    val winBounds = Rect()
+
+    fun packageAllowed(root: AccessibilityNodeInfo?): String? {
+      val pkg = runCatching { root?.packageName?.toString() }.getOrNull().orEmpty()
+      if (pkg.isBlank() || pkg == packageName ||
+        pkg.contains("inputmethod", ignoreCase = true) ||
+        pkg.contains("gboard", ignoreCase = true) ||
+        (!includeSystemUi && pkg == "com.android.systemui")
+      ) return null
+      return pkg
+    }
+
+    fun scoreRoot(root: AccessibilityNodeInfo, pkg: String, active: Boolean, appWindow: Boolean): Int {
+      runCatching { root.refresh() }
+      var score = 0
+      if (active) score += 18
+      if (appWindow) score += 8
+      if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) score += 16
+      if (pkg in AutomationConfig.INSTAGRAM_PACKAGES) score += 14
+      val rootChildren = runCatching { root.childCount }.getOrDefault(0)
+      score += minOf(rootChildren, 8)
+      // Score the actual accessible content, not only the browser's active toolbar window.
+      val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+      queue.add(root to 0)
+      var visited = 0
+      var textNodes = 0
+      var webViewNodes = 0
+      var taskPageSignals = 0
+      while (queue.isNotEmpty() && visited < 420) {
+        val (node, depth) = queue.removeFirst()
+        visited++
+        runCatching {
+          val text = node.text?.toString().orEmpty()
+          val description = node.contentDescription?.toString().orEmpty()
+          if (text.isNotBlank() || description.isNotBlank()) textNodes++
+          val visibleCopy = "$text $description".lowercase()
+          if (listOf("pr.social", "commencer", "tâches", "tasks", "s'abonner", "suivre", "suivi(e)", "vérifier").any { visibleCopy.contains(it) }) {
+            taskPageSignals++
+          }
+          if (node.className?.toString()?.contains("WebView", ignoreCase = true) == true) webViewNodes++
+          if (depth < 14) {
+            for (i in 0 until node.childCount) {
+              node.getChild(i)?.let { queue.add(it to depth + 1) }
+            }
+          }
+        }
+      }
+      score += minOf(textNodes, 30) * 2
+      score += minOf(webViewNodes, 3) * 10
+      score += minOf(taskPageSignals, 8) * 18
+      return score
+    }
+
+    // rootInActiveWindow can be just the browser chrome/address bar. Keep it as a
+    // candidate, but compare it with every retrievable application window.
+    val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
+    packageAllowed(activeRoot)?.let { pkg ->
+      candidates.add(activeRoot!! to scoreRoot(activeRoot, pkg, active = true, appWindow = true))
+    }
+
+    val allWindows = runCatching { windows }.getOrNull().orEmpty()
+    for (win in allWindows) {
+      val root = runCatching { win.root }.getOrNull() ?: continue
+      val pkg = packageAllowed(root) ?: continue
+      val hasUsableBounds = runCatching {
+        win.getBoundsInScreen(winBounds)
+        !winBounds.isEmpty && winBounds.width() > 50 && winBounds.height() > 50
+      }.getOrDefault(true)
+      if (!hasUsableBounds) continue
+      val appWindow = win.type == AccessibilityWindowInfo.TYPE_APPLICATION
+      candidates.add(root to scoreRoot(root, pkg, win.isActive, appWindow))
+    }
+
+    return candidates.maxByOrNull { it.second }?.first
+  }
+
+  private fun checkCycleLimitReached() {
+    val current = AutomationCoordinator.state.value
+    if (current.currentCycleLoops >= current.maxLoopsPerCycle) {
+      AutomationCoordinator.beginCooldownCycle()
+    }
+  }
+
+  private fun launchBrowserToTasksUrl() {
+    val now = System.currentTimeMillis()
+    lastUrlNavigateTimeMs = now
+    unexpectedWindowSinceMs = 0L
+    nextTaskSettlingUntilMs = maxOf(nextTaskSettlingUntilMs, now + 1_400L)
+    AutomationCoordinator.updatePhase(AutomationPhase.OPENING_CHROME)
+    val preferred = AutomationCoordinator.state.value.preferredBrowserPackage
+    val targetPkg = resolveInstalledBrowserPackage(preferred)
+    val browserName = AutomationConfig.displayNameForPackage(targetPkg ?: preferred)
+    AutomationCoordinator.log(LogLevel.INFO, "Ouverture de $browserName → pr.social/tasks")
+
+    val intent =
+      Intent(Intent.ACTION_VIEW, Uri.parse(AutomationConfig.TARGET_TASKS_URL)).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        putExtra(Browser.EXTRA_APPLICATION_ID, packageName)
+        if (targetPkg != null) {
+          setPackage(targetPkg)
+        }
+      }
+    runCatching { startActivity(intent) }
+      .onFailure {
+        val fallback =
+          Intent(Intent.ACTION_VIEW, Uri.parse(AutomationConfig.TARGET_TASKS_URL)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(Browser.EXTRA_APPLICATION_ID, packageName)
+          }
+        runCatching { startActivity(fallback) }
+      }
+  }
+
+  private fun bringBrowserToFront(preferred: String) {
+    val targetPkg = resolveInstalledBrowserPackage(preferred) ?: return
+    val launchIntent =
+      packageManager.getLaunchIntentForPackage(targetPkg)?.apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+      }
+    if (launchIntent != null) {
+      runCatching { startActivity(launchIntent) }
+    }
+  }
+
+  private fun resolveInstalledBrowserPackage(preferred: String): String? {
+    return AutomationConfig.resolveBrowserPackage(applicationContext, preferred)
+  }
+
+  private fun performCalibratedClick(
+    rawNodes: Map<Int, AccessibilityNodeInfo>,
+    snapshot: UiNodeSnapshot,
+    tapX: Int,
+    tapY: Int,
+    screenW: Int,
+    screenH: Int,
+    allowDodgeRight: Boolean = true,
+  ): Boolean {
+    if (screenW <= 0 || screenH <= 0 || tapX <= 0 || tapX >= screenW || tapY <= 0 || tapY >= screenH) {
+      return false
+    }
+    // Safety guard: dodge HUD horizontally on wide buttons, or fall back to direct ACTION_CLICK underneath HUD
+    var safeX = tapX
+    val hudBounds = overlay?.getOverlayBounds()
+    if (hudBounds != null && hudBounds.contains(safeX, tapY)) {
+      val b = snapshot.bounds
+      val candidateLeft = (b.left + (b.width * 0.18f).toInt()).coerceIn((screenW * 0.05f).toInt(), (screenW * 0.95f).toInt())
+      val candidateRight = (b.right - (b.width * 0.18f).toInt()).coerceIn((screenW * 0.05f).toInt(), (screenW * 0.95f).toInt())
+      safeX =
+        when {
+          b.isValid() && !hudBounds.contains(candidateLeft, tapY) -> candidateLeft
+          allowDodgeRight && b.isValid() && !hudBounds.contains(candidateRight, tapY) -> candidateRight
+          else -> {
+            val rawClickWorked = performRawNodeClick(rawNodes[snapshot.id])
+            if (!rawClickWorked) {
+              overlay?.nudgeAwayFromTargetY(tapY, screenH)
+              AutomationCoordinator.log(
+                LogLevel.INFO,
+                "↺ Déplacement auto du panneau OSD hors du bouton",
+              )
+            }
+            return rawClickWorked
+          }
+        }
+    }
+
+    // Prefer the semantic accessibility click. dispatchGesture() returning true only
+    // means Android accepted the gesture for dispatch, not that the target activated.
+    if (performRawNodeClick(rawNodes[snapshot.id])) return true
+    return dispatchTap(safeX, tapY, screenW, screenH)
+  }
+
+  private fun performRawNodeClick(rawNode: AccessibilityNodeInfo?): Boolean {
+    var clickableTarget: AccessibilityNodeInfo? = rawNode ?: return false
+    var hops = 0
+    while (clickableTarget != null && !clickableTarget.isClickable && hops < 4) {
+      clickableTarget = runCatching { clickableTarget.parent }.getOrNull()
+      hops++
+    }
+    return runCatching {
+      clickableTarget?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+    }.getOrDefault(false)
+  }
+
+  private fun dispatchTap(x: Int, y: Int, screenW: Int, screenH: Int): Boolean {
+    val curState = AutomationCoordinator.state.value
+    val humanMode = curState.humanModeEnabled
+    val perf = curState.performanceProfile
+    val maxJitterX = (screenW * 0.005f).toInt().coerceIn(2, 7)
+    val maxJitterY = (screenH * 0.0022f).toInt().coerceIn(1, 4)
+    val jitterX = if (humanMode) Random.nextInt(-maxJitterX, maxJitterX + 1) else 0
+    val jitterY = if (humanMode) Random.nextInt(-maxJitterY, maxJitterY + 1) else 0
+    val clampedX = (x + jitterX).coerceIn(2, (screenW - 2).coerceAtLeast(2))
+    val maxSafeBottomY = (screenH * 0.978f).toInt().coerceAtLeast(2)
+    val clampedY = (y + jitterY).coerceIn(2, maxSafeBottomY)
+    val path = Path().apply { moveTo(clampedX.toFloat(), clampedY.toFloat()) }
+    val stroke =
+      GestureDescription.StrokeDescription(
+        path,
+        0L,
+        perf.tapGestureDurationMs,
+      )
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    val callback =
+      object : AccessibilityService.GestureResultCallback() {
+        override fun onCancelled(gestureDescription: GestureDescription?) {
+          lastActionTimeMs = 0L
+          lastDecisionKind = null
+        }
+      }
+    return runCatching { dispatchGesture(gesture, callback, null) }.getOrDefault(false)
+  }
+
+  private fun performSwipeUp(screenW: Int, screenH: Int) {
+    val path =
+      Path().apply {
+        moveTo(screenW * 0.5f, screenH * 0.68f)
+        lineTo(screenW * 0.5f, screenH * 0.34f)
+      }
+    val stroke = GestureDescription.StrokeDescription(path, 0L, 260L)
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    runCatching { dispatchGesture(gesture, null, null) }
+  }
+
+  private fun performSwipeDown(screenW: Int, screenH: Int) {
+    val path =
+      Path().apply {
+        moveTo(screenW * 0.5f, screenH * 0.34f)
+        lineTo(screenW * 0.5f, screenH * 0.70f)
+      }
+    val stroke = GestureDescription.StrokeDescription(path, 0L, 260L)
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    runCatching { dispatchGesture(gesture, null, null) }
+  }
+
+  private data class CapturedTree(
+    val snapshots: List<UiNodeSnapshot>,
+    val rawNodes: Map<Int, AccessibilityNodeInfo>,
+  )
+
+  private fun captureTree(
+    root: AccessibilityNodeInfo,
+    screenHeight: Int = 0,
+    enhancedCompatibility: Boolean = false,
+  ): CapturedTree {
+    // Always refresh the root snapshot so Chromium/Brave WebViews expose freshly rendered DOM subtrees even when native toolbars exist
+    runCatching { root.refresh() }
+    val snapshots = mutableListOf<UiNodeSnapshot>()
+    val rawMap = mutableMapOf<Int, AccessibilityNodeInfo>()
+    var counter = 0
+    val maxDepthVisibilityBypass = 48
+    val maxNodes = 5_500
+
+    fun traverse(node: AccessibilityNodeInfo, parentId: Int?, depth: Int) {
+      if (counter >= maxNodes) return
+      val rect = Rect()
+      val readOk =
+        runCatching {
+          node.getBoundsInScreen(rect)
+          val visible = node.isVisibleToUser
+          val farOffscreen =
+            screenHeight > 0 &&
+              (rect.bottom < -250 || rect.top > screenHeight + 250)
+          if (!visible && (depth > maxDepthVisibilityBypass || farOffscreen)) return@runCatching false
+
+          val clsName = node.className?.toString()
+          val initialChildCount = node.childCount
+          if (
+            initialChildCount == 0 &&
+              depth in 1..14 &&
+              (clsName?.contains("WebView", ignoreCase = true) == true ||
+                (rect.width() > 300 && rect.height() > 300))
+          ) {
+            runCatching {
+              node.refresh()
+              node.getBoundsInScreen(rect)
+            }
+          }
+
+          val primaryText = node.text?.toString()
+          val descFallback =
+            node.contentDescription?.toString()
+              ?: if (enhancedCompatibility && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                node.hintText?.toString()
+                  ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) node.paneTitle?.toString() else null
+              } else {
+                null
+              }
+
+          val id = counter++
+          snapshots.add(
+            UiNodeSnapshot(
+              id = id,
+              parentId = parentId,
+              viewIdResourceName = node.viewIdResourceName,
+              className = clsName,
+              text = primaryText,
+              contentDescription = descFallback,
+              bounds = NodeBounds(rect.left, rect.top, rect.right, rect.bottom),
+              isClickable = node.isClickable,
+              isVisibleToUser = node.isVisibleToUser,
+              isEnabled = node.isEnabled,
+              depth = depth,
+            ),
+          )
+          rawMap[id] = node
+          val childCount = node.childCount
+          for (i in 0 until childCount) {
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            traverse(child, id, depth + 1)
+          }
+          true
+        }.getOrDefault(false)
+      if (!readOk) return
+    }
+
+    traverse(root, null, 0)
+    return CapturedTree(snapshots, rawMap)
+  }
+}
+}{it.decision.javaClass.simpleName}"
+        } ?: "OCR indisponible(code=${'
+        if (lastStartTapTimeMs > 0L) {
+          val ocrShowsGreyOrStep4 =
+            ocrDecision is ScreenDecision.TapProfileLink ||
+              (ocrDecision is ScreenDecision.WaitingForScreen &&
+                (ocrDecision.reason.contains("gris", ignoreCase = true) ||
+                  ocrDecision.reason.contains("Attente du lien profil Instagram", ignoreCase = true)))
+          if (ocrShowsGreyOrStep4) {
+            hasConfirmedStartGreyOrStep4 = true
+          }
+        }
+        if (ocrDecision is ScreenDecision.TapFollowButton && !isOnPrSocial) {
+          hasEnteredInstagramForTask = true
+          if (firstEnteredInstagramMs == 0L) {
+            firstEnteredInstagramMs = System.currentTimeMillis()
+          }
+        }
+        val blockPrematureOcrFollowVerified =
+          ocrDecision is ScreenDecision.FollowVerified &&
+            (isOnPrSocial ||
+              (treeDecision is ScreenDecision.TapFollowButton && lastFollowTapTimeMs == 0L) ||
+              (lastLinkTapTimeMs == 0L && pkg !in AutomationConfig.INSTAGRAM_PACKAGES && !isBrowserOnIg))
+        val ocrBlocksStaleStart =
+          treeDecision is ScreenDecision.TapStartTask &&
+            ocrDecision is ScreenDecision.WaitingForScreen &&
+            (ocrDecision.reason.contains("gris", ignoreCase = true) ||
+              ocrDecision.reason.contains("rebours", ignoreCase = true) ||
+              ocrDecision.reason.contains("Transition", ignoreCase = true))
+        val treeBlocksStaleStart =
+          ocrDecision is ScreenDecision.TapStartTask &&
+            (treeDecision is ScreenDecision.TapProfileLink ||
+              NodeCalibrator.hasActiveStep4Markers(captured.snapshots) ||
+              (treeDecision is ScreenDecision.WaitingForScreen &&
+                (treeDecision.reason.contains("gris", ignoreCase = true) ||
+                  treeDecision.reason.contains("rebours", ignoreCase = true))))
+        val ocrBlocksStaleVerify =
+          treeDecision is ScreenDecision.TapVerifySubscription &&
+            ocrDecision is ScreenDecision.WaitingForScreen &&
+            ocrDecision.reason.contains("gris", ignoreCase = true)
+        val treeBlocksStaleVerify =
+          ocrDecision is ScreenDecision.TapVerifySubscription &&
+            treeDecision is ScreenDecision.WaitingForScreen &&
+            treeDecision.reason.contains("gris", ignoreCase = true)
+        val ocrBlocksStaleSelect =
+          treeDecision is ScreenDecision.TapSubscriptionTask &&
+            ocrDecision is ScreenDecision.WaitingForScreen &&
+            (ocrDecision.reason.contains("Tâche en cours", ignoreCase = true) ||
+              ocrDecision.reason.contains("gris", ignoreCase = true) ||
+              ocrDecision.reason.contains("rebours", ignoreCase = true) ||
+              ocrDecision.reason.contains("Transition", ignoreCase = true))
+        val treeActiveBanner =
+          NodeCalibrator.inspectActiveTaskBanner(captured.snapshots, screenH)
+        val treeBlocksStaleSelect =
+          ocrDecision is ScreenDecision.TapSubscriptionTask &&
+            ((treeActiveBanner.hasBanner && !treeActiveBanner.isNonInstagram) ||
+              treeDecision is ScreenDecision.TapResumeActiveTask ||
+              (treeDecision is ScreenDecision.WaitingForScreen &&
+                treeDecision.reason.contains("Tâche en cours", ignoreCase = true)))
+        when {
+          blockPrematureOcrFollowVerified -> {
+            finalDecision = treeDecision
+          }
+          ocrBlocksStaleStart -> {
+            finalDecision = ocrDecision
+          }
+          treeBlocksStaleStart -> {
+            finalDecision = treeDecision
+          }
+          ocrBlocksStaleVerify -> {
+            finalDecision = ocrDecision
+          }
+          treeBlocksStaleVerify -> {
+            finalDecision = treeDecision
+          }
+          ocrBlocksStaleSelect -> {
+            finalDecision = ocrDecision
+          }
+          treeBlocksStaleSelect -> {
+            finalDecision = treeDecision
+          }
+          isHighSpecificityDecision(ocrDecision) -> {
+            finalDecision =
+              when {
+                ocrDecision is ScreenDecision.TapStartTask &&
+                  treeDecision is ScreenDecision.TapStartTask ->
+                  ocrDecision.copy(
+                    targetHandle = treeDecision.targetHandle ?: ocrDecision.targetHandle,
+                    rewardUsd = treeDecision.rewardUsd ?: ocrDecision.rewardUsd,
+                  )
+                ocrDecision is ScreenDecision.TapProfileLink &&
+                  treeDecision is ScreenDecision.TapProfileLink ->
+                  ocrDecision.copy(
+                    targetHandle = treeDecision.targetHandle ?: ocrDecision.targetHandle,
+                    rewardUsd = treeDecision.rewardUsd ?: ocrDecision.rewardUsd,
+                  )
+                ocrDecision is ScreenDecision.WaitAndTapNextTask &&
+                  treeDecision is ScreenDecision.WaitAndTapNextTask ->
+                  ocrDecision.copy(
+                    isConfirmedVerification =
+                      ocrDecision.isConfirmedVerification || treeDecision.isConfirmedVerification,
+                  )
+                ocrDecision is ScreenDecision.TapVerifySubscription &&
+                  treeDecision is ScreenDecision.TapVerifySubscription ->
+                  ocrDecision.copy(
+                    isTooFastRetry = ocrDecision.isTooFastRetry || treeDecision.isTooFastRetry,
+                  )
+                else -> ocrDecision
+              }
+          }
+          isHighSpecificityDecision(treeDecision) -> {
+            finalDecision = treeDecision
+          }
+          treeDecision is ScreenDecision.WaitingForScreen &&
+            !(isBrowserOnIg && ocrDecision is ScreenDecision.NavigateToTasksUrl) -> {
+            finalDecision = ocrDecision
+          }
+          ocrDecision is ScreenDecision.TapResumeActiveTask -> {
+            finalDecision = ocrDecision
+          }
+          ocrDecision is ScreenDecision.TapSubscriptionTask -> {
+            finalDecision = ocrDecision
+          }
+        }
+      }
+    }
+
+    // Startup sync: lock onto the real on-screen event on first concrete detection after Start/Resume
+    if (!initialStageSynced) {
+      when {
+        pkg in AutomationConfig.INSTAGRAM_PACKAGES || isBrowserOnIg -> {
+          currentEventStage = TaskEventStage.FOLLOW_PROFILE
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapVerifySubscription -> {
+          currentEventStage = TaskEventStage.VERIFY_SUBSCRIPTION
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.WaitAndTapNextTask -> {
+          currentEventStage = TaskEventStage.POST_VERIFY_AND_NEXT
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapProfileLink -> {
+          currentEventStage = TaskEventStage.OPEN_PROFILE_LINK
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapStartTask ||
+          (finalDecision is ScreenDecision.WaitingForScreen &&
+            (finalDecision.reason.contains("gris", ignoreCase = true) ||
+              finalDecision.reason.contains("rebours", ignoreCase = true))) -> {
+          currentEventStage = TaskEventStage.START_TASK
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapResumeActiveTask -> {
+          currentEventStage = TaskEventStage.SELECT_TASK
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapSubscriptionTask -> {
+          currentEventStage = TaskEventStage.SELECT_TASK
+          initialStageSynced = true
+        }
+      }
+    } else {
+      // Closed-gate pre-action promotions (only forward along the pipeline)
+      when {
+        currentEventStage == TaskEventStage.SELECT_TASK &&
+          finalDecision is ScreenDecision.TapStartTask ->
+          advanceEventStage(TaskEventStage.START_TASK)
+        currentEventStage == TaskEventStage.SELECT_TASK &&
+          finalDecision is ScreenDecision.TapProfileLink ->
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+        currentEventStage == TaskEventStage.START_TASK &&
+          finalDecision is ScreenDecision.TapProfileLink ->
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+        currentEventStage == TaskEventStage.OPEN_PROFILE_LINK &&
+          (finalDecision is ScreenDecision.TapFollowButton || finalDecision is ScreenDecision.FollowVerified) ->
+          advanceEventStage(TaskEventStage.FOLLOW_PROFILE)
+        currentEventStage == TaskEventStage.VERIFY_SUBSCRIPTION &&
+          finalDecision is ScreenDecision.WaitAndTapNextTask ->
+          advanceEventStage(TaskEventStage.POST_VERIFY_AND_NEXT)
+        currentEventStage == TaskEventStage.POST_VERIFY_AND_NEXT &&
+          finalDecision is ScreenDecision.TapVerifySubscription ->
+          advanceEventStage(TaskEventStage.VERIFY_SUBSCRIPTION)
+      }
+    }
+
+    val decisionReadyNs = System.nanoTime()
+    val currentKind = decisionKindKey(finalDecision)
+    val isActionable = finalDecision !is ScreenDecision.WaitingForScreen
+    if (isActionable && currentKind == lastDecisionKind) {
+      val baseSameCooldown =
+        when (currentKind) {
+          "start" -> maxOf(1_500L, perf.sameActionDebounceMs)
+          "verify" -> maxOf(2_600L, perf.sameActionDebounceMs)
+          "sub", "resume", "wait_next", "skip_next" -> maxOf(1_400L, perf.sameActionDebounceMs)
+          "keep", "dismiss", "cancel_unfollow", "dismiss_ig_popup", "dismiss_browser_banner", "ig_unavailable" -> maxOf(1_200L, perf.sameActionDebounceMs)
+          else -> perf.sameActionDebounceMs
+        }
+      val sameCooldown =
+        baseSameCooldown +
+          if (state.humanModeEnabled) nextActionJitterMs else 0L
+      if (System.currentTimeMillis() - lastActionTimeMs < sameCooldown) {
+        return
+      }
+    }
+
+    fun executeActionClick(
+      snapshot: UiNodeSnapshot,
+      tapX: Int,
+      tapY: Int,
+      rawNodes: Map<Int, AccessibilityNodeInfo> = captured.rawNodes,
+      allowDodgeRight: Boolean = true,
+    ): Boolean {
+      val tapped =
+        performCalibratedClick(
+          rawNodes = rawNodes,
+          snapshot = snapshot,
+          tapX = tapX,
+          tapY = tapY,
+          screenW = screenW,
+          screenH = screenH,
+          allowDodgeRight = allowDodgeRight,
+        )
+      if (tapped) {
+        lastStageProgressMs = System.currentTimeMillis()
+        val latencyMs = ((System.nanoTime() - decisionReadyNs) / 1_000_000L).coerceAtLeast(1L)
+        AutomationCoordinator.updateReactionLatency(latencyMs)
+      }
+      return tapped
+    }
+
+    if (now < confirmingBrokenTaskCancellationUntilMs && isOnPrSocial && pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+      val confirmCancelBtn = NodeCalibrator.findConfirmCancelTaskButton(captured.snapshots, screenW, screenH)
+      if (confirmCancelBtn != null) {
+        val confirmed = executeActionClick(confirmCancelBtn, confirmCancelBtn.bounds.centerX, confirmCancelBtn.bounds.centerY)
+        if (confirmed) {
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 900L
+          lastDecisionKind = "skip_next"
+          lastActionTimeMs = System.currentTimeMillis()
+          AutomationCoordinator.log(LogLevel.INFO, "✓ Annulation de la tâche bloquée confirmée")
+          return
+        }
+      }
+      if (!NodeCalibrator.hasCancelConfirmationMarkers(captured.snapshots) &&
+        (confirmingBrokenTaskCancellationUntilMs - now) < 5_500L
+      ) {
+        confirmingBrokenTaskCancellationUntilMs = 0L
+      }
+    }
+
+    if (brokenLinkRecoveryPending && isOnPrSocial && pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+      val brokenBtn = NodeCalibrator.findBrokenLinkButton(captured.snapshots, screenW, screenH)
+      if (brokenBtn != null) {
+        val clickedBroken = executeActionClick(brokenBtn, brokenBtn.bounds.centerX, brokenBtn.bounds.centerY)
+        if (clickedBroken) {
+          AutomationCoordinator.recordSkippedFullTask()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 900L
+          lastDecisionKind = "skip_next"
+          lastActionTimeMs = System.currentTimeMillis()
+          AutomationCoordinator.log(LogLevel.WARNING, "⏭ Lien Instagram invalide/bloqué — signalement automatique")
+          return
+        }
+      }
+      if (sameTaskReopenCycles >= 3) {
+        val cancelBtn = NodeCalibrator.findCancelTaskButton(captured.snapshots, screenW, screenH)
+        if (cancelBtn != null) {
+          val clickedCancel = executeActionClick(cancelBtn, cancelBtn.bounds.centerX, cancelBtn.bounds.centerY)
+          if (clickedCancel) {
+            val clickedAt = System.currentTimeMillis()
+            AutomationCoordinator.recordSkippedFullTask()
+            AutomationCoordinator.setHasFollowedCurrentTask(false)
+            resetPerTaskState()
+            confirmingBrokenTaskCancellationUntilMs = clickedAt + 7_500L
+            nextTaskSettlingUntilMs = clickedAt + 700L
+            lastDecisionKind = "skip_next"
+            lastActionTimeMs = clickedAt
+            AutomationCoordinator.log(LogLevel.WARNING, "⏭ Tâche bloquée annulée — passage à la suivante")
+            return
+          }
+        }
+      }
+      val elapsedSinceRequest = now - brokenLinkRecoveryRequestedAtMs
+      if (!NodeCalibrator.hasActiveStep4Markers(captured.snapshots) && elapsedSinceRequest > 5_500L) {
+        brokenLinkRecoveryPending = false
+      }
+    }
+
+    when (finalDecision) {
+      is ScreenDecision.NavigateToTasksUrl -> {
+        if (now < awaitingInstagramUntilMs || isOnPrSocial) {
+          return
+        }
+        waitingReasonCount = 0
+        if (now - lastUrlNavigateTimeMs < 9_000L) return
+        AutomationCoordinator.updatePhase(AutomationPhase.OPENING_CHROME)
+        launchBrowserToTasksUrl()
+        lastDecisionKind = currentKind
+        lastActionTimeMs = System.currentTimeMillis()
+      }
+
+      is ScreenDecision.TapSubscriptionTask -> {
+        AutomationCoordinator.updatePhase(AutomationPhase.SELECTING_TASK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          resetPerTaskState()
+          AutomationCoordinator.clearPendingReward()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          advanceEventStage(TaskEventStage.START_TASK)
+          modalOpeningSettlingUntilMs = clickedAt + 420L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.INFO, "→ Tâche IG sélectionnée")
+        }
+      }
+
+      is ScreenDecision.TapResumeActiveTask -> {
+        AutomationCoordinator.updatePhase(AutomationPhase.SELECTING_TASK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          modalOpeningSettlingUntilMs = clickedAt + 420L
+          if (state.hasFollowedCurrentTask && hasEnteredInstagramForTask) {
+            initialStageSynced = true
+            advanceEventStage(TaskEventStage.VERIFY_SUBSCRIPTION)
+          } else {
+            // Resumed modal may open at Step 3 (Commencer) or Step 4 (Link) — sync dynamically on next frame
+            initialStageSynced = false
+            advanceEventStage(TaskEventStage.SELECT_TASK)
+          }
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.INFO, "→ Reprise « Tâche en cours » (Continuer)")
+        }
+      }
+
+      is ScreenDecision.TapStartTask -> {
+        if (lastStartTapTimeMs > 0L) {
+          val sinceStartMs = now - lastStartTapTimeMs
+          if (NodeCalibrator.hasActiveStep4Markers(captured.snapshots)) {
+            hasConfirmedStartGreyOrStep4 = true
+            AutomationCoordinator.updateTelemetry("Tâche en cours — attente du lien www.instagram.com…")
+            return
+          }
+          if (hasConfirmedStartGreyOrStep4 && sinceStartMs < 15_000L) {
+            AutomationCoordinator.updateTelemetry("« Commencer » cliqué/gris — attente du lien www.instagram.com…")
+            return
+          }
+          if (sinceStartMs < 6_500L) {
+            AutomationCoordinator.updateTelemetry("Attente validation « Commencer » (${(sinceStartMs / 1_000L) + 1}s)…")
+            return
+          }
+        }
+        AutomationCoordinator.updatePhase(AutomationPhase.STARTING_TASK, finalDecision.targetHandle)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          resetPerTaskState()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          AutomationCoordinator.setPendingRewardUsd(finalDecision.rewardUsd, resetPrevious = true)
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          advanceEventStage(TaskEventStage.START_TASK)
+          lastStartTapTimeMs = clickedAt
+          awaitingProfileLinkAfterStart = true
+          hasConfirmedStartGreyOrStep4 = false
+          CalibrationCache.recordStart(finalDecision.tapX, finalDecision.tapY)
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          val handleInfo = finalDecision.targetHandle?.let { " $it" }.orEmpty()
+          val rewardInfo = finalDecision.rewardUsd?.let { String.format(java.util.Locale.US, " ($%.4f)", it) }.orEmpty()
+          AutomationCoordinator.log(LogLevel.INFO, "→ Clic « Commencer »$handleInfo$rewardInfo")
+        }
+      }
+
+      is ScreenDecision.TapProfileLink -> {
+        waitingReasonCount = 0
+        followReturnAttempts = 0
+        val minLinkWait =
+          if (!hasLeftBrowserAfterLinkTap && lastLinkTapTimeMs > 0L) {
+            maxOf(4_500L, perf.sameActionDebounceMs * 6L)
+          } else {
+            maxOf(2_400L, perf.sameActionDebounceMs * 4L)
+          }
+        if (now - lastLinkTapTimeMs < minLinkWait) return
+        val taskKey = finalDecision.targetHandle ?: state.activeTargetHandle ?: "${finalDecision.tapY}"
+        if (lastTargetTaskKey != taskKey) {
+          sameTaskReopenCycles = 0
+          lastTargetTaskKey = taskKey
+        }
+        AutomationCoordinator.setPendingRewardUsd(finalDecision.rewardUsd, resetPrevious = false)
+        AutomationCoordinator.updatePhase(
+          AutomationPhase.OPENING_PROFILE_LINK,
+          finalDecision.targetHandle ?: state.activeTargetHandle,
+        )
+        val tapped =
+          executeActionClick(
+            snapshot = finalDecision.node,
+            tapX = finalDecision.tapX,
+            tapY = finalDecision.tapY,
+            allowDodgeRight = false,
+          )
+        if (tapped) {
+          CalibrationCache.recordProfileLink(finalDecision.tapX, finalDecision.tapY)
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          hasLeftBrowserAfterLinkTap = false
+          awaitingProfileLinkAfterStart = false
+          hasConfirmedStartGreyOrStep4 = true
+          lastLinkTapTimeMs = clickedAt
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          awaitingInstagramUntilMs = clickedAt + 12_000L
+          val handleInfo = (finalDecision.targetHandle ?: state.activeTargetHandle)?.let { " $it" }.orEmpty()
+          AutomationCoordinator.log(LogLevel.INFO, "→ Ouverture du profil$handleInfo")
+        }
+      }
+
+      is ScreenDecision.TapOpenInInstagramPrompt -> {
+        waitingReasonCount = 0
+        val minPromptWait = maxOf(900L, perf.sameActionDebounceMs * 2L)
+        if (now - lastPromptTapTimeMs < minPromptWait) return
+        AutomationCoordinator.updatePhase(AutomationPhase.OPENING_PROFILE_LINK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          lastPromptTapTimeMs = clickedAt
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          awaitingInstagramUntilMs = clickedAt + 12_000L
+          AutomationCoordinator.log(LogLevel.INFO, "→ Ouverture dans ${finalDecision.promptLabel}")
+        }
+      }
+
+      is ScreenDecision.TapFollowButton -> {
+        waitingReasonCount = 0
+        awaitingInstagramUntilMs = 0L
+        hasLeftBrowserAfterLinkTap = true
+        hasEnteredInstagramForTask = true
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
+        awaitingProfileLinkAfterStart = false
+        preFollowedConfirmStreak = 0
+
+        val elapsedInIg = now - firstEnteredInstagramMs
+        val expectedHandle = state.activeTargetHandle?.trim()?.removePrefix("@")?.lowercase()
+        val visibleHandle = NodeCalibrator.detectVisibleInstagramHandle(captured.snapshots, screenW, screenH)
+        val expectedHandleVisible =
+          expectedHandle == null ||
+            NodeCalibrator.containsExpectedInstagramHandle(captured.snapshots, expectedHandle, screenH)
+
+        // Reopen at most ONCE if an obviously stale previous profile stayed on screen; never loop endlessly (handles may have been renamed).
+        if (expectedHandle != null &&
+          !expectedHandleVisible &&
+          visibleHandle != null &&
+          visibleHandle != expectedHandle &&
+          !visibleHandle.contains(expectedHandle) &&
+          !expectedHandle.contains(visibleHandle) &&
+          followLinkReopenCount < 1
+        ) {
+          instagramProfileReadyAtMs = 0L
+          if (elapsedInIg >= 3_500L) {
+            followLinkReopenCount++
+            sameTaskReopenCycles++
+            hasEnteredInstagramForTask = false
+            firstEnteredInstagramMs = 0L
+            lastFollowTapTimeMs = 0L
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Ancien profil affiché (@$visibleHandle) — réouverture du lien…")
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            bringBrowserToFront(state.preferredBrowserPackage)
+            return
+          }
+          AutomationCoordinator.updateTelemetry("Redirection vers @$expectedHandle en cours…")
+          return
+        }
+
+        val hasProfileStructure =
+          finalDecision.node.className == "color.InstagramFollow" ||
+            NodeCalibrator.hasInstagramProfileStructure(captured.snapshots, screenH) ||
+            expectedHandleVisible ||
+            isBrowserOnIg
+
+        val looksLikeFeedScreen =
+          expectedHandle != null &&
+            !expectedHandleVisible &&
+            NodeCalibrator.looksLikeInstagramFeedScreen(captured.snapshots, screenH)
+
+        if (looksLikeFeedScreen || (!hasProfileStructure && elapsedInIg >= 5_500L)) {
+          if (followLinkReopenCount < 1) {
+            followLinkReopenCount++
+            sameTaskReopenCycles++
+            hasEnteredInstagramForTask = false
+            firstEnteredInstagramMs = 0L
+            instagramProfileReadyAtMs = 0L
+            lastFollowTapTimeMs = 0L
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Fil d'actualité / hors profil détecté — réouverture du lien…")
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            bringBrowserToFront(state.preferredBrowserPackage)
+            return
+          }
+          AutomationCoordinator.updateTelemetry("Attente du profil @$expectedHandle…")
+          return
+        }
+
+        if (!hasProfileStructure && elapsedInIg < 4_500L) {
+          instagramProfileReadyAtMs = 0L
+          AutomationCoordinator.updateTelemetry("Chargement du profil Instagram…")
+          return
+        }
+
+        if (expectedHandle != null && !expectedHandleVisible && elapsedInIg < 2_200L) {
+          AutomationCoordinator.updateTelemetry("Attente affichage de @$expectedHandle…")
+          return
+        }
+
+        if (instagramProfileReadyAtMs == 0L) {
+          instagramProfileReadyAtMs = now
+        }
+        val settleSinceReady = now - instagramProfileReadyAtMs
+        if (settleSinceReady < 480L) {
+          AutomationCoordinator.updateTelemetry("Stabilisation du profil Instagram…")
+          return
+        }
+
+        if (followTapAttempts >= 4) {
+          sameTaskReopenCycles++
+          followTapAttempts = 0
+          hasEnteredInstagramForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          lastFollowTapTimeMs = 0L
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ « Suivre » bloqué 3× — signalement lien cassé…")
+          } else {
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ « Suivre » sans réaction — réouverture du profil…")
+          }
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          return
+        }
+
+        val minFollowWait = maxOf(3_200L, perf.sameActionDebounceMs * 4L)
+        if (lastFollowTapTimeMs > 0L && now - lastFollowTapTimeMs < minFollowWait) return
+        AutomationCoordinator.updatePhase(AutomationPhase.FOLLOWING_PROFILE)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          followTapAttempts++
+          CalibrationCache.recordFollow(finalDecision.tapX, finalDecision.tapY)
+          lastFollowTapTimeMs = System.currentTimeMillis()
+          lastFollowTapY = finalDecision.tapY
+          lastDecisionKind = currentKind
+          lastActionTimeMs = lastFollowTapTimeMs
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(
+            LogLevel.INFO,
+            if (followTapAttempts > 1) "→ Nouvel essai sur « Suivre » (#$followTapAttempts)"
+            else "→ Clic sur « Suivre »",
+          )
+        }
+      }
+
+      is ScreenDecision.FollowVerified -> {
+        // Safety guard: never treat pr.social or a pre-link state as followed!
+        if ((isOnPrSocial && pkg !in AutomationConfig.INSTAGRAM_PACKAGES) ||
+          (!hasEnteredInstagramForTask && pkg !in AutomationConfig.INSTAGRAM_PACKAGES)
+        ) {
+          preFollowedConfirmStreak = 0
+          AutomationCoordinator.updateTelemetry("Attente ouverture du profil Instagram…")
+          return
+        }
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
+        val elapsedInIg = now - firstEnteredInstagramMs
+        val expectedHandle = state.activeTargetHandle?.trim()?.removePrefix("@")?.lowercase()
+        val visibleHandle = NodeCalibrator.detectVisibleInstagramHandle(captured.snapshots, screenW, screenH)
+        val expectedHandleVisible =
+          expectedHandle == null ||
+            NodeCalibrator.containsExpectedInstagramHandle(captured.snapshots, expectedHandle, screenH)
+
+        if (expectedHandle != null &&
+          !expectedHandleVisible &&
+          visibleHandle != null &&
+          visibleHandle != expectedHandle &&
+          !visibleHandle.contains(expectedHandle) &&
+          !expectedHandle.contains(visibleHandle) &&
+          followLinkReopenCount < 1
+        ) {
+          preFollowedConfirmStreak = 0
+          if (elapsedInIg >= 3_800L) {
+            followLinkReopenCount++
+            sameTaskReopenCycles++
+            hasEnteredInstagramForTask = false
+            firstEnteredInstagramMs = 0L
+            instagramProfileReadyAtMs = 0L
+            lastFollowTapTimeMs = 0L
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Profil Instagram incorrect (@$visibleHandle) — réouverture du lien…")
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            bringBrowserToFront(state.preferredBrowserPackage)
+            return
+          }
+          AutomationCoordinator.updateTelemetry("Attente redirection vers @$expectedHandle…")
+          return
+        }
+
+        // If Follow was NOT tapped by us during this task, guard against stale previous IG profile screens
+        // or premature matches before the target profile actually finishes loading.
+        if (lastFollowTapTimeMs == 0L) {
+          if (lastLinkTapTimeMs == 0L && pkg !in AutomationConfig.INSTAGRAM_PACKAGES && !isBrowserOnIg) {
+            preFollowedConfirmStreak = 0
+            AutomationCoordinator.updateTelemetry("Attente ouverture du lien Instagram…")
+            return
+          }
+          val hasProfileLoaded =
+            NodeCalibrator.hasInstagramProfileStructure(captured.snapshots, screenH) ||
+              expectedHandleVisible ||
+              isBrowserOnIg
+          if (!hasProfileLoaded && elapsedInIg < 6_000L) {
+            preFollowedConfirmStreak = 0
+            AutomationCoordinator.updateTelemetry("Chargement du profil Instagram…")
+            return
+          }
+          preFollowedConfirmStreak++
+          val elapsedSinceLink = if (lastLinkTapTimeMs > 0L) now - lastLinkTapTimeMs else elapsedInIg
+          val minIgWait = if (expectedHandle != null && !expectedHandleVisible) 4_800L else 4_200L
+          val minStreak = if (expectedHandle != null && !expectedHandleVisible) 5 else 4
+          if (preFollowedConfirmStreak < minStreak || elapsedInIg < minIgWait || elapsedSinceLink < 4_200L) {
+            val remSec = ((maxOf(minIgWait - elapsedInIg, 4_200L - elapsedSinceLink)).coerceAtLeast(0L) / 1000L) + 1L
+            AutomationCoordinator.updateTelemetry("Vérification du profil sur Instagram (${remSec}s)…")
+            return
+          }
+        }
+        waitingReasonCount = 0
+        awaitingInstagramUntilMs = 0L
+        awaitingProfileLinkAfterStart = false
+        followReturnAttempts = 0
+        AutomationCoordinator.setHasFollowedCurrentTask(true)
+        AutomationCoordinator.updatePhase(AutomationPhase.VERIFYING_FOLLOWED)
+        AutomationCoordinator.log(LogLevel.SUCCESS, "✓ Suivi confirmé (${finalDecision.matchedLabel})")
+
+        // Keep Instagram in foreground long enough after tapping Follow so the follow request completes cleanly
+        val minFollowDwell =
+          if (lastFollowTapTimeMs > 0L) {
+            val targetAt = lastFollowTapTimeMs + maxOf(1_500L, perf.postVerifyFollowDelayMs * 4L)
+            (targetAt - System.currentTimeMillis()).coerceAtLeast(perf.postVerifyFollowDelayMs)
+          } else {
+            perf.postVerifyFollowDelayMs
+          }
+        var dwellRemaining = minFollowDwell
+        while (dwellRemaining > 0L) {
+          lastTickHeartbeatMs = System.currentTimeMillis()
+          lastStageProgressMs = lastTickHeartbeatMs
+          val cur = AutomationCoordinator.state.value
+          if (!cur.isRunning || cur.isPaused) return
+          val step = minOf(250L, dwellRemaining)
+          delay(step)
+          dwellRemaining -= step
+        }
+
+        // Close Event 4 (FOLLOW_PROFILE) definitively and open Event 5 (RETURN_TO_BROWSER)
+        initialStageSynced = true
+        advanceEventStage(TaskEventStage.RETURN_TO_BROWSER)
+        triggerReturnToBrowserFromStage5(state, pkg, screenW, screenH, perf, workDispatcher)
+        lastDecisionKind = currentKind
+        lastActionTimeMs = System.currentTimeMillis()
+      }
+
+      is ScreenDecision.TapRecentsBrowserCard -> {
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          returningViaRecentsUntilMs = 0L
+          recentsSwitchAttempts = 0
+          returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(350L, perf.returnSettlementMs * 2L)
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          AutomationCoordinator.log(LogLevel.INFO, "→ Retour sur ${finalDecision.browserName}")
+        }
+      }
+
+      is ScreenDecision.TapVerifySubscription -> {
+        // Safety guard: never click Verify unless Instagram profile follow genuinely happened!
+        val actuallyVisitedIg = hasEnteredInstagramForTask &&
+          (lastLinkTapTimeMs > 0L || lastFollowTapTimeMs > 0L || state.hasFollowedCurrentTask)
+        if (!state.hasFollowedCurrentTask || awaitingProfileLinkAfterStart || !actuallyVisitedIg) {
+          tooFastDetectedAtMs = 0L
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          hasEnteredInstagramForTask = false
+          preFollowedConfirmStreak = 0
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          AutomationCoordinator.updateTelemetry(
+            if (awaitingProfileLinkAfterStart) {
+              "Attente du clic sur www.instagram.com avant vérification…"
+            } else {
+              "Suivi non effectué — ouverture du lien Instagram requise…"
+            },
+          )
+          return
+        }
+        waitingReasonCount = 0
+        followReturnAttempts = 0
+
+        if (finalDecision.isTooFastRetry) {
+          if (tooFastRetryCount >= 4 || verifyTapRetries >= 7) {
+            sameTaskReopenCycles++
+            AutomationCoordinator.log(
+              LogLevel.WARNING,
+              if (sameTaskReopenCycles >= 3) "⚠ « Revérifier » bloqué — signalement lien cassé…"
+              else "⚠ « Revérifier » épuisé — réouverture du profil Instagram…",
+            )
+            AutomationCoordinator.setHasFollowedCurrentTask(false)
+            hasEnteredInstagramForTask = false
+            hasLeftBrowserAfterLinkTap = false
+            hasClickedVerifyForTask = false
+            firstEnteredInstagramMs = 0L
+            instagramProfileReadyAtMs = 0L
+            followTapAttempts = 0
+            followReturnAttempts = 0
+            preFollowedConfirmStreak = 0
+            lastFollowTapTimeMs = 0L
+            verifyTapRetries = 0
+            tooFastDetectedAtMs = 0L
+            tooFastRetryCount = 0
+            if (sameTaskReopenCycles >= 3) {
+              brokenLinkRecoveryPending = true
+              brokenLinkRecoveryRequestedAtMs = now
+            }
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            return
+          }
+          if (tooFastDetectedAtMs == 0L) {
+            tooFastDetectedAtMs = now
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ « Un peu trop vite » détecté — pause avant « Revérifier »")
+          }
+          val requiredWaitMs = 5_500L + (tooFastRetryCount * 2_000L)
+          val waitedMs = now - tooFastDetectedAtMs
+          if (waitedMs < requiredWaitMs) {
+            val remSec = ((requiredWaitMs - waitedMs) / 1000L) + 1L
+            AutomationCoordinator.updateTelemetry("« Un peu trop vite » — « Revérifier » dans ${remSec}s…")
+            return
+          }
+        } else {
+          tooFastDetectedAtMs = 0L
+          if (verifyTapRetries == 0 && lastLinkTapTimeMs > 0L) {
+            val elapsedSinceLink = now - lastLinkTapTimeMs
+            val minTotalBeforeVerifyMs = 6_200L
+            if (elapsedSinceLink < minTotalBeforeVerifyMs) {
+              val remSec = ((minTotalBeforeVerifyMs - elapsedSinceLink) / 1000L) + 1L
+              AutomationCoordinator.updateTelemetry("Attente anti « trop vite » (${remSec}s)…")
+              return
+            }
+          }
+        }
+
+        if (verifyTapRetries >= 7) {
+          sameTaskReopenCycles++
+          AutomationCoordinator.log(
+            LogLevel.WARNING,
+            if (sameTaskReopenCycles >= 3) "⚠ Vérification bloquée — signalement lien cassé…"
+            else "⚠ Vérification bloquée — reprise du lien Instagram",
+          )
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          hasEnteredInstagramForTask = false
+          hasLeftBrowserAfterLinkTap = false
+          hasClickedVerifyForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          followTapAttempts = 0
+          followReturnAttempts = 0
+          preFollowedConfirmStreak = 0
+          lastFollowTapTimeMs = 0L
+          verifyTapRetries = 0
+          tooFastDetectedAtMs = 0L
+          tooFastRetryCount = 0
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+          }
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          return
+        }
+        if (AutomationCoordinator.state.value.pendingRewardUsd <= 0.0) {
+          AutomationCoordinator.setPendingRewardUsd(
+            NodeCalibrator.extractRewardUsd(captured.snapshots, screenH),
+            resetPrevious = false,
+          )
+        }
+        AutomationCoordinator.updatePhase(AutomationPhase.VERIFYING_SUBSCRIPTION)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          verifyTapRetries++
+          if (finalDecision.isTooFastRetry) {
+            tooFastRetryCount++
+            tooFastDetectedAtMs = 0L
+          }
+          hasClickedVerifyForTask = true
+          CalibrationCache.recordVerify(finalDecision.tapX, finalDecision.tapY)
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(
+            LogLevel.INFO,
+            if (finalDecision.isTooFastRetry) "→ Clic « Revérifier » (#$tooFastRetryCount)"
+            else "→ Clic « Vérifier mon abonnement »",
+          )
+        }
+      }
+
+      is ScreenDecision.WaitAndTapNextTask -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.updatePhase(AutomationPhase.WAITING_POST_VERIFY)
+        var remaining = AutomationConfig.POST_VERIFY_WAIT_MS
+        while (remaining > 0L) {
+          lastTickHeartbeatMs = System.currentTimeMillis()
+          lastStageProgressMs = lastTickHeartbeatMs
+          val cur = AutomationCoordinator.state.value
+          if (!cur.isRunning) return
+          if (!cur.isPaused) {
+            AutomationCoordinator.updatePostVerifyRemaining(remaining)
+            delay(250L)
+            remaining -= 250L
+          } else {
+            delay(350L)
+          }
+        }
+        AutomationCoordinator.updatePostVerifyRemaining(0L)
+
+        var nextTapX = finalDecision.tapX
+        var nextTapY = finalDecision.tapY
+        var nextNode = finalDecision.node
+        var nextRawNodes = captured.rawNodes
+
+        var freshRoot = findTargetWindowRoot()
+        if (freshRoot == null) {
+          delay(450L)
+          freshRoot = findTargetWindowRoot()
+        }
+        val freshCaptured = freshRoot?.let { captureTree(it, screenHeight = screenH, enhancedCompatibility = !state.effectiveOcrEnabled) }
+        val freshTreeDecision =
+          freshCaptured?.let {
+            NodeCalibrator.analyzeScreen(
+              packageName = freshRoot.packageName?.toString().orEmpty(),
+              nodes = it.snapshots,
+              screenWidth = screenW,
+              screenHeight = screenH,
+              hasFollowedCurrentTask = true,
+              preferInstagramLite = preferIgLite,
+              expectedStage = TaskEventStage.POST_VERIFY_AND_NEXT,
+              knownOwnCompteHandle = ownAccountHandle,
+            )
+          }
+
+        var freshOcrDecision: ScreenDecision? = null
+        if (freshTreeDecision is ScreenDecision.WaitAndTapNextTask) {
+          nextTapX = freshTreeDecision.tapX
+          nextTapY = freshTreeDecision.tapY
+          nextNode = freshTreeDecision.node
+          nextRawNodes = freshCaptured.rawNodes
+        } else if (
+          freshTreeDecision !is ScreenDecision.TapNextTaskImmediate &&
+            freshTreeDecision !is ScreenDecision.TapVerifySubscription &&
+            state.effectiveOcrEnabled &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        ) {
+          lastScreenshotTimeMs = System.currentTimeMillis()
+          val freshOcr =
+            withTimeoutOrNull(4_500L) {
+              ocrRecognizer.captureAndAnalyze(
+                service = this@TaskPilotAccessibilityService,
+                packageName = freshRoot?.packageName?.toString().orEmpty(),
+                screenWidth = screenW,
+                screenHeight = screenH,
+                hasFollowedCurrentTask = true,
+                preferInstagramLite = preferIgLite,
+                recentlyTappedFollow = false,
+                isOnPrSocialHint = true,
+                ignoreOverlayRect = overlay?.getOverlayBounds(),
+                expectedStage = TaskEventStage.POST_VERIFY_AND_NEXT,
+                knownOwnCompteHandle = ownAccountHandle,
+              )
+            }
+          freshOcrDecision = freshOcr?.decision
+          if (freshOcrDecision is ScreenDecision.WaitAndTapNextTask) {
+            nextTapX = freshOcrDecision.tapX
+            nextTapY = freshOcrDecision.tapY
+            nextNode = freshOcrDecision.node
+          }
+        }
+
+        // If verification reverted back to "Vérifier mon abonnement", reopen Event 6 and retry instead of counting or skipping
+        if (freshTreeDecision is ScreenDecision.TapVerifySubscription ||
+          freshOcrDecision is ScreenDecision.TapVerifySubscription
+        ) {
+          advanceEventStage(TaskEventStage.VERIFY_SUBSCRIPTION)
+          AutomationCoordinator.updateTelemetry("Vérification à relancer — nouvel essai…")
+          return
+        }
+
+        // If PR Social switched to failure / unavailable ("Toutes les places...", "Échoué", etc.) during the 5s wait, DO NOT credit!
+        val postWaitFailed =
+          (freshTreeDecision as? ScreenDecision.TapNextTaskImmediate)
+            ?: (freshOcrDecision as? ScreenDecision.TapNextTaskImmediate)
+        if (postWaitFailed != null) {
+          AutomationCoordinator.updatePhase(AutomationPhase.SKIPPING_FULL_TASK)
+          val skippedTapped =
+            executeActionClick(
+              postWaitFailed.node,
+              postWaitFailed.tapX,
+              postWaitFailed.tapY,
+              freshCaptured?.rawNodes ?: nextRawNodes,
+            )
+          if (skippedTapped) {
+            CalibrationCache.recordNextTask(postWaitFailed.tapX, postWaitFailed.tapY)
+            AutomationCoordinator.recordSkippedFullTask()
+            AutomationCoordinator.setHasFollowedCurrentTask(false)
+            resetPerTaskState()
+            nextTaskSettlingUntilMs = System.currentTimeMillis() + 500L
+            lastDecisionKind = "skip_next"
+            lastActionTimeMs = System.currentTimeMillis()
+            refreshNextActionJitter(state.humanModeEnabled, perf)
+            AutomationCoordinator.log(
+              LogLevel.WARNING,
+              "Vérification non créditée — passage à la tâche suivante sans compter de gain.",
+            )
+          }
+          return
+        }
+
+        if (AutomationCoordinator.state.value.pendingRewardUsd <= 0.0) {
+          val fallbackReward =
+            NodeCalibrator.extractRewardUsd(freshCaptured?.snapshots ?: captured.snapshots, screenH)
+          AutomationCoordinator.setPendingRewardUsd(fallbackReward, resetPrevious = false)
+        }
+
+        val confirmedAfterWait =
+          finalDecision.isConfirmedVerification ||
+            (freshTreeDecision as? ScreenDecision.WaitAndTapNextTask)?.isConfirmedVerification == true ||
+            (freshOcrDecision as? ScreenDecision.WaitAndTapNextTask)?.isConfirmedVerification == true ||
+            (hasClickedVerifyForTask && hasEnteredInstagramForTask)
+
+        if (!verifiedThisTask) {
+          if (confirmedAfterWait && hasEnteredInstagramForTask) {
+            verifiedThisTask = true
+            AutomationCoordinator.recordVerifiedTask()
+            val updatedState = AutomationCoordinator.state.value
+            AutomationCoordinator.log(
+              LogLevel.SUCCESS,
+              "✓ Tâche vérifiée • Gains : ${updatedState.formattedEarningsUsd} (${updatedState.currentCycleLoops}/${updatedState.maxLoopsPerCycle})",
+            )
+          } else {
+            AutomationCoordinator.clearPendingReward()
+            AutomationCoordinator.log(
+              LogLevel.WARNING,
+              "⚠ Gain non confirmé — tâche suivante",
+            )
+          }
+        }
+
+        val freshNextStillVisible =
+          freshTreeDecision is ScreenDecision.WaitAndTapNextTask ||
+            freshOcrDecision is ScreenDecision.WaitAndTapNextTask
+        val modalAlreadyClosed =
+          freshCaptured != null && !NodeCalibrator.hasPrSocialModalMarkers(freshCaptured.snapshots)
+
+        if (!freshNextStillVisible && (modalAlreadyClosed || (freshCaptured == null && freshOcrDecision == null))) {
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 300L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          checkCycleLimitReached()
+          return
+        }
+
+        AutomationCoordinator.updatePhase(AutomationPhase.CLICKING_NEXT_TASK)
+        val tappedNext = executeActionClick(nextNode, nextTapX, nextTapY, nextRawNodes)
+        if (tappedNext) {
+          CalibrationCache.recordNextTask(nextTapX, nextTapY)
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 500L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.INFO, "→ Passage à la tâche suivante")
+          checkCycleLimitReached()
+        }
+      }
+
+      is ScreenDecision.TapNextTaskImmediate -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.updatePhase(AutomationPhase.SKIPPING_FULL_TASK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          CalibrationCache.recordNextTask(finalDecision.tapX, finalDecision.tapY)
+          AutomationCoordinator.recordSkippedFullTask()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 500L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          val updatedState = AutomationCoordinator.state.value
+          AutomationCoordinator.log(
+            LogLevel.WARNING,
+            "⏭ Places prises → suivante (${updatedState.currentCycleLoops}/${updatedState.maxLoopsPerCycle})",
+          )
+        }
+      }
+
+      is ScreenDecision.TapKeepTask -> {
+        if (now < confirmingBrokenTaskCancellationUntilMs) {
+          return
+        }
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.WARNING, "→ Maintien de la tâche (évite l'annulation)")
+        }
+      }
+
+      is ScreenDecision.DismissWrongTaskModal -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.clearPendingReward()
+        AutomationCoordinator.setHasFollowedCurrentTask(false)
+        resetPerTaskState()
+        nextTaskSettlingUntilMs = System.currentTimeMillis() + 400L
+        val closeNode = finalDecision.node
+        val dismissed =
+          if (closeNode != null) {
+            executeActionClick(closeNode, finalDecision.tapX, finalDecision.tapY)
+          } else {
+            performBack3Button()
+          }
+        if (!dismissed) {
+          performBack3Button()
+        }
+        lastDecisionKind = currentKind
+        lastActionTimeMs = System.currentTimeMillis()
+        refreshNextActionJitter(state.humanModeEnabled, perf)
+        AutomationCoordinator.log(
+          LogLevel.INFO,
+          "⏭ Tâche non-Instagram ignorée (${finalDecision.detectedLabel})",
+        )
+      }
+
+      is ScreenDecision.TapCancelUnfollowModal -> {
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          lastFollowTapTimeMs = clickedAt
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          nextTaskSettlingUntilMs = clickedAt + 900L
+          AutomationCoordinator.log(LogLevel.WARNING, "🛡 Pop-up « Se désabonner » évitée (clic « Annuler »)")
+        }
+      }
+
+      is ScreenDecision.DismissInstagramPopup -> {
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          nextTaskSettlingUntilMs = clickedAt + 650L
+          AutomationCoordinator.log(LogLevel.INFO, "→ Pop-up Instagram fermée (${finalDecision.label})")
+        }
+      }
+
+      is ScreenDecision.DismissBrowserBanner -> {
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          nextTaskSettlingUntilMs = clickedAt + 550L
+          AutomationCoordinator.log(LogLevel.INFO, "→ Bannière navigateur fermée (${finalDecision.label})")
+        }
+      }
+
+      is ScreenDecision.InstagramProfileUnavailable -> {
+        waitingReasonCount = 0
+        hasEnteredInstagramForTask = true
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
+        val elapsedInIg = now - firstEnteredInstagramMs
+        if (elapsedInIg < 2_400L) {
+          AutomationCoordinator.updateTelemetry("Vérification de la disponibilité du profil…")
+          return
+        }
+        sameTaskReopenCycles++
+        if (followLinkReopenCount < 1 && sameTaskReopenCycles <= 1) {
+          followLinkReopenCount++
+          hasEnteredInstagramForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          lastFollowTapTimeMs = 0L
+          AutomationCoordinator.log(LogLevel.WARNING, "↻ Profil indisponible — réessai d'ouverture du lien…")
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          nextTaskSettlingUntilMs = now + 700L
+        } else {
+          brokenLinkRecoveryPending = true
+          brokenLinkRecoveryRequestedAtMs = now
+          hasEnteredInstagramForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          lastFollowTapTimeMs = 0L
+          AutomationCoordinator.log(LogLevel.WARNING, "⚠ ${finalDecision.reason} Retour pour signaler le lien…")
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          nextTaskSettlingUntilMs = now + 700L
+        }
+      }
+
+      is ScreenDecision.AlertInstagramBlockedOrLogin -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.pauseForAlert(finalDecision.reason)
+      }
+
+      is ScreenDecision.WaitingForScreen -> {
+        waitingReasonCount++
+        AutomationCoordinator.updateTelemetry(finalDecision.reason)
+        if (
+          finalDecision.reason.contains("recherche de « Continuer »", ignoreCase = true) &&
+            waitingReasonCount >= 2
+        ) {
+          val hudBounds = overlay?.getOverlayBounds()
+          if (hudBounds != null && hudBounds.top < (screenH * 0.48f).toInt()) {
+            overlay?.nudgeAwayFromTargetY((screenH * 0.22f).toInt(), screenH)
+          }
+        }
+        val isOnInstagramScreen =
+          pkg in AutomationConfig.INSTAGRAM_PACKAGES ||
+            isOnInstagramBrowserScreen(captured.snapshots, screenH)
+        val isOnPrSocialScreen =
+          isOnPrSocial ||
+            captured.snapshots.any {
+              val t = it.text?.lowercase().orEmpty()
+              t.contains("pr.social") || t.contains("abonnement sur instagram") || t.contains("tâches")
+            }
+        val activeBanner = NodeCalibrator.inspectActiveTaskBanner(captured.snapshots, screenH)
+        val stallElapsedMs = if (lastStageProgressMs > 0L) now - lastStageProgressMs else 0L
+
+        if (
+          currentEventStage == TaskEventStage.START_TASK &&
+            lastStartTapTimeMs == 0L &&
+            isOnPrSocialScreen &&
+            pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES &&
+            !NodeCalibrator.hasPrSocialModalMarkers(captured.snapshots) &&
+            now >= modalOpeningSettlingUntilMs &&
+            stallElapsedMs >= 2_400L
+        ) {
+          waitingReasonCount = 0
+          lastDecisionKind = null
+          lastActionTimeMs = 0L
+          advanceEventStage(TaskEventStage.SELECT_TASK)
+          AutomationCoordinator.log(LogLevel.INFO, "↻ Réouverture de la tâche…")
+          wakeSignal.trySend(Unit)
+        } else if (
+          currentEventStage == TaskEventStage.SELECT_TASK &&
+            stallElapsedMs >= 22_000L &&
+            now >= awaitingInstagramUntilMs &&
+            now - lastUrlNavigateTimeMs >= 18_000L
+        ) {
+          lastStageProgressMs = now
+          waitingReasonCount = 0
+          selectScrollSwipeCount = 0
+          AutomationCoordinator.log(LogLevel.INFO, "↻ Actualisation automatique de pr.social/tasks…")
+          launchBrowserToTasksUrl()
+          nextTaskSettlingUntilMs = now + 1_200L
+        } else if (
+          currentEventStage == TaskEventStage.FOLLOW_PROFILE &&
+            lastFollowTapTimeMs == 0L &&
+            ((followLinkReopenCount < 1 && stallElapsedMs >= 11_000L) ||
+              (followLinkReopenCount >= 1 && stallElapsedMs >= 16_000L))
+        ) {
+          followLinkReopenCount++
+          sameTaskReopenCycles++
+          lastStageProgressMs = now
+          waitingReasonCount = 0
+          hasEnteredInstagramForTask = false
+          hasLeftBrowserAfterLinkTap = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          preFollowedConfirmStreak = 0
+          followTapAttempts = 0
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ Profil Instagram injoignable — signalement lien cassé…")
+          } else {
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Profil Instagram non chargé — réouverture du lien…")
+          }
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          nextTaskSettlingUntilMs = now + 700L
+        } else if (
+          currentEventStage != TaskEventStage.SELECT_TASK &&
+            stallElapsedMs >= 28_000L &&
+            now >= awaitingInstagramUntilMs
+        ) {
+          sameTaskReopenCycles++
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+          }
+          lastStageProgressMs = now
+          waitingReasonCount = 0
+          initialStageSynced = false
+          awaitingProfileLinkAfterStart = false
+          returningViaRecentsUntilMs = 0L
+          hasEnteredInstagramForTask = false
+          hasLeftBrowserAfterLinkTap = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          preFollowedConfirmStreak = 0
+          followTapAttempts = 0
+          followReturnAttempts = 0
+          AutomationCoordinator.log(LogLevel.WARNING, "↻ Blocage détecté (${currentEventStage.name}) — resynchronisation auto…")
+          if (pkg !in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+            bringBrowserToFront(state.preferredBrowserPackage)
+          }
+          advanceEventStage(TaskEventStage.SELECT_TASK)
+          nextTaskSettlingUntilMs = now + 700L
+        } else if (
+          currentEventStage == TaskEventStage.SELECT_TASK &&
+            waitingReasonCount >= 6 &&
+            now >= awaitingInstagramUntilMs &&
+            now - lastSwipeUpTimeMs >= 2_800L &&
+            !isOnInstagramScreen &&
+            isOnPrSocialScreen &&
+            pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES &&
+            (!activeBanner.hasBanner || activeBanner.isNonInstagram) &&
+            !NodeCalibrator.hasPrSocialModalMarkers(captured.snapshots) &&
+            !finalDecision.reason.contains("Aucune tâche", ignoreCase = true) &&
+            !finalDecision.reason.contains("Session pr.social", ignoreCase = true) &&
+            !finalDecision.reason.contains("Cloudflare", ignoreCase = true)
+        ) {
+          if (selectScrollSwipeCount % 2 == 0) {
+            performSwipeUp(screenW, screenH)
+          } else {
+            performSwipeDown(screenW, screenH)
+          }
+          selectScrollSwipeCount++
+          lastSwipeUpTimeMs = System.currentTimeMillis()
+          nextTaskSettlingUntilMs = lastSwipeUpTimeMs + 500L
+          waitingReasonCount = 0
+        } else if (waitingReasonCount >= 18) {
+          waitingReasonCount = 0
+          AutomationCoordinator.log(LogLevel.INFO, finalDecision.reason)
+        }
+      }
+    }
+  }
+
+  private suspend fun triggerReturnToBrowserFromStage5(
+    state: AutomationState,
+    pkg: String,
+    screenW: Int,
+    screenH: Int,
+    perf: PerformanceProfile,
+    workDispatcher: kotlinx.coroutines.CoroutineDispatcher,
+  ) {
+    followReturnAttempts++
+    AutomationCoordinator.updatePhase(AutomationPhase.RETURNING_TO_CHROME)
+    val isInExternalIgApp = pkg in AutomationConfig.INSTAGRAM_PACKAGES
+    val useRecentsSwitch =
+      isInExternalIgApp &&
+        followReturnAttempts == 1 &&
+        (state.navigationReturnMode == NavigationReturnMode.THREE_BUTTON_RECENTS ||
+          pkg == AutomationConfig.INSTAGRAM_LITE_PACKAGE)
+
+    if (useRecentsSwitch) {
+      val openedRecents = openRecents3Button()
+      if (openedRecents) {
+        returningViaRecentsUntilMs = System.currentTimeMillis() + 2_600L
+        recentsSwitchAttempts = 0
+        val browserLabel = AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)
+        AutomationCoordinator.log(LogLevel.INFO, "→ Retour $browserLabel (Récents)")
+        delay(maxOf(220L, perf.returnSettlementMs))
+        val recentsPkg = rootInActiveWindow?.packageName?.toString().orEmpty()
+        if (recentsPkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+          returningViaRecentsUntilMs = 0L
+          returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(350L, perf.returnSettlementMs * 2L)
+        } else {
+          handleRecentsReturnTick(state, recentsPkg, screenW, screenH, perf, workDispatcher)
+        }
+      } else {
+        bringBrowserToFront(state.preferredBrowserPackage)
+        returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+      }
+    } else if (isInExternalIgApp && state.navigationReturnMode == NavigationReturnMode.THREE_BUTTON_BACK && followReturnAttempts == 1) {
+      val backed = performBack3Button()
+      delay(maxOf(220L, perf.returnSettlementMs))
+      val currentPkg = findTargetWindowRoot()?.packageName?.toString().orEmpty()
+      if (!backed || currentPkg in AutomationConfig.INSTAGRAM_PACKAGES) {
+        bringBrowserToFront(state.preferredBrowserPackage)
+        returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+      }
+    } else if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+      // Instagram opened inside a browser tab (not external IG app): Back exits IG tab back to pr.social/tasks!
+      if (followReturnAttempts <= 2) {
+        val backed = performBack3Button()
+        delay(maxOf(260L, perf.returnSettlementMs * 2L))
+        if (!backed) {
+          launchBrowserToTasksUrl()
+        } else {
+          returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+        }
+      } else {
+        launchBrowserToTasksUrl()
+      }
+    } else {
+      // NEVER send GLOBAL_ACTION_BACK once Recents/Browser transition is underway — Back inside Brave/Chrome closes the PR Social modal!
+      bringBrowserToFront(state.preferredBrowserPackage)
+      returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+    }
+    lastActionTimeMs = System.currentTimeMillis()
+  }
+
+  private suspend fun handleRecentsReturnTick(
+    state: AutomationState,
+    activePkg: String,
+    screenW: Int,
+    screenH: Int,
+    perf: PerformanceProfile,
+    workDispatcher: kotlinx.coroutines.CoroutineDispatcher,
+  ) {
+    recentsSwitchAttempts++
+    val candidateSnapshots = mutableListOf<UiNodeSnapshot>()
+    val candidateRawNodes = mutableMapOf<Int, AccessibilityNodeInfo>()
+
+    val primaryRoot = rootInActiveWindow ?: findTargetWindowRoot(includeSystemUi = true)
+    if (primaryRoot != null) {
+      val captured = captureTree(primaryRoot, enhancedCompatibility = true)
+      candidateSnapshots.addAll(captured.snapshots)
+      candidateRawNodes.putAll(captured.rawNodes)
+    }
+
+    // Also inspect all visible launcher/system windows if primary root didn't yield the browser card
+    var treeCard =
+      NodeCalibrator.findBrowserInRecents(
+        nodes = candidateSnapshots,
+        preferredBrowserPackage = state.preferredBrowserPackage,
+        screenWidth = screenW,
+        screenHeight = screenH,
+      )
+
+    if (treeCard == null) {
+      val extraRoots =
+        runCatching {
+          windows
+            ?.mapNotNull { runCatching { it.root }.getOrNull() }
+            ?.filter {
+              val p = runCatching { it.packageName?.toString() }.getOrNull()
+              it != primaryRoot && p != packageName
+            }
+            .orEmpty()
+        }.getOrDefault(emptyList())
+      for (winRoot in extraRoots) {
+        val extraCaptured = captureTree(winRoot, enhancedCompatibility = true)
+        val match =
+          NodeCalibrator.findBrowserInRecents(
+            nodes = extraCaptured.snapshots,
+            preferredBrowserPackage = state.preferredBrowserPackage,
+            screenWidth = screenW,
+            screenHeight = screenH,
+          )
+        if (match != null) {
+          treeCard = match
+          candidateRawNodes.putAll(extraCaptured.rawNodes)
+          break
+        }
+      }
+    }
+
+    val now = System.currentTimeMillis()
+    val chosenDecision =
+      if (treeCard != null) {
+        treeCard
+      } else if (
+        state.effectiveOcrEnabled &&
+          Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+          (now - lastScreenshotTimeMs >= ocrRecognizer.effectiveCooldownMs(minOf(550L, perf.ocrThrottleMs)))
+      ) {
+        lastScreenshotTimeMs = now
+        withTimeoutOrNull(3_000L) {
+          withContext(workDispatcher) {
+            ocrRecognizer.captureAndAnalyze(
+              service = this@TaskPilotAccessibilityService,
+              packageName = activePkg,
+              screenWidth = screenW,
+              screenHeight = screenH,
+              hasFollowedCurrentTask = true,
+              isReturningViaRecents = true,
+              preferredBrowserPackage = state.preferredBrowserPackage,
+              pixelScanStridePx = perf.pixelScanStridePx,
+              ignoreOverlayRect = overlay?.getOverlayBounds(),
+              expectedStage = TaskEventStage.RETURN_TO_BROWSER,
+            )?.decision as? ScreenDecision.TapRecentsBrowserCard
+          }
+        }
+      } else {
+        null
+      }
+
+    if (chosenDecision != null) {
+      performCalibratedClick(
+        rawNodes = candidateRawNodes,
+        snapshot = chosenDecision.node,
+        tapX = chosenDecision.tapX,
+        tapY = chosenDecision.tapY,
+        screenW = screenW,
+        screenH = screenH,
+      )
+      returningViaRecentsUntilMs = 0L
+      recentsSwitchAttempts = 0
+      val clickedAt = System.currentTimeMillis()
+      returnBrowserSettlingUntilMs = clickedAt + maxOf(420L, perf.returnSettlementMs * 2L)
+      lastDecisionKind = "recents"
+      lastActionTimeMs = clickedAt
+      AutomationCoordinator.log(
+        LogLevel.INFO,
+        "→ Retour sur ${chosenDecision.browserName}",
+      )
+      return
+    }
+
+    if (recentsSwitchAttempts >= 2) {
+      returningViaRecentsUntilMs = 0L
+      recentsSwitchAttempts = 0
+      val clickedAt = System.currentTimeMillis()
+      returnBrowserSettlingUntilMs = clickedAt + maxOf(420L, perf.returnSettlementMs * 2L)
+      AutomationCoordinator.log(
+        LogLevel.INFO,
+        "Bascule directe vers ${AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)}.",
+      )
+      bringBrowserToFront(state.preferredBrowserPackage)
+      lastDecisionKind = "recents"
+      lastActionTimeMs = clickedAt
+    }
+  }
+
+  private fun openRecents3Button(): Boolean {
+    if (performGlobalAction(GLOBAL_ACTION_RECENTS)) return true
+    return clickSystemNavButton(listOf("recent_apps", "recents", "récents", "aperçu"))
+  }
+
+  private fun performBack3Button(): Boolean {
+    if (performGlobalAction(GLOBAL_ACTION_BACK)) return true
+    return clickSystemNavButton(listOf("back", "retour"))
+  }
+
+  private fun clickSystemNavButton(keywords: List<String>): Boolean {
+    val sysWindow =
+      runCatching {
+        windows?.firstOrNull { win ->
+          runCatching { win.root?.packageName?.toString() == "com.android.systemui" }.getOrDefault(false)
+        }?.root
+      }.getOrNull() ?: return false
+
+    val captured = captureTree(sysWindow, enhancedCompatibility = true)
+    val navBtn =
+      captured.snapshots.firstOrNull { node ->
+        val id = node.viewIdResourceName?.lowercase().orEmpty()
+        val desc = NodeCalibrator.normalize(node.contentDescription)
+        val txt = NodeCalibrator.normalize(node.text)
+        keywords.any { kw -> id.contains(kw) || desc.contains(kw) || txt.contains(kw) } &&
+          node.isVisibleToUser &&
+          node.bounds.isValid()
+      } ?: return false
+
+    val raw = captured.rawNodes[navBtn.id]
+    if (runCatching { raw?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true }.getOrDefault(false)) {
+      return true
+    }
+    val (w, h) = getRealScreenDimensions()
+    return dispatchTap(navBtn.bounds.centerX, navBtn.bounds.centerY, w, h)
+  }
+
+  private fun isOnPrSocialBrowserPage(
+    snapshots: List<UiNodeSnapshot>,
+    screenH: Int,
+  ): Boolean {
+    if (NodeCalibrator.hasPrSocialModalMarkers(snapshots)) return true
+    val hasIgUrlBar =
+      snapshots.any {
+        val id = it.viewIdResourceName.orEmpty().lowercase()
+        val l = NodeCalibrator.normalize(it.text ?: it.contentDescription)
+        (id.endsWith("url_bar") || id.endsWith("omnibox_text_input") || id.endsWith("location_bar")) &&
+          (l.contains("instagram.com") || l.contains("ig.me"))
+      }
+    if (hasIgUrlBar) return false
+    if (NodeCalibrator.hasInstagramProfileStructure(snapshots, screenH)) return false
+    return snapshots.any {
+      val l = NodeCalibrator.normalize(it.text ?: it.contentDescription)
+      l.contains("pr.social") ||
+        l.contains(".social/tasks") ||
+        (l.contains("abonnement sur instagram") && it.bounds.top < (screenH * 0.85f).toInt()) ||
+        l.contains("j'aime sur instagram") ||
+        l.contains("j’aime sur instagram") ||
+        l.contains("les mieux payées") ||
+        l.contains("les mieux payees") ||
+        l.contains("mes tâches") ||
+        l.contains("mes taches") ||
+        l.contains("portefeuille") ||
+        l.contains("associer un compte") ||
+        l.contains("autres réseaux") ||
+        l.contains("autres reseaux") ||
+        l.contains("aucune tâche disponible") ||
+        l.contains("aucune tache disponible") ||
+        l.contains("tâche en cours") ||
+        l.contains("tache en cours")
+    }
+  }
+
+  private fun isOnInstagramBrowserScreen(
+    snapshots: List<UiNodeSnapshot>,
+    screenH: Int,
+  ): Boolean {
+    if (isOnPrSocialBrowserPage(snapshots, screenH)) return false
+    return snapshots.any {
+      (it.bounds.top < (screenH * 0.18f).toInt() || it.bounds.bottom > (screenH * 0.85f).toInt()) &&
+        (it.text?.contains("instagram.com", ignoreCase = true) == true ||
+          it.text?.contains("ig.me", ignoreCase = true) == true)
+    }
+  }
+
+  private fun findTargetWindowRoot(includeSystemUi: Boolean = false): AccessibilityNodeInfo? {
+    val candidates = mutableListOf<Pair<AccessibilityNodeInfo, Int>>()
+    val winBounds = Rect()
+
+    fun packageAllowed(root: AccessibilityNodeInfo?): String? {
+      val pkg = runCatching { root?.packageName?.toString() }.getOrNull().orEmpty()
+      if (pkg.isBlank() || pkg == packageName ||
+        pkg.contains("inputmethod", ignoreCase = true) ||
+        pkg.contains("gboard", ignoreCase = true) ||
+        (!includeSystemUi && pkg == "com.android.systemui")
+      ) return null
+      return pkg
+    }
+
+    fun scoreRoot(root: AccessibilityNodeInfo, pkg: String, active: Boolean, appWindow: Boolean): Int {
+      runCatching { root.refresh() }
+      var score = 0
+      if (active) score += 18
+      if (appWindow) score += 8
+      if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) score += 16
+      if (pkg in AutomationConfig.INSTAGRAM_PACKAGES) score += 14
+      val rootChildren = runCatching { root.childCount }.getOrDefault(0)
+      score += minOf(rootChildren, 8)
+      // Score the actual accessible content, not only the browser's active toolbar window.
+      val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+      queue.add(root to 0)
+      var visited = 0
+      var textNodes = 0
+      var webViewNodes = 0
+      var taskPageSignals = 0
+      while (queue.isNotEmpty() && visited < 420) {
+        val (node, depth) = queue.removeFirst()
+        visited++
+        runCatching {
+          val text = node.text?.toString().orEmpty()
+          val description = node.contentDescription?.toString().orEmpty()
+          if (text.isNotBlank() || description.isNotBlank()) textNodes++
+          val visibleCopy = "$text $description".lowercase()
+          if (listOf("pr.social", "commencer", "tâches", "tasks", "s'abonner", "suivre", "suivi(e)", "vérifier").any { visibleCopy.contains(it) }) {
+            taskPageSignals++
+          }
+          if (node.className?.toString()?.contains("WebView", ignoreCase = true) == true) webViewNodes++
+          if (depth < 14) {
+            for (i in 0 until node.childCount) {
+              node.getChild(i)?.let { queue.add(it to depth + 1) }
+            }
+          }
+        }
+      }
+      score += minOf(textNodes, 30) * 2
+      score += minOf(webViewNodes, 3) * 10
+      score += minOf(taskPageSignals, 8) * 18
+      return score
+    }
+
+    // rootInActiveWindow can be just the browser chrome/address bar. Keep it as a
+    // candidate, but compare it with every retrievable application window.
+    val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
+    packageAllowed(activeRoot)?.let { pkg ->
+      candidates.add(activeRoot!! to scoreRoot(activeRoot, pkg, active = true, appWindow = true))
+    }
+
+    val allWindows = runCatching { windows }.getOrNull().orEmpty()
+    for (win in allWindows) {
+      val root = runCatching { win.root }.getOrNull() ?: continue
+      val pkg = packageAllowed(root) ?: continue
+      val hasUsableBounds = runCatching {
+        win.getBoundsInScreen(winBounds)
+        !winBounds.isEmpty && winBounds.width() > 50 && winBounds.height() > 50
+      }.getOrDefault(true)
+      if (!hasUsableBounds) continue
+      val appWindow = win.type == AccessibilityWindowInfo.TYPE_APPLICATION
+      candidates.add(root to scoreRoot(root, pkg, win.isActive, appWindow))
+    }
+
+    return candidates.maxByOrNull { it.second }?.first
+  }
+
+  private fun checkCycleLimitReached() {
+    val current = AutomationCoordinator.state.value
+    if (current.currentCycleLoops >= current.maxLoopsPerCycle) {
+      AutomationCoordinator.beginCooldownCycle()
+    }
+  }
+
+  private fun launchBrowserToTasksUrl() {
+    val now = System.currentTimeMillis()
+    lastUrlNavigateTimeMs = now
+    unexpectedWindowSinceMs = 0L
+    nextTaskSettlingUntilMs = maxOf(nextTaskSettlingUntilMs, now + 1_400L)
+    AutomationCoordinator.updatePhase(AutomationPhase.OPENING_CHROME)
+    val preferred = AutomationCoordinator.state.value.preferredBrowserPackage
+    val targetPkg = resolveInstalledBrowserPackage(preferred)
+    val browserName = AutomationConfig.displayNameForPackage(targetPkg ?: preferred)
+    AutomationCoordinator.log(LogLevel.INFO, "Ouverture de $browserName → pr.social/tasks")
+
+    val intent =
+      Intent(Intent.ACTION_VIEW, Uri.parse(AutomationConfig.TARGET_TASKS_URL)).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        putExtra(Browser.EXTRA_APPLICATION_ID, packageName)
+        if (targetPkg != null) {
+          setPackage(targetPkg)
+        }
+      }
+    runCatching { startActivity(intent) }
+      .onFailure {
+        val fallback =
+          Intent(Intent.ACTION_VIEW, Uri.parse(AutomationConfig.TARGET_TASKS_URL)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(Browser.EXTRA_APPLICATION_ID, packageName)
+          }
+        runCatching { startActivity(fallback) }
+      }
+  }
+
+  private fun bringBrowserToFront(preferred: String) {
+    val targetPkg = resolveInstalledBrowserPackage(preferred) ?: return
+    val launchIntent =
+      packageManager.getLaunchIntentForPackage(targetPkg)?.apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+      }
+    if (launchIntent != null) {
+      runCatching { startActivity(launchIntent) }
+    }
+  }
+
+  private fun resolveInstalledBrowserPackage(preferred: String): String? {
+    return AutomationConfig.resolveBrowserPackage(applicationContext, preferred)
+  }
+
+  private fun performCalibratedClick(
+    rawNodes: Map<Int, AccessibilityNodeInfo>,
+    snapshot: UiNodeSnapshot,
+    tapX: Int,
+    tapY: Int,
+    screenW: Int,
+    screenH: Int,
+    allowDodgeRight: Boolean = true,
+  ): Boolean {
+    if (screenW <= 0 || screenH <= 0 || tapX <= 0 || tapX >= screenW || tapY <= 0 || tapY >= screenH) {
+      return false
+    }
+    // Safety guard: dodge HUD horizontally on wide buttons, or fall back to direct ACTION_CLICK underneath HUD
+    var safeX = tapX
+    val hudBounds = overlay?.getOverlayBounds()
+    if (hudBounds != null && hudBounds.contains(safeX, tapY)) {
+      val b = snapshot.bounds
+      val candidateLeft = (b.left + (b.width * 0.18f).toInt()).coerceIn((screenW * 0.05f).toInt(), (screenW * 0.95f).toInt())
+      val candidateRight = (b.right - (b.width * 0.18f).toInt()).coerceIn((screenW * 0.05f).toInt(), (screenW * 0.95f).toInt())
+      safeX =
+        when {
+          b.isValid() && !hudBounds.contains(candidateLeft, tapY) -> candidateLeft
+          allowDodgeRight && b.isValid() && !hudBounds.contains(candidateRight, tapY) -> candidateRight
+          else -> {
+            val rawClickWorked = performRawNodeClick(rawNodes[snapshot.id])
+            if (!rawClickWorked) {
+              overlay?.nudgeAwayFromTargetY(tapY, screenH)
+              AutomationCoordinator.log(
+                LogLevel.INFO,
+                "↺ Déplacement auto du panneau OSD hors du bouton",
+              )
+            }
+            return rawClickWorked
+          }
+        }
+    }
+
+    // Prefer the semantic accessibility click. dispatchGesture() returning true only
+    // means Android accepted the gesture for dispatch, not that the target activated.
+    if (performRawNodeClick(rawNodes[snapshot.id])) return true
+    return dispatchTap(safeX, tapY, screenW, screenH)
+  }
+
+  private fun performRawNodeClick(rawNode: AccessibilityNodeInfo?): Boolean {
+    var clickableTarget: AccessibilityNodeInfo? = rawNode ?: return false
+    var hops = 0
+    while (clickableTarget != null && !clickableTarget.isClickable && hops < 4) {
+      clickableTarget = runCatching { clickableTarget.parent }.getOrNull()
+      hops++
+    }
+    return runCatching {
+      clickableTarget?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+    }.getOrDefault(false)
+  }
+
+  private fun dispatchTap(x: Int, y: Int, screenW: Int, screenH: Int): Boolean {
+    val curState = AutomationCoordinator.state.value
+    val humanMode = curState.humanModeEnabled
+    val perf = curState.performanceProfile
+    val maxJitterX = (screenW * 0.005f).toInt().coerceIn(2, 7)
+    val maxJitterY = (screenH * 0.0022f).toInt().coerceIn(1, 4)
+    val jitterX = if (humanMode) Random.nextInt(-maxJitterX, maxJitterX + 1) else 0
+    val jitterY = if (humanMode) Random.nextInt(-maxJitterY, maxJitterY + 1) else 0
+    val clampedX = (x + jitterX).coerceIn(2, (screenW - 2).coerceAtLeast(2))
+    val maxSafeBottomY = (screenH * 0.978f).toInt().coerceAtLeast(2)
+    val clampedY = (y + jitterY).coerceIn(2, maxSafeBottomY)
+    val path = Path().apply { moveTo(clampedX.toFloat(), clampedY.toFloat()) }
+    val stroke =
+      GestureDescription.StrokeDescription(
+        path,
+        0L,
+        perf.tapGestureDurationMs,
+      )
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    val callback =
+      object : AccessibilityService.GestureResultCallback() {
+        override fun onCancelled(gestureDescription: GestureDescription?) {
+          lastActionTimeMs = 0L
+          lastDecisionKind = null
+        }
+      }
+    return runCatching { dispatchGesture(gesture, callback, null) }.getOrDefault(false)
+  }
+
+  private fun performSwipeUp(screenW: Int, screenH: Int) {
+    val path =
+      Path().apply {
+        moveTo(screenW * 0.5f, screenH * 0.68f)
+        lineTo(screenW * 0.5f, screenH * 0.34f)
+      }
+    val stroke = GestureDescription.StrokeDescription(path, 0L, 260L)
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    runCatching { dispatchGesture(gesture, null, null) }
+  }
+
+  private fun performSwipeDown(screenW: Int, screenH: Int) {
+    val path =
+      Path().apply {
+        moveTo(screenW * 0.5f, screenH * 0.34f)
+        lineTo(screenW * 0.5f, screenH * 0.70f)
+      }
+    val stroke = GestureDescription.StrokeDescription(path, 0L, 260L)
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    runCatching { dispatchGesture(gesture, null, null) }
+  }
+
+  private data class CapturedTree(
+    val snapshots: List<UiNodeSnapshot>,
+    val rawNodes: Map<Int, AccessibilityNodeInfo>,
+  )
+
+  private fun captureTree(
+    root: AccessibilityNodeInfo,
+    screenHeight: Int = 0,
+    enhancedCompatibility: Boolean = false,
+  ): CapturedTree {
+    // Always refresh the root snapshot so Chromium/Brave WebViews expose freshly rendered DOM subtrees even when native toolbars exist
+    runCatching { root.refresh() }
+    val snapshots = mutableListOf<UiNodeSnapshot>()
+    val rawMap = mutableMapOf<Int, AccessibilityNodeInfo>()
+    var counter = 0
+    val maxDepthVisibilityBypass = 48
+    val maxNodes = 5_500
+
+    fun traverse(node: AccessibilityNodeInfo, parentId: Int?, depth: Int) {
+      if (counter >= maxNodes) return
+      val rect = Rect()
+      val readOk =
+        runCatching {
+          node.getBoundsInScreen(rect)
+          val visible = node.isVisibleToUser
+          val farOffscreen =
+            screenHeight > 0 &&
+              (rect.bottom < -250 || rect.top > screenHeight + 250)
+          if (!visible && (depth > maxDepthVisibilityBypass || farOffscreen)) return@runCatching false
+
+          val clsName = node.className?.toString()
+          val initialChildCount = node.childCount
+          if (
+            initialChildCount == 0 &&
+              depth in 1..14 &&
+              (clsName?.contains("WebView", ignoreCase = true) == true ||
+                (rect.width() > 300 && rect.height() > 300))
+          ) {
+            runCatching {
+              node.refresh()
+              node.getBoundsInScreen(rect)
+            }
+          }
+
+          val primaryText = node.text?.toString()
+          val descFallback =
+            node.contentDescription?.toString()
+              ?: if (enhancedCompatibility && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                node.hintText?.toString()
+                  ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) node.paneTitle?.toString() else null
+              } else {
+                null
+              }
+
+          val id = counter++
+          snapshots.add(
+            UiNodeSnapshot(
+              id = id,
+              parentId = parentId,
+              viewIdResourceName = node.viewIdResourceName,
+              className = clsName,
+              text = primaryText,
+              contentDescription = descFallback,
+              bounds = NodeBounds(rect.left, rect.top, rect.right, rect.bottom),
+              isClickable = node.isClickable,
+              isVisibleToUser = node.isVisibleToUser,
+              isEnabled = node.isEnabled,
+              depth = depth,
+            ),
+          )
+          rawMap[id] = node
+          val childCount = node.childCount
+          for (i in 0 until childCount) {
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            traverse(child, id, depth + 1)
+          }
+          true
+        }.getOrDefault(false)
+      if (!readOk) return
+    }
+
+    traverse(root, null, 0)
+    return CapturedTree(snapshots, rawMap)
+  }
+}
+}{ocrRecognizer.lastScreenshotErrorCode})"
+        AutomationCoordinator.log(
+          LogLevel.WARNING,
+          "Diagnostic reconnaissance: app=${'
+        if (lastStartTapTimeMs > 0L) {
+          val ocrShowsGreyOrStep4 =
+            ocrDecision is ScreenDecision.TapProfileLink ||
+              (ocrDecision is ScreenDecision.WaitingForScreen &&
+                (ocrDecision.reason.contains("gris", ignoreCase = true) ||
+                  ocrDecision.reason.contains("Attente du lien profil Instagram", ignoreCase = true)))
+          if (ocrShowsGreyOrStep4) {
+            hasConfirmedStartGreyOrStep4 = true
+          }
+        }
+        if (ocrDecision is ScreenDecision.TapFollowButton && !isOnPrSocial) {
+          hasEnteredInstagramForTask = true
+          if (firstEnteredInstagramMs == 0L) {
+            firstEnteredInstagramMs = System.currentTimeMillis()
+          }
+        }
+        val blockPrematureOcrFollowVerified =
+          ocrDecision is ScreenDecision.FollowVerified &&
+            (isOnPrSocial ||
+              (treeDecision is ScreenDecision.TapFollowButton && lastFollowTapTimeMs == 0L) ||
+              (lastLinkTapTimeMs == 0L && pkg !in AutomationConfig.INSTAGRAM_PACKAGES && !isBrowserOnIg))
+        val ocrBlocksStaleStart =
+          treeDecision is ScreenDecision.TapStartTask &&
+            ocrDecision is ScreenDecision.WaitingForScreen &&
+            (ocrDecision.reason.contains("gris", ignoreCase = true) ||
+              ocrDecision.reason.contains("rebours", ignoreCase = true) ||
+              ocrDecision.reason.contains("Transition", ignoreCase = true))
+        val treeBlocksStaleStart =
+          ocrDecision is ScreenDecision.TapStartTask &&
+            (treeDecision is ScreenDecision.TapProfileLink ||
+              NodeCalibrator.hasActiveStep4Markers(captured.snapshots) ||
+              (treeDecision is ScreenDecision.WaitingForScreen &&
+                (treeDecision.reason.contains("gris", ignoreCase = true) ||
+                  treeDecision.reason.contains("rebours", ignoreCase = true))))
+        val ocrBlocksStaleVerify =
+          treeDecision is ScreenDecision.TapVerifySubscription &&
+            ocrDecision is ScreenDecision.WaitingForScreen &&
+            ocrDecision.reason.contains("gris", ignoreCase = true)
+        val treeBlocksStaleVerify =
+          ocrDecision is ScreenDecision.TapVerifySubscription &&
+            treeDecision is ScreenDecision.WaitingForScreen &&
+            treeDecision.reason.contains("gris", ignoreCase = true)
+        val ocrBlocksStaleSelect =
+          treeDecision is ScreenDecision.TapSubscriptionTask &&
+            ocrDecision is ScreenDecision.WaitingForScreen &&
+            (ocrDecision.reason.contains("Tâche en cours", ignoreCase = true) ||
+              ocrDecision.reason.contains("gris", ignoreCase = true) ||
+              ocrDecision.reason.contains("rebours", ignoreCase = true) ||
+              ocrDecision.reason.contains("Transition", ignoreCase = true))
+        val treeActiveBanner =
+          NodeCalibrator.inspectActiveTaskBanner(captured.snapshots, screenH)
+        val treeBlocksStaleSelect =
+          ocrDecision is ScreenDecision.TapSubscriptionTask &&
+            ((treeActiveBanner.hasBanner && !treeActiveBanner.isNonInstagram) ||
+              treeDecision is ScreenDecision.TapResumeActiveTask ||
+              (treeDecision is ScreenDecision.WaitingForScreen &&
+                treeDecision.reason.contains("Tâche en cours", ignoreCase = true)))
+        when {
+          blockPrematureOcrFollowVerified -> {
+            finalDecision = treeDecision
+          }
+          ocrBlocksStaleStart -> {
+            finalDecision = ocrDecision
+          }
+          treeBlocksStaleStart -> {
+            finalDecision = treeDecision
+          }
+          ocrBlocksStaleVerify -> {
+            finalDecision = ocrDecision
+          }
+          treeBlocksStaleVerify -> {
+            finalDecision = treeDecision
+          }
+          ocrBlocksStaleSelect -> {
+            finalDecision = ocrDecision
+          }
+          treeBlocksStaleSelect -> {
+            finalDecision = treeDecision
+          }
+          isHighSpecificityDecision(ocrDecision) -> {
+            finalDecision =
+              when {
+                ocrDecision is ScreenDecision.TapStartTask &&
+                  treeDecision is ScreenDecision.TapStartTask ->
+                  ocrDecision.copy(
+                    targetHandle = treeDecision.targetHandle ?: ocrDecision.targetHandle,
+                    rewardUsd = treeDecision.rewardUsd ?: ocrDecision.rewardUsd,
+                  )
+                ocrDecision is ScreenDecision.TapProfileLink &&
+                  treeDecision is ScreenDecision.TapProfileLink ->
+                  ocrDecision.copy(
+                    targetHandle = treeDecision.targetHandle ?: ocrDecision.targetHandle,
+                    rewardUsd = treeDecision.rewardUsd ?: ocrDecision.rewardUsd,
+                  )
+                ocrDecision is ScreenDecision.WaitAndTapNextTask &&
+                  treeDecision is ScreenDecision.WaitAndTapNextTask ->
+                  ocrDecision.copy(
+                    isConfirmedVerification =
+                      ocrDecision.isConfirmedVerification || treeDecision.isConfirmedVerification,
+                  )
+                ocrDecision is ScreenDecision.TapVerifySubscription &&
+                  treeDecision is ScreenDecision.TapVerifySubscription ->
+                  ocrDecision.copy(
+                    isTooFastRetry = ocrDecision.isTooFastRetry || treeDecision.isTooFastRetry,
+                  )
+                else -> ocrDecision
+              }
+          }
+          isHighSpecificityDecision(treeDecision) -> {
+            finalDecision = treeDecision
+          }
+          treeDecision is ScreenDecision.WaitingForScreen &&
+            !(isBrowserOnIg && ocrDecision is ScreenDecision.NavigateToTasksUrl) -> {
+            finalDecision = ocrDecision
+          }
+          ocrDecision is ScreenDecision.TapResumeActiveTask -> {
+            finalDecision = ocrDecision
+          }
+          ocrDecision is ScreenDecision.TapSubscriptionTask -> {
+            finalDecision = ocrDecision
+          }
+        }
+      }
+    }
+
+    // Startup sync: lock onto the real on-screen event on first concrete detection after Start/Resume
+    if (!initialStageSynced) {
+      when {
+        pkg in AutomationConfig.INSTAGRAM_PACKAGES || isBrowserOnIg -> {
+          currentEventStage = TaskEventStage.FOLLOW_PROFILE
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapVerifySubscription -> {
+          currentEventStage = TaskEventStage.VERIFY_SUBSCRIPTION
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.WaitAndTapNextTask -> {
+          currentEventStage = TaskEventStage.POST_VERIFY_AND_NEXT
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapProfileLink -> {
+          currentEventStage = TaskEventStage.OPEN_PROFILE_LINK
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapStartTask ||
+          (finalDecision is ScreenDecision.WaitingForScreen &&
+            (finalDecision.reason.contains("gris", ignoreCase = true) ||
+              finalDecision.reason.contains("rebours", ignoreCase = true))) -> {
+          currentEventStage = TaskEventStage.START_TASK
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapResumeActiveTask -> {
+          currentEventStage = TaskEventStage.SELECT_TASK
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapSubscriptionTask -> {
+          currentEventStage = TaskEventStage.SELECT_TASK
+          initialStageSynced = true
+        }
+      }
+    } else {
+      // Closed-gate pre-action promotions (only forward along the pipeline)
+      when {
+        currentEventStage == TaskEventStage.SELECT_TASK &&
+          finalDecision is ScreenDecision.TapStartTask ->
+          advanceEventStage(TaskEventStage.START_TASK)
+        currentEventStage == TaskEventStage.SELECT_TASK &&
+          finalDecision is ScreenDecision.TapProfileLink ->
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+        currentEventStage == TaskEventStage.START_TASK &&
+          finalDecision is ScreenDecision.TapProfileLink ->
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+        currentEventStage == TaskEventStage.OPEN_PROFILE_LINK &&
+          (finalDecision is ScreenDecision.TapFollowButton || finalDecision is ScreenDecision.FollowVerified) ->
+          advanceEventStage(TaskEventStage.FOLLOW_PROFILE)
+        currentEventStage == TaskEventStage.VERIFY_SUBSCRIPTION &&
+          finalDecision is ScreenDecision.WaitAndTapNextTask ->
+          advanceEventStage(TaskEventStage.POST_VERIFY_AND_NEXT)
+        currentEventStage == TaskEventStage.POST_VERIFY_AND_NEXT &&
+          finalDecision is ScreenDecision.TapVerifySubscription ->
+          advanceEventStage(TaskEventStage.VERIFY_SUBSCRIPTION)
+      }
+    }
+
+    val decisionReadyNs = System.nanoTime()
+    val currentKind = decisionKindKey(finalDecision)
+    val isActionable = finalDecision !is ScreenDecision.WaitingForScreen
+    if (isActionable && currentKind == lastDecisionKind) {
+      val baseSameCooldown =
+        when (currentKind) {
+          "start" -> maxOf(1_500L, perf.sameActionDebounceMs)
+          "verify" -> maxOf(2_600L, perf.sameActionDebounceMs)
+          "sub", "resume", "wait_next", "skip_next" -> maxOf(1_400L, perf.sameActionDebounceMs)
+          "keep", "dismiss", "cancel_unfollow", "dismiss_ig_popup", "dismiss_browser_banner", "ig_unavailable" -> maxOf(1_200L, perf.sameActionDebounceMs)
+          else -> perf.sameActionDebounceMs
+        }
+      val sameCooldown =
+        baseSameCooldown +
+          if (state.humanModeEnabled) nextActionJitterMs else 0L
+      if (System.currentTimeMillis() - lastActionTimeMs < sameCooldown) {
+        return
+      }
+    }
+
+    fun executeActionClick(
+      snapshot: UiNodeSnapshot,
+      tapX: Int,
+      tapY: Int,
+      rawNodes: Map<Int, AccessibilityNodeInfo> = captured.rawNodes,
+      allowDodgeRight: Boolean = true,
+    ): Boolean {
+      val tapped =
+        performCalibratedClick(
+          rawNodes = rawNodes,
+          snapshot = snapshot,
+          tapX = tapX,
+          tapY = tapY,
+          screenW = screenW,
+          screenH = screenH,
+          allowDodgeRight = allowDodgeRight,
+        )
+      if (tapped) {
+        lastStageProgressMs = System.currentTimeMillis()
+        val latencyMs = ((System.nanoTime() - decisionReadyNs) / 1_000_000L).coerceAtLeast(1L)
+        AutomationCoordinator.updateReactionLatency(latencyMs)
+      }
+      return tapped
+    }
+
+    if (now < confirmingBrokenTaskCancellationUntilMs && isOnPrSocial && pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+      val confirmCancelBtn = NodeCalibrator.findConfirmCancelTaskButton(captured.snapshots, screenW, screenH)
+      if (confirmCancelBtn != null) {
+        val confirmed = executeActionClick(confirmCancelBtn, confirmCancelBtn.bounds.centerX, confirmCancelBtn.bounds.centerY)
+        if (confirmed) {
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 900L
+          lastDecisionKind = "skip_next"
+          lastActionTimeMs = System.currentTimeMillis()
+          AutomationCoordinator.log(LogLevel.INFO, "✓ Annulation de la tâche bloquée confirmée")
+          return
+        }
+      }
+      if (!NodeCalibrator.hasCancelConfirmationMarkers(captured.snapshots) &&
+        (confirmingBrokenTaskCancellationUntilMs - now) < 5_500L
+      ) {
+        confirmingBrokenTaskCancellationUntilMs = 0L
+      }
+    }
+
+    if (brokenLinkRecoveryPending && isOnPrSocial && pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+      val brokenBtn = NodeCalibrator.findBrokenLinkButton(captured.snapshots, screenW, screenH)
+      if (brokenBtn != null) {
+        val clickedBroken = executeActionClick(brokenBtn, brokenBtn.bounds.centerX, brokenBtn.bounds.centerY)
+        if (clickedBroken) {
+          AutomationCoordinator.recordSkippedFullTask()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 900L
+          lastDecisionKind = "skip_next"
+          lastActionTimeMs = System.currentTimeMillis()
+          AutomationCoordinator.log(LogLevel.WARNING, "⏭ Lien Instagram invalide/bloqué — signalement automatique")
+          return
+        }
+      }
+      if (sameTaskReopenCycles >= 3) {
+        val cancelBtn = NodeCalibrator.findCancelTaskButton(captured.snapshots, screenW, screenH)
+        if (cancelBtn != null) {
+          val clickedCancel = executeActionClick(cancelBtn, cancelBtn.bounds.centerX, cancelBtn.bounds.centerY)
+          if (clickedCancel) {
+            val clickedAt = System.currentTimeMillis()
+            AutomationCoordinator.recordSkippedFullTask()
+            AutomationCoordinator.setHasFollowedCurrentTask(false)
+            resetPerTaskState()
+            confirmingBrokenTaskCancellationUntilMs = clickedAt + 7_500L
+            nextTaskSettlingUntilMs = clickedAt + 700L
+            lastDecisionKind = "skip_next"
+            lastActionTimeMs = clickedAt
+            AutomationCoordinator.log(LogLevel.WARNING, "⏭ Tâche bloquée annulée — passage à la suivante")
+            return
+          }
+        }
+      }
+      val elapsedSinceRequest = now - brokenLinkRecoveryRequestedAtMs
+      if (!NodeCalibrator.hasActiveStep4Markers(captured.snapshots) && elapsedSinceRequest > 5_500L) {
+        brokenLinkRecoveryPending = false
+      }
+    }
+
+    when (finalDecision) {
+      is ScreenDecision.NavigateToTasksUrl -> {
+        if (now < awaitingInstagramUntilMs || isOnPrSocial) {
+          return
+        }
+        waitingReasonCount = 0
+        if (now - lastUrlNavigateTimeMs < 9_000L) return
+        AutomationCoordinator.updatePhase(AutomationPhase.OPENING_CHROME)
+        launchBrowserToTasksUrl()
+        lastDecisionKind = currentKind
+        lastActionTimeMs = System.currentTimeMillis()
+      }
+
+      is ScreenDecision.TapSubscriptionTask -> {
+        AutomationCoordinator.updatePhase(AutomationPhase.SELECTING_TASK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          resetPerTaskState()
+          AutomationCoordinator.clearPendingReward()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          advanceEventStage(TaskEventStage.START_TASK)
+          modalOpeningSettlingUntilMs = clickedAt + 420L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.INFO, "→ Tâche IG sélectionnée")
+        }
+      }
+
+      is ScreenDecision.TapResumeActiveTask -> {
+        AutomationCoordinator.updatePhase(AutomationPhase.SELECTING_TASK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          modalOpeningSettlingUntilMs = clickedAt + 420L
+          if (state.hasFollowedCurrentTask && hasEnteredInstagramForTask) {
+            initialStageSynced = true
+            advanceEventStage(TaskEventStage.VERIFY_SUBSCRIPTION)
+          } else {
+            // Resumed modal may open at Step 3 (Commencer) or Step 4 (Link) — sync dynamically on next frame
+            initialStageSynced = false
+            advanceEventStage(TaskEventStage.SELECT_TASK)
+          }
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.INFO, "→ Reprise « Tâche en cours » (Continuer)")
+        }
+      }
+
+      is ScreenDecision.TapStartTask -> {
+        if (lastStartTapTimeMs > 0L) {
+          val sinceStartMs = now - lastStartTapTimeMs
+          if (NodeCalibrator.hasActiveStep4Markers(captured.snapshots)) {
+            hasConfirmedStartGreyOrStep4 = true
+            AutomationCoordinator.updateTelemetry("Tâche en cours — attente du lien www.instagram.com…")
+            return
+          }
+          if (hasConfirmedStartGreyOrStep4 && sinceStartMs < 15_000L) {
+            AutomationCoordinator.updateTelemetry("« Commencer » cliqué/gris — attente du lien www.instagram.com…")
+            return
+          }
+          if (sinceStartMs < 6_500L) {
+            AutomationCoordinator.updateTelemetry("Attente validation « Commencer » (${(sinceStartMs / 1_000L) + 1}s)…")
+            return
+          }
+        }
+        AutomationCoordinator.updatePhase(AutomationPhase.STARTING_TASK, finalDecision.targetHandle)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          resetPerTaskState()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          AutomationCoordinator.setPendingRewardUsd(finalDecision.rewardUsd, resetPrevious = true)
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          advanceEventStage(TaskEventStage.START_TASK)
+          lastStartTapTimeMs = clickedAt
+          awaitingProfileLinkAfterStart = true
+          hasConfirmedStartGreyOrStep4 = false
+          CalibrationCache.recordStart(finalDecision.tapX, finalDecision.tapY)
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          val handleInfo = finalDecision.targetHandle?.let { " $it" }.orEmpty()
+          val rewardInfo = finalDecision.rewardUsd?.let { String.format(java.util.Locale.US, " ($%.4f)", it) }.orEmpty()
+          AutomationCoordinator.log(LogLevel.INFO, "→ Clic « Commencer »$handleInfo$rewardInfo")
+        }
+      }
+
+      is ScreenDecision.TapProfileLink -> {
+        waitingReasonCount = 0
+        followReturnAttempts = 0
+        val minLinkWait =
+          if (!hasLeftBrowserAfterLinkTap && lastLinkTapTimeMs > 0L) {
+            maxOf(4_500L, perf.sameActionDebounceMs * 6L)
+          } else {
+            maxOf(2_400L, perf.sameActionDebounceMs * 4L)
+          }
+        if (now - lastLinkTapTimeMs < minLinkWait) return
+        val taskKey = finalDecision.targetHandle ?: state.activeTargetHandle ?: "${finalDecision.tapY}"
+        if (lastTargetTaskKey != taskKey) {
+          sameTaskReopenCycles = 0
+          lastTargetTaskKey = taskKey
+        }
+        AutomationCoordinator.setPendingRewardUsd(finalDecision.rewardUsd, resetPrevious = false)
+        AutomationCoordinator.updatePhase(
+          AutomationPhase.OPENING_PROFILE_LINK,
+          finalDecision.targetHandle ?: state.activeTargetHandle,
+        )
+        val tapped =
+          executeActionClick(
+            snapshot = finalDecision.node,
+            tapX = finalDecision.tapX,
+            tapY = finalDecision.tapY,
+            allowDodgeRight = false,
+          )
+        if (tapped) {
+          CalibrationCache.recordProfileLink(finalDecision.tapX, finalDecision.tapY)
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          hasLeftBrowserAfterLinkTap = false
+          awaitingProfileLinkAfterStart = false
+          hasConfirmedStartGreyOrStep4 = true
+          lastLinkTapTimeMs = clickedAt
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          awaitingInstagramUntilMs = clickedAt + 12_000L
+          val handleInfo = (finalDecision.targetHandle ?: state.activeTargetHandle)?.let { " $it" }.orEmpty()
+          AutomationCoordinator.log(LogLevel.INFO, "→ Ouverture du profil$handleInfo")
+        }
+      }
+
+      is ScreenDecision.TapOpenInInstagramPrompt -> {
+        waitingReasonCount = 0
+        val minPromptWait = maxOf(900L, perf.sameActionDebounceMs * 2L)
+        if (now - lastPromptTapTimeMs < minPromptWait) return
+        AutomationCoordinator.updatePhase(AutomationPhase.OPENING_PROFILE_LINK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          lastPromptTapTimeMs = clickedAt
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          awaitingInstagramUntilMs = clickedAt + 12_000L
+          AutomationCoordinator.log(LogLevel.INFO, "→ Ouverture dans ${finalDecision.promptLabel}")
+        }
+      }
+
+      is ScreenDecision.TapFollowButton -> {
+        waitingReasonCount = 0
+        awaitingInstagramUntilMs = 0L
+        hasLeftBrowserAfterLinkTap = true
+        hasEnteredInstagramForTask = true
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
+        awaitingProfileLinkAfterStart = false
+        preFollowedConfirmStreak = 0
+
+        val elapsedInIg = now - firstEnteredInstagramMs
+        val expectedHandle = state.activeTargetHandle?.trim()?.removePrefix("@")?.lowercase()
+        val visibleHandle = NodeCalibrator.detectVisibleInstagramHandle(captured.snapshots, screenW, screenH)
+        val expectedHandleVisible =
+          expectedHandle == null ||
+            NodeCalibrator.containsExpectedInstagramHandle(captured.snapshots, expectedHandle, screenH)
+
+        // Reopen at most ONCE if an obviously stale previous profile stayed on screen; never loop endlessly (handles may have been renamed).
+        if (expectedHandle != null &&
+          !expectedHandleVisible &&
+          visibleHandle != null &&
+          visibleHandle != expectedHandle &&
+          !visibleHandle.contains(expectedHandle) &&
+          !expectedHandle.contains(visibleHandle) &&
+          followLinkReopenCount < 1
+        ) {
+          instagramProfileReadyAtMs = 0L
+          if (elapsedInIg >= 3_500L) {
+            followLinkReopenCount++
+            sameTaskReopenCycles++
+            hasEnteredInstagramForTask = false
+            firstEnteredInstagramMs = 0L
+            lastFollowTapTimeMs = 0L
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Ancien profil affiché (@$visibleHandle) — réouverture du lien…")
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            bringBrowserToFront(state.preferredBrowserPackage)
+            return
+          }
+          AutomationCoordinator.updateTelemetry("Redirection vers @$expectedHandle en cours…")
+          return
+        }
+
+        val hasProfileStructure =
+          finalDecision.node.className == "color.InstagramFollow" ||
+            NodeCalibrator.hasInstagramProfileStructure(captured.snapshots, screenH) ||
+            expectedHandleVisible ||
+            isBrowserOnIg
+
+        val looksLikeFeedScreen =
+          expectedHandle != null &&
+            !expectedHandleVisible &&
+            NodeCalibrator.looksLikeInstagramFeedScreen(captured.snapshots, screenH)
+
+        if (looksLikeFeedScreen || (!hasProfileStructure && elapsedInIg >= 5_500L)) {
+          if (followLinkReopenCount < 1) {
+            followLinkReopenCount++
+            sameTaskReopenCycles++
+            hasEnteredInstagramForTask = false
+            firstEnteredInstagramMs = 0L
+            instagramProfileReadyAtMs = 0L
+            lastFollowTapTimeMs = 0L
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Fil d'actualité / hors profil détecté — réouverture du lien…")
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            bringBrowserToFront(state.preferredBrowserPackage)
+            return
+          }
+          AutomationCoordinator.updateTelemetry("Attente du profil @$expectedHandle…")
+          return
+        }
+
+        if (!hasProfileStructure && elapsedInIg < 4_500L) {
+          instagramProfileReadyAtMs = 0L
+          AutomationCoordinator.updateTelemetry("Chargement du profil Instagram…")
+          return
+        }
+
+        if (expectedHandle != null && !expectedHandleVisible && elapsedInIg < 2_200L) {
+          AutomationCoordinator.updateTelemetry("Attente affichage de @$expectedHandle…")
+          return
+        }
+
+        if (instagramProfileReadyAtMs == 0L) {
+          instagramProfileReadyAtMs = now
+        }
+        val settleSinceReady = now - instagramProfileReadyAtMs
+        if (settleSinceReady < 480L) {
+          AutomationCoordinator.updateTelemetry("Stabilisation du profil Instagram…")
+          return
+        }
+
+        if (followTapAttempts >= 4) {
+          sameTaskReopenCycles++
+          followTapAttempts = 0
+          hasEnteredInstagramForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          lastFollowTapTimeMs = 0L
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ « Suivre » bloqué 3× — signalement lien cassé…")
+          } else {
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ « Suivre » sans réaction — réouverture du profil…")
+          }
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          return
+        }
+
+        val minFollowWait = maxOf(3_200L, perf.sameActionDebounceMs * 4L)
+        if (lastFollowTapTimeMs > 0L && now - lastFollowTapTimeMs < minFollowWait) return
+        AutomationCoordinator.updatePhase(AutomationPhase.FOLLOWING_PROFILE)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          followTapAttempts++
+          CalibrationCache.recordFollow(finalDecision.tapX, finalDecision.tapY)
+          lastFollowTapTimeMs = System.currentTimeMillis()
+          lastFollowTapY = finalDecision.tapY
+          lastDecisionKind = currentKind
+          lastActionTimeMs = lastFollowTapTimeMs
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(
+            LogLevel.INFO,
+            if (followTapAttempts > 1) "→ Nouvel essai sur « Suivre » (#$followTapAttempts)"
+            else "→ Clic sur « Suivre »",
+          )
+        }
+      }
+
+      is ScreenDecision.FollowVerified -> {
+        // Safety guard: never treat pr.social or a pre-link state as followed!
+        if ((isOnPrSocial && pkg !in AutomationConfig.INSTAGRAM_PACKAGES) ||
+          (!hasEnteredInstagramForTask && pkg !in AutomationConfig.INSTAGRAM_PACKAGES)
+        ) {
+          preFollowedConfirmStreak = 0
+          AutomationCoordinator.updateTelemetry("Attente ouverture du profil Instagram…")
+          return
+        }
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
+        val elapsedInIg = now - firstEnteredInstagramMs
+        val expectedHandle = state.activeTargetHandle?.trim()?.removePrefix("@")?.lowercase()
+        val visibleHandle = NodeCalibrator.detectVisibleInstagramHandle(captured.snapshots, screenW, screenH)
+        val expectedHandleVisible =
+          expectedHandle == null ||
+            NodeCalibrator.containsExpectedInstagramHandle(captured.snapshots, expectedHandle, screenH)
+
+        if (expectedHandle != null &&
+          !expectedHandleVisible &&
+          visibleHandle != null &&
+          visibleHandle != expectedHandle &&
+          !visibleHandle.contains(expectedHandle) &&
+          !expectedHandle.contains(visibleHandle) &&
+          followLinkReopenCount < 1
+        ) {
+          preFollowedConfirmStreak = 0
+          if (elapsedInIg >= 3_800L) {
+            followLinkReopenCount++
+            sameTaskReopenCycles++
+            hasEnteredInstagramForTask = false
+            firstEnteredInstagramMs = 0L
+            instagramProfileReadyAtMs = 0L
+            lastFollowTapTimeMs = 0L
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Profil Instagram incorrect (@$visibleHandle) — réouverture du lien…")
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            bringBrowserToFront(state.preferredBrowserPackage)
+            return
+          }
+          AutomationCoordinator.updateTelemetry("Attente redirection vers @$expectedHandle…")
+          return
+        }
+
+        // If Follow was NOT tapped by us during this task, guard against stale previous IG profile screens
+        // or premature matches before the target profile actually finishes loading.
+        if (lastFollowTapTimeMs == 0L) {
+          if (lastLinkTapTimeMs == 0L && pkg !in AutomationConfig.INSTAGRAM_PACKAGES && !isBrowserOnIg) {
+            preFollowedConfirmStreak = 0
+            AutomationCoordinator.updateTelemetry("Attente ouverture du lien Instagram…")
+            return
+          }
+          val hasProfileLoaded =
+            NodeCalibrator.hasInstagramProfileStructure(captured.snapshots, screenH) ||
+              expectedHandleVisible ||
+              isBrowserOnIg
+          if (!hasProfileLoaded && elapsedInIg < 6_000L) {
+            preFollowedConfirmStreak = 0
+            AutomationCoordinator.updateTelemetry("Chargement du profil Instagram…")
+            return
+          }
+          preFollowedConfirmStreak++
+          val elapsedSinceLink = if (lastLinkTapTimeMs > 0L) now - lastLinkTapTimeMs else elapsedInIg
+          val minIgWait = if (expectedHandle != null && !expectedHandleVisible) 4_800L else 4_200L
+          val minStreak = if (expectedHandle != null && !expectedHandleVisible) 5 else 4
+          if (preFollowedConfirmStreak < minStreak || elapsedInIg < minIgWait || elapsedSinceLink < 4_200L) {
+            val remSec = ((maxOf(minIgWait - elapsedInIg, 4_200L - elapsedSinceLink)).coerceAtLeast(0L) / 1000L) + 1L
+            AutomationCoordinator.updateTelemetry("Vérification du profil sur Instagram (${remSec}s)…")
+            return
+          }
+        }
+        waitingReasonCount = 0
+        awaitingInstagramUntilMs = 0L
+        awaitingProfileLinkAfterStart = false
+        followReturnAttempts = 0
+        AutomationCoordinator.setHasFollowedCurrentTask(true)
+        AutomationCoordinator.updatePhase(AutomationPhase.VERIFYING_FOLLOWED)
+        AutomationCoordinator.log(LogLevel.SUCCESS, "✓ Suivi confirmé (${finalDecision.matchedLabel})")
+
+        // Keep Instagram in foreground long enough after tapping Follow so the follow request completes cleanly
+        val minFollowDwell =
+          if (lastFollowTapTimeMs > 0L) {
+            val targetAt = lastFollowTapTimeMs + maxOf(1_500L, perf.postVerifyFollowDelayMs * 4L)
+            (targetAt - System.currentTimeMillis()).coerceAtLeast(perf.postVerifyFollowDelayMs)
+          } else {
+            perf.postVerifyFollowDelayMs
+          }
+        var dwellRemaining = minFollowDwell
+        while (dwellRemaining > 0L) {
+          lastTickHeartbeatMs = System.currentTimeMillis()
+          lastStageProgressMs = lastTickHeartbeatMs
+          val cur = AutomationCoordinator.state.value
+          if (!cur.isRunning || cur.isPaused) return
+          val step = minOf(250L, dwellRemaining)
+          delay(step)
+          dwellRemaining -= step
+        }
+
+        // Close Event 4 (FOLLOW_PROFILE) definitively and open Event 5 (RETURN_TO_BROWSER)
+        initialStageSynced = true
+        advanceEventStage(TaskEventStage.RETURN_TO_BROWSER)
+        triggerReturnToBrowserFromStage5(state, pkg, screenW, screenH, perf, workDispatcher)
+        lastDecisionKind = currentKind
+        lastActionTimeMs = System.currentTimeMillis()
+      }
+
+      is ScreenDecision.TapRecentsBrowserCard -> {
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          returningViaRecentsUntilMs = 0L
+          recentsSwitchAttempts = 0
+          returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(350L, perf.returnSettlementMs * 2L)
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          AutomationCoordinator.log(LogLevel.INFO, "→ Retour sur ${finalDecision.browserName}")
+        }
+      }
+
+      is ScreenDecision.TapVerifySubscription -> {
+        // Safety guard: never click Verify unless Instagram profile follow genuinely happened!
+        val actuallyVisitedIg = hasEnteredInstagramForTask &&
+          (lastLinkTapTimeMs > 0L || lastFollowTapTimeMs > 0L || state.hasFollowedCurrentTask)
+        if (!state.hasFollowedCurrentTask || awaitingProfileLinkAfterStart || !actuallyVisitedIg) {
+          tooFastDetectedAtMs = 0L
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          hasEnteredInstagramForTask = false
+          preFollowedConfirmStreak = 0
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          AutomationCoordinator.updateTelemetry(
+            if (awaitingProfileLinkAfterStart) {
+              "Attente du clic sur www.instagram.com avant vérification…"
+            } else {
+              "Suivi non effectué — ouverture du lien Instagram requise…"
+            },
+          )
+          return
+        }
+        waitingReasonCount = 0
+        followReturnAttempts = 0
+
+        if (finalDecision.isTooFastRetry) {
+          if (tooFastRetryCount >= 4 || verifyTapRetries >= 7) {
+            sameTaskReopenCycles++
+            AutomationCoordinator.log(
+              LogLevel.WARNING,
+              if (sameTaskReopenCycles >= 3) "⚠ « Revérifier » bloqué — signalement lien cassé…"
+              else "⚠ « Revérifier » épuisé — réouverture du profil Instagram…",
+            )
+            AutomationCoordinator.setHasFollowedCurrentTask(false)
+            hasEnteredInstagramForTask = false
+            hasLeftBrowserAfterLinkTap = false
+            hasClickedVerifyForTask = false
+            firstEnteredInstagramMs = 0L
+            instagramProfileReadyAtMs = 0L
+            followTapAttempts = 0
+            followReturnAttempts = 0
+            preFollowedConfirmStreak = 0
+            lastFollowTapTimeMs = 0L
+            verifyTapRetries = 0
+            tooFastDetectedAtMs = 0L
+            tooFastRetryCount = 0
+            if (sameTaskReopenCycles >= 3) {
+              brokenLinkRecoveryPending = true
+              brokenLinkRecoveryRequestedAtMs = now
+            }
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            return
+          }
+          if (tooFastDetectedAtMs == 0L) {
+            tooFastDetectedAtMs = now
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ « Un peu trop vite » détecté — pause avant « Revérifier »")
+          }
+          val requiredWaitMs = 5_500L + (tooFastRetryCount * 2_000L)
+          val waitedMs = now - tooFastDetectedAtMs
+          if (waitedMs < requiredWaitMs) {
+            val remSec = ((requiredWaitMs - waitedMs) / 1000L) + 1L
+            AutomationCoordinator.updateTelemetry("« Un peu trop vite » — « Revérifier » dans ${remSec}s…")
+            return
+          }
+        } else {
+          tooFastDetectedAtMs = 0L
+          if (verifyTapRetries == 0 && lastLinkTapTimeMs > 0L) {
+            val elapsedSinceLink = now - lastLinkTapTimeMs
+            val minTotalBeforeVerifyMs = 6_200L
+            if (elapsedSinceLink < minTotalBeforeVerifyMs) {
+              val remSec = ((minTotalBeforeVerifyMs - elapsedSinceLink) / 1000L) + 1L
+              AutomationCoordinator.updateTelemetry("Attente anti « trop vite » (${remSec}s)…")
+              return
+            }
+          }
+        }
+
+        if (verifyTapRetries >= 7) {
+          sameTaskReopenCycles++
+          AutomationCoordinator.log(
+            LogLevel.WARNING,
+            if (sameTaskReopenCycles >= 3) "⚠ Vérification bloquée — signalement lien cassé…"
+            else "⚠ Vérification bloquée — reprise du lien Instagram",
+          )
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          hasEnteredInstagramForTask = false
+          hasLeftBrowserAfterLinkTap = false
+          hasClickedVerifyForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          followTapAttempts = 0
+          followReturnAttempts = 0
+          preFollowedConfirmStreak = 0
+          lastFollowTapTimeMs = 0L
+          verifyTapRetries = 0
+          tooFastDetectedAtMs = 0L
+          tooFastRetryCount = 0
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+          }
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          return
+        }
+        if (AutomationCoordinator.state.value.pendingRewardUsd <= 0.0) {
+          AutomationCoordinator.setPendingRewardUsd(
+            NodeCalibrator.extractRewardUsd(captured.snapshots, screenH),
+            resetPrevious = false,
+          )
+        }
+        AutomationCoordinator.updatePhase(AutomationPhase.VERIFYING_SUBSCRIPTION)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          verifyTapRetries++
+          if (finalDecision.isTooFastRetry) {
+            tooFastRetryCount++
+            tooFastDetectedAtMs = 0L
+          }
+          hasClickedVerifyForTask = true
+          CalibrationCache.recordVerify(finalDecision.tapX, finalDecision.tapY)
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(
+            LogLevel.INFO,
+            if (finalDecision.isTooFastRetry) "→ Clic « Revérifier » (#$tooFastRetryCount)"
+            else "→ Clic « Vérifier mon abonnement »",
+          )
+        }
+      }
+
+      is ScreenDecision.WaitAndTapNextTask -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.updatePhase(AutomationPhase.WAITING_POST_VERIFY)
+        var remaining = AutomationConfig.POST_VERIFY_WAIT_MS
+        while (remaining > 0L) {
+          lastTickHeartbeatMs = System.currentTimeMillis()
+          lastStageProgressMs = lastTickHeartbeatMs
+          val cur = AutomationCoordinator.state.value
+          if (!cur.isRunning) return
+          if (!cur.isPaused) {
+            AutomationCoordinator.updatePostVerifyRemaining(remaining)
+            delay(250L)
+            remaining -= 250L
+          } else {
+            delay(350L)
+          }
+        }
+        AutomationCoordinator.updatePostVerifyRemaining(0L)
+
+        var nextTapX = finalDecision.tapX
+        var nextTapY = finalDecision.tapY
+        var nextNode = finalDecision.node
+        var nextRawNodes = captured.rawNodes
+
+        var freshRoot = findTargetWindowRoot()
+        if (freshRoot == null) {
+          delay(450L)
+          freshRoot = findTargetWindowRoot()
+        }
+        val freshCaptured = freshRoot?.let { captureTree(it, screenHeight = screenH, enhancedCompatibility = !state.effectiveOcrEnabled) }
+        val freshTreeDecision =
+          freshCaptured?.let {
+            NodeCalibrator.analyzeScreen(
+              packageName = freshRoot.packageName?.toString().orEmpty(),
+              nodes = it.snapshots,
+              screenWidth = screenW,
+              screenHeight = screenH,
+              hasFollowedCurrentTask = true,
+              preferInstagramLite = preferIgLite,
+              expectedStage = TaskEventStage.POST_VERIFY_AND_NEXT,
+              knownOwnCompteHandle = ownAccountHandle,
+            )
+          }
+
+        var freshOcrDecision: ScreenDecision? = null
+        if (freshTreeDecision is ScreenDecision.WaitAndTapNextTask) {
+          nextTapX = freshTreeDecision.tapX
+          nextTapY = freshTreeDecision.tapY
+          nextNode = freshTreeDecision.node
+          nextRawNodes = freshCaptured.rawNodes
+        } else if (
+          freshTreeDecision !is ScreenDecision.TapNextTaskImmediate &&
+            freshTreeDecision !is ScreenDecision.TapVerifySubscription &&
+            state.effectiveOcrEnabled &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        ) {
+          lastScreenshotTimeMs = System.currentTimeMillis()
+          val freshOcr =
+            withTimeoutOrNull(4_500L) {
+              ocrRecognizer.captureAndAnalyze(
+                service = this@TaskPilotAccessibilityService,
+                packageName = freshRoot?.packageName?.toString().orEmpty(),
+                screenWidth = screenW,
+                screenHeight = screenH,
+                hasFollowedCurrentTask = true,
+                preferInstagramLite = preferIgLite,
+                recentlyTappedFollow = false,
+                isOnPrSocialHint = true,
+                ignoreOverlayRect = overlay?.getOverlayBounds(),
+                expectedStage = TaskEventStage.POST_VERIFY_AND_NEXT,
+                knownOwnCompteHandle = ownAccountHandle,
+              )
+            }
+          freshOcrDecision = freshOcr?.decision
+          if (freshOcrDecision is ScreenDecision.WaitAndTapNextTask) {
+            nextTapX = freshOcrDecision.tapX
+            nextTapY = freshOcrDecision.tapY
+            nextNode = freshOcrDecision.node
+          }
+        }
+
+        // If verification reverted back to "Vérifier mon abonnement", reopen Event 6 and retry instead of counting or skipping
+        if (freshTreeDecision is ScreenDecision.TapVerifySubscription ||
+          freshOcrDecision is ScreenDecision.TapVerifySubscription
+        ) {
+          advanceEventStage(TaskEventStage.VERIFY_SUBSCRIPTION)
+          AutomationCoordinator.updateTelemetry("Vérification à relancer — nouvel essai…")
+          return
+        }
+
+        // If PR Social switched to failure / unavailable ("Toutes les places...", "Échoué", etc.) during the 5s wait, DO NOT credit!
+        val postWaitFailed =
+          (freshTreeDecision as? ScreenDecision.TapNextTaskImmediate)
+            ?: (freshOcrDecision as? ScreenDecision.TapNextTaskImmediate)
+        if (postWaitFailed != null) {
+          AutomationCoordinator.updatePhase(AutomationPhase.SKIPPING_FULL_TASK)
+          val skippedTapped =
+            executeActionClick(
+              postWaitFailed.node,
+              postWaitFailed.tapX,
+              postWaitFailed.tapY,
+              freshCaptured?.rawNodes ?: nextRawNodes,
+            )
+          if (skippedTapped) {
+            CalibrationCache.recordNextTask(postWaitFailed.tapX, postWaitFailed.tapY)
+            AutomationCoordinator.recordSkippedFullTask()
+            AutomationCoordinator.setHasFollowedCurrentTask(false)
+            resetPerTaskState()
+            nextTaskSettlingUntilMs = System.currentTimeMillis() + 500L
+            lastDecisionKind = "skip_next"
+            lastActionTimeMs = System.currentTimeMillis()
+            refreshNextActionJitter(state.humanModeEnabled, perf)
+            AutomationCoordinator.log(
+              LogLevel.WARNING,
+              "Vérification non créditée — passage à la tâche suivante sans compter de gain.",
+            )
+          }
+          return
+        }
+
+        if (AutomationCoordinator.state.value.pendingRewardUsd <= 0.0) {
+          val fallbackReward =
+            NodeCalibrator.extractRewardUsd(freshCaptured?.snapshots ?: captured.snapshots, screenH)
+          AutomationCoordinator.setPendingRewardUsd(fallbackReward, resetPrevious = false)
+        }
+
+        val confirmedAfterWait =
+          finalDecision.isConfirmedVerification ||
+            (freshTreeDecision as? ScreenDecision.WaitAndTapNextTask)?.isConfirmedVerification == true ||
+            (freshOcrDecision as? ScreenDecision.WaitAndTapNextTask)?.isConfirmedVerification == true ||
+            (hasClickedVerifyForTask && hasEnteredInstagramForTask)
+
+        if (!verifiedThisTask) {
+          if (confirmedAfterWait && hasEnteredInstagramForTask) {
+            verifiedThisTask = true
+            AutomationCoordinator.recordVerifiedTask()
+            val updatedState = AutomationCoordinator.state.value
+            AutomationCoordinator.log(
+              LogLevel.SUCCESS,
+              "✓ Tâche vérifiée • Gains : ${updatedState.formattedEarningsUsd} (${updatedState.currentCycleLoops}/${updatedState.maxLoopsPerCycle})",
+            )
+          } else {
+            AutomationCoordinator.clearPendingReward()
+            AutomationCoordinator.log(
+              LogLevel.WARNING,
+              "⚠ Gain non confirmé — tâche suivante",
+            )
+          }
+        }
+
+        val freshNextStillVisible =
+          freshTreeDecision is ScreenDecision.WaitAndTapNextTask ||
+            freshOcrDecision is ScreenDecision.WaitAndTapNextTask
+        val modalAlreadyClosed =
+          freshCaptured != null && !NodeCalibrator.hasPrSocialModalMarkers(freshCaptured.snapshots)
+
+        if (!freshNextStillVisible && (modalAlreadyClosed || (freshCaptured == null && freshOcrDecision == null))) {
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 300L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          checkCycleLimitReached()
+          return
+        }
+
+        AutomationCoordinator.updatePhase(AutomationPhase.CLICKING_NEXT_TASK)
+        val tappedNext = executeActionClick(nextNode, nextTapX, nextTapY, nextRawNodes)
+        if (tappedNext) {
+          CalibrationCache.recordNextTask(nextTapX, nextTapY)
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 500L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.INFO, "→ Passage à la tâche suivante")
+          checkCycleLimitReached()
+        }
+      }
+
+      is ScreenDecision.TapNextTaskImmediate -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.updatePhase(AutomationPhase.SKIPPING_FULL_TASK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          CalibrationCache.recordNextTask(finalDecision.tapX, finalDecision.tapY)
+          AutomationCoordinator.recordSkippedFullTask()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 500L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          val updatedState = AutomationCoordinator.state.value
+          AutomationCoordinator.log(
+            LogLevel.WARNING,
+            "⏭ Places prises → suivante (${updatedState.currentCycleLoops}/${updatedState.maxLoopsPerCycle})",
+          )
+        }
+      }
+
+      is ScreenDecision.TapKeepTask -> {
+        if (now < confirmingBrokenTaskCancellationUntilMs) {
+          return
+        }
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.WARNING, "→ Maintien de la tâche (évite l'annulation)")
+        }
+      }
+
+      is ScreenDecision.DismissWrongTaskModal -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.clearPendingReward()
+        AutomationCoordinator.setHasFollowedCurrentTask(false)
+        resetPerTaskState()
+        nextTaskSettlingUntilMs = System.currentTimeMillis() + 400L
+        val closeNode = finalDecision.node
+        val dismissed =
+          if (closeNode != null) {
+            executeActionClick(closeNode, finalDecision.tapX, finalDecision.tapY)
+          } else {
+            performBack3Button()
+          }
+        if (!dismissed) {
+          performBack3Button()
+        }
+        lastDecisionKind = currentKind
+        lastActionTimeMs = System.currentTimeMillis()
+        refreshNextActionJitter(state.humanModeEnabled, perf)
+        AutomationCoordinator.log(
+          LogLevel.INFO,
+          "⏭ Tâche non-Instagram ignorée (${finalDecision.detectedLabel})",
+        )
+      }
+
+      is ScreenDecision.TapCancelUnfollowModal -> {
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          lastFollowTapTimeMs = clickedAt
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          nextTaskSettlingUntilMs = clickedAt + 900L
+          AutomationCoordinator.log(LogLevel.WARNING, "🛡 Pop-up « Se désabonner » évitée (clic « Annuler »)")
+        }
+      }
+
+      is ScreenDecision.DismissInstagramPopup -> {
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          nextTaskSettlingUntilMs = clickedAt + 650L
+          AutomationCoordinator.log(LogLevel.INFO, "→ Pop-up Instagram fermée (${finalDecision.label})")
+        }
+      }
+
+      is ScreenDecision.DismissBrowserBanner -> {
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          nextTaskSettlingUntilMs = clickedAt + 550L
+          AutomationCoordinator.log(LogLevel.INFO, "→ Bannière navigateur fermée (${finalDecision.label})")
+        }
+      }
+
+      is ScreenDecision.InstagramProfileUnavailable -> {
+        waitingReasonCount = 0
+        hasEnteredInstagramForTask = true
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
+        val elapsedInIg = now - firstEnteredInstagramMs
+        if (elapsedInIg < 2_400L) {
+          AutomationCoordinator.updateTelemetry("Vérification de la disponibilité du profil…")
+          return
+        }
+        sameTaskReopenCycles++
+        if (followLinkReopenCount < 1 && sameTaskReopenCycles <= 1) {
+          followLinkReopenCount++
+          hasEnteredInstagramForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          lastFollowTapTimeMs = 0L
+          AutomationCoordinator.log(LogLevel.WARNING, "↻ Profil indisponible — réessai d'ouverture du lien…")
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          nextTaskSettlingUntilMs = now + 700L
+        } else {
+          brokenLinkRecoveryPending = true
+          brokenLinkRecoveryRequestedAtMs = now
+          hasEnteredInstagramForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          lastFollowTapTimeMs = 0L
+          AutomationCoordinator.log(LogLevel.WARNING, "⚠ ${finalDecision.reason} Retour pour signaler le lien…")
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          nextTaskSettlingUntilMs = now + 700L
+        }
+      }
+
+      is ScreenDecision.AlertInstagramBlockedOrLogin -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.pauseForAlert(finalDecision.reason)
+      }
+
+      is ScreenDecision.WaitingForScreen -> {
+        waitingReasonCount++
+        AutomationCoordinator.updateTelemetry(finalDecision.reason)
+        if (
+          finalDecision.reason.contains("recherche de « Continuer »", ignoreCase = true) &&
+            waitingReasonCount >= 2
+        ) {
+          val hudBounds = overlay?.getOverlayBounds()
+          if (hudBounds != null && hudBounds.top < (screenH * 0.48f).toInt()) {
+            overlay?.nudgeAwayFromTargetY((screenH * 0.22f).toInt(), screenH)
+          }
+        }
+        val isOnInstagramScreen =
+          pkg in AutomationConfig.INSTAGRAM_PACKAGES ||
+            isOnInstagramBrowserScreen(captured.snapshots, screenH)
+        val isOnPrSocialScreen =
+          isOnPrSocial ||
+            captured.snapshots.any {
+              val t = it.text?.lowercase().orEmpty()
+              t.contains("pr.social") || t.contains("abonnement sur instagram") || t.contains("tâches")
+            }
+        val activeBanner = NodeCalibrator.inspectActiveTaskBanner(captured.snapshots, screenH)
+        val stallElapsedMs = if (lastStageProgressMs > 0L) now - lastStageProgressMs else 0L
+
+        if (
+          currentEventStage == TaskEventStage.START_TASK &&
+            lastStartTapTimeMs == 0L &&
+            isOnPrSocialScreen &&
+            pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES &&
+            !NodeCalibrator.hasPrSocialModalMarkers(captured.snapshots) &&
+            now >= modalOpeningSettlingUntilMs &&
+            stallElapsedMs >= 2_400L
+        ) {
+          waitingReasonCount = 0
+          lastDecisionKind = null
+          lastActionTimeMs = 0L
+          advanceEventStage(TaskEventStage.SELECT_TASK)
+          AutomationCoordinator.log(LogLevel.INFO, "↻ Réouverture de la tâche…")
+          wakeSignal.trySend(Unit)
+        } else if (
+          currentEventStage == TaskEventStage.SELECT_TASK &&
+            stallElapsedMs >= 22_000L &&
+            now >= awaitingInstagramUntilMs &&
+            now - lastUrlNavigateTimeMs >= 18_000L
+        ) {
+          lastStageProgressMs = now
+          waitingReasonCount = 0
+          selectScrollSwipeCount = 0
+          AutomationCoordinator.log(LogLevel.INFO, "↻ Actualisation automatique de pr.social/tasks…")
+          launchBrowserToTasksUrl()
+          nextTaskSettlingUntilMs = now + 1_200L
+        } else if (
+          currentEventStage == TaskEventStage.FOLLOW_PROFILE &&
+            lastFollowTapTimeMs == 0L &&
+            ((followLinkReopenCount < 1 && stallElapsedMs >= 11_000L) ||
+              (followLinkReopenCount >= 1 && stallElapsedMs >= 16_000L))
+        ) {
+          followLinkReopenCount++
+          sameTaskReopenCycles++
+          lastStageProgressMs = now
+          waitingReasonCount = 0
+          hasEnteredInstagramForTask = false
+          hasLeftBrowserAfterLinkTap = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          preFollowedConfirmStreak = 0
+          followTapAttempts = 0
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ Profil Instagram injoignable — signalement lien cassé…")
+          } else {
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Profil Instagram non chargé — réouverture du lien…")
+          }
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          nextTaskSettlingUntilMs = now + 700L
+        } else if (
+          currentEventStage != TaskEventStage.SELECT_TASK &&
+            stallElapsedMs >= 28_000L &&
+            now >= awaitingInstagramUntilMs
+        ) {
+          sameTaskReopenCycles++
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+          }
+          lastStageProgressMs = now
+          waitingReasonCount = 0
+          initialStageSynced = false
+          awaitingProfileLinkAfterStart = false
+          returningViaRecentsUntilMs = 0L
+          hasEnteredInstagramForTask = false
+          hasLeftBrowserAfterLinkTap = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          preFollowedConfirmStreak = 0
+          followTapAttempts = 0
+          followReturnAttempts = 0
+          AutomationCoordinator.log(LogLevel.WARNING, "↻ Blocage détecté (${currentEventStage.name}) — resynchronisation auto…")
+          if (pkg !in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+            bringBrowserToFront(state.preferredBrowserPackage)
+          }
+          advanceEventStage(TaskEventStage.SELECT_TASK)
+          nextTaskSettlingUntilMs = now + 700L
+        } else if (
+          currentEventStage == TaskEventStage.SELECT_TASK &&
+            waitingReasonCount >= 6 &&
+            now >= awaitingInstagramUntilMs &&
+            now - lastSwipeUpTimeMs >= 2_800L &&
+            !isOnInstagramScreen &&
+            isOnPrSocialScreen &&
+            pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES &&
+            (!activeBanner.hasBanner || activeBanner.isNonInstagram) &&
+            !NodeCalibrator.hasPrSocialModalMarkers(captured.snapshots) &&
+            !finalDecision.reason.contains("Aucune tâche", ignoreCase = true) &&
+            !finalDecision.reason.contains("Session pr.social", ignoreCase = true) &&
+            !finalDecision.reason.contains("Cloudflare", ignoreCase = true)
+        ) {
+          if (selectScrollSwipeCount % 2 == 0) {
+            performSwipeUp(screenW, screenH)
+          } else {
+            performSwipeDown(screenW, screenH)
+          }
+          selectScrollSwipeCount++
+          lastSwipeUpTimeMs = System.currentTimeMillis()
+          nextTaskSettlingUntilMs = lastSwipeUpTimeMs + 500L
+          waitingReasonCount = 0
+        } else if (waitingReasonCount >= 18) {
+          waitingReasonCount = 0
+          AutomationCoordinator.log(LogLevel.INFO, finalDecision.reason)
+        }
+      }
+    }
+  }
+
+  private suspend fun triggerReturnToBrowserFromStage5(
+    state: AutomationState,
+    pkg: String,
+    screenW: Int,
+    screenH: Int,
+    perf: PerformanceProfile,
+    workDispatcher: kotlinx.coroutines.CoroutineDispatcher,
+  ) {
+    followReturnAttempts++
+    AutomationCoordinator.updatePhase(AutomationPhase.RETURNING_TO_CHROME)
+    val isInExternalIgApp = pkg in AutomationConfig.INSTAGRAM_PACKAGES
+    val useRecentsSwitch =
+      isInExternalIgApp &&
+        followReturnAttempts == 1 &&
+        (state.navigationReturnMode == NavigationReturnMode.THREE_BUTTON_RECENTS ||
+          pkg == AutomationConfig.INSTAGRAM_LITE_PACKAGE)
+
+    if (useRecentsSwitch) {
+      val openedRecents = openRecents3Button()
+      if (openedRecents) {
+        returningViaRecentsUntilMs = System.currentTimeMillis() + 2_600L
+        recentsSwitchAttempts = 0
+        val browserLabel = AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)
+        AutomationCoordinator.log(LogLevel.INFO, "→ Retour $browserLabel (Récents)")
+        delay(maxOf(220L, perf.returnSettlementMs))
+        val recentsPkg = rootInActiveWindow?.packageName?.toString().orEmpty()
+        if (recentsPkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+          returningViaRecentsUntilMs = 0L
+          returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(350L, perf.returnSettlementMs * 2L)
+        } else {
+          handleRecentsReturnTick(state, recentsPkg, screenW, screenH, perf, workDispatcher)
+        }
+      } else {
+        bringBrowserToFront(state.preferredBrowserPackage)
+        returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+      }
+    } else if (isInExternalIgApp && state.navigationReturnMode == NavigationReturnMode.THREE_BUTTON_BACK && followReturnAttempts == 1) {
+      val backed = performBack3Button()
+      delay(maxOf(220L, perf.returnSettlementMs))
+      val currentPkg = findTargetWindowRoot()?.packageName?.toString().orEmpty()
+      if (!backed || currentPkg in AutomationConfig.INSTAGRAM_PACKAGES) {
+        bringBrowserToFront(state.preferredBrowserPackage)
+        returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+      }
+    } else if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+      // Instagram opened inside a browser tab (not external IG app): Back exits IG tab back to pr.social/tasks!
+      if (followReturnAttempts <= 2) {
+        val backed = performBack3Button()
+        delay(maxOf(260L, perf.returnSettlementMs * 2L))
+        if (!backed) {
+          launchBrowserToTasksUrl()
+        } else {
+          returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+        }
+      } else {
+        launchBrowserToTasksUrl()
+      }
+    } else {
+      // NEVER send GLOBAL_ACTION_BACK once Recents/Browser transition is underway — Back inside Brave/Chrome closes the PR Social modal!
+      bringBrowserToFront(state.preferredBrowserPackage)
+      returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+    }
+    lastActionTimeMs = System.currentTimeMillis()
+  }
+
+  private suspend fun handleRecentsReturnTick(
+    state: AutomationState,
+    activePkg: String,
+    screenW: Int,
+    screenH: Int,
+    perf: PerformanceProfile,
+    workDispatcher: kotlinx.coroutines.CoroutineDispatcher,
+  ) {
+    recentsSwitchAttempts++
+    val candidateSnapshots = mutableListOf<UiNodeSnapshot>()
+    val candidateRawNodes = mutableMapOf<Int, AccessibilityNodeInfo>()
+
+    val primaryRoot = rootInActiveWindow ?: findTargetWindowRoot(includeSystemUi = true)
+    if (primaryRoot != null) {
+      val captured = captureTree(primaryRoot, enhancedCompatibility = true)
+      candidateSnapshots.addAll(captured.snapshots)
+      candidateRawNodes.putAll(captured.rawNodes)
+    }
+
+    // Also inspect all visible launcher/system windows if primary root didn't yield the browser card
+    var treeCard =
+      NodeCalibrator.findBrowserInRecents(
+        nodes = candidateSnapshots,
+        preferredBrowserPackage = state.preferredBrowserPackage,
+        screenWidth = screenW,
+        screenHeight = screenH,
+      )
+
+    if (treeCard == null) {
+      val extraRoots =
+        runCatching {
+          windows
+            ?.mapNotNull { runCatching { it.root }.getOrNull() }
+            ?.filter {
+              val p = runCatching { it.packageName?.toString() }.getOrNull()
+              it != primaryRoot && p != packageName
+            }
+            .orEmpty()
+        }.getOrDefault(emptyList())
+      for (winRoot in extraRoots) {
+        val extraCaptured = captureTree(winRoot, enhancedCompatibility = true)
+        val match =
+          NodeCalibrator.findBrowserInRecents(
+            nodes = extraCaptured.snapshots,
+            preferredBrowserPackage = state.preferredBrowserPackage,
+            screenWidth = screenW,
+            screenHeight = screenH,
+          )
+        if (match != null) {
+          treeCard = match
+          candidateRawNodes.putAll(extraCaptured.rawNodes)
+          break
+        }
+      }
+    }
+
+    val now = System.currentTimeMillis()
+    val chosenDecision =
+      if (treeCard != null) {
+        treeCard
+      } else if (
+        state.effectiveOcrEnabled &&
+          Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+          (now - lastScreenshotTimeMs >= ocrRecognizer.effectiveCooldownMs(minOf(550L, perf.ocrThrottleMs)))
+      ) {
+        lastScreenshotTimeMs = now
+        withTimeoutOrNull(3_000L) {
+          withContext(workDispatcher) {
+            ocrRecognizer.captureAndAnalyze(
+              service = this@TaskPilotAccessibilityService,
+              packageName = activePkg,
+              screenWidth = screenW,
+              screenHeight = screenH,
+              hasFollowedCurrentTask = true,
+              isReturningViaRecents = true,
+              preferredBrowserPackage = state.preferredBrowserPackage,
+              pixelScanStridePx = perf.pixelScanStridePx,
+              ignoreOverlayRect = overlay?.getOverlayBounds(),
+              expectedStage = TaskEventStage.RETURN_TO_BROWSER,
+            )?.decision as? ScreenDecision.TapRecentsBrowserCard
+          }
+        }
+      } else {
+        null
+      }
+
+    if (chosenDecision != null) {
+      performCalibratedClick(
+        rawNodes = candidateRawNodes,
+        snapshot = chosenDecision.node,
+        tapX = chosenDecision.tapX,
+        tapY = chosenDecision.tapY,
+        screenW = screenW,
+        screenH = screenH,
+      )
+      returningViaRecentsUntilMs = 0L
+      recentsSwitchAttempts = 0
+      val clickedAt = System.currentTimeMillis()
+      returnBrowserSettlingUntilMs = clickedAt + maxOf(420L, perf.returnSettlementMs * 2L)
+      lastDecisionKind = "recents"
+      lastActionTimeMs = clickedAt
+      AutomationCoordinator.log(
+        LogLevel.INFO,
+        "→ Retour sur ${chosenDecision.browserName}",
+      )
+      return
+    }
+
+    if (recentsSwitchAttempts >= 2) {
+      returningViaRecentsUntilMs = 0L
+      recentsSwitchAttempts = 0
+      val clickedAt = System.currentTimeMillis()
+      returnBrowserSettlingUntilMs = clickedAt + maxOf(420L, perf.returnSettlementMs * 2L)
+      AutomationCoordinator.log(
+        LogLevel.INFO,
+        "Bascule directe vers ${AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)}.",
+      )
+      bringBrowserToFront(state.preferredBrowserPackage)
+      lastDecisionKind = "recents"
+      lastActionTimeMs = clickedAt
+    }
+  }
+
+  private fun openRecents3Button(): Boolean {
+    if (performGlobalAction(GLOBAL_ACTION_RECENTS)) return true
+    return clickSystemNavButton(listOf("recent_apps", "recents", "récents", "aperçu"))
+  }
+
+  private fun performBack3Button(): Boolean {
+    if (performGlobalAction(GLOBAL_ACTION_BACK)) return true
+    return clickSystemNavButton(listOf("back", "retour"))
+  }
+
+  private fun clickSystemNavButton(keywords: List<String>): Boolean {
+    val sysWindow =
+      runCatching {
+        windows?.firstOrNull { win ->
+          runCatching { win.root?.packageName?.toString() == "com.android.systemui" }.getOrDefault(false)
+        }?.root
+      }.getOrNull() ?: return false
+
+    val captured = captureTree(sysWindow, enhancedCompatibility = true)
+    val navBtn =
+      captured.snapshots.firstOrNull { node ->
+        val id = node.viewIdResourceName?.lowercase().orEmpty()
+        val desc = NodeCalibrator.normalize(node.contentDescription)
+        val txt = NodeCalibrator.normalize(node.text)
+        keywords.any { kw -> id.contains(kw) || desc.contains(kw) || txt.contains(kw) } &&
+          node.isVisibleToUser &&
+          node.bounds.isValid()
+      } ?: return false
+
+    val raw = captured.rawNodes[navBtn.id]
+    if (runCatching { raw?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true }.getOrDefault(false)) {
+      return true
+    }
+    val (w, h) = getRealScreenDimensions()
+    return dispatchTap(navBtn.bounds.centerX, navBtn.bounds.centerY, w, h)
+  }
+
+  private fun isOnPrSocialBrowserPage(
+    snapshots: List<UiNodeSnapshot>,
+    screenH: Int,
+  ): Boolean {
+    if (NodeCalibrator.hasPrSocialModalMarkers(snapshots)) return true
+    val hasIgUrlBar =
+      snapshots.any {
+        val id = it.viewIdResourceName.orEmpty().lowercase()
+        val l = NodeCalibrator.normalize(it.text ?: it.contentDescription)
+        (id.endsWith("url_bar") || id.endsWith("omnibox_text_input") || id.endsWith("location_bar")) &&
+          (l.contains("instagram.com") || l.contains("ig.me"))
+      }
+    if (hasIgUrlBar) return false
+    if (NodeCalibrator.hasInstagramProfileStructure(snapshots, screenH)) return false
+    return snapshots.any {
+      val l = NodeCalibrator.normalize(it.text ?: it.contentDescription)
+      l.contains("pr.social") ||
+        l.contains(".social/tasks") ||
+        (l.contains("abonnement sur instagram") && it.bounds.top < (screenH * 0.85f).toInt()) ||
+        l.contains("j'aime sur instagram") ||
+        l.contains("j’aime sur instagram") ||
+        l.contains("les mieux payées") ||
+        l.contains("les mieux payees") ||
+        l.contains("mes tâches") ||
+        l.contains("mes taches") ||
+        l.contains("portefeuille") ||
+        l.contains("associer un compte") ||
+        l.contains("autres réseaux") ||
+        l.contains("autres reseaux") ||
+        l.contains("aucune tâche disponible") ||
+        l.contains("aucune tache disponible") ||
+        l.contains("tâche en cours") ||
+        l.contains("tache en cours")
+    }
+  }
+
+  private fun isOnInstagramBrowserScreen(
+    snapshots: List<UiNodeSnapshot>,
+    screenH: Int,
+  ): Boolean {
+    if (isOnPrSocialBrowserPage(snapshots, screenH)) return false
+    return snapshots.any {
+      (it.bounds.top < (screenH * 0.18f).toInt() || it.bounds.bottom > (screenH * 0.85f).toInt()) &&
+        (it.text?.contains("instagram.com", ignoreCase = true) == true ||
+          it.text?.contains("ig.me", ignoreCase = true) == true)
+    }
+  }
+
+  private fun findTargetWindowRoot(includeSystemUi: Boolean = false): AccessibilityNodeInfo? {
+    val candidates = mutableListOf<Pair<AccessibilityNodeInfo, Int>>()
+    val winBounds = Rect()
+
+    fun packageAllowed(root: AccessibilityNodeInfo?): String? {
+      val pkg = runCatching { root?.packageName?.toString() }.getOrNull().orEmpty()
+      if (pkg.isBlank() || pkg == packageName ||
+        pkg.contains("inputmethod", ignoreCase = true) ||
+        pkg.contains("gboard", ignoreCase = true) ||
+        (!includeSystemUi && pkg == "com.android.systemui")
+      ) return null
+      return pkg
+    }
+
+    fun scoreRoot(root: AccessibilityNodeInfo, pkg: String, active: Boolean, appWindow: Boolean): Int {
+      runCatching { root.refresh() }
+      var score = 0
+      if (active) score += 18
+      if (appWindow) score += 8
+      if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) score += 16
+      if (pkg in AutomationConfig.INSTAGRAM_PACKAGES) score += 14
+      val rootChildren = runCatching { root.childCount }.getOrDefault(0)
+      score += minOf(rootChildren, 8)
+      // Score the actual accessible content, not only the browser's active toolbar window.
+      val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+      queue.add(root to 0)
+      var visited = 0
+      var textNodes = 0
+      var webViewNodes = 0
+      var taskPageSignals = 0
+      while (queue.isNotEmpty() && visited < 420) {
+        val (node, depth) = queue.removeFirst()
+        visited++
+        runCatching {
+          val text = node.text?.toString().orEmpty()
+          val description = node.contentDescription?.toString().orEmpty()
+          if (text.isNotBlank() || description.isNotBlank()) textNodes++
+          val visibleCopy = "$text $description".lowercase()
+          if (listOf("pr.social", "commencer", "tâches", "tasks", "s'abonner", "suivre", "suivi(e)", "vérifier").any { visibleCopy.contains(it) }) {
+            taskPageSignals++
+          }
+          if (node.className?.toString()?.contains("WebView", ignoreCase = true) == true) webViewNodes++
+          if (depth < 14) {
+            for (i in 0 until node.childCount) {
+              node.getChild(i)?.let { queue.add(it to depth + 1) }
+            }
+          }
+        }
+      }
+      score += minOf(textNodes, 30) * 2
+      score += minOf(webViewNodes, 3) * 10
+      score += minOf(taskPageSignals, 8) * 18
+      return score
+    }
+
+    // rootInActiveWindow can be just the browser chrome/address bar. Keep it as a
+    // candidate, but compare it with every retrievable application window.
+    val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
+    packageAllowed(activeRoot)?.let { pkg ->
+      candidates.add(activeRoot!! to scoreRoot(activeRoot, pkg, active = true, appWindow = true))
+    }
+
+    val allWindows = runCatching { windows }.getOrNull().orEmpty()
+    for (win in allWindows) {
+      val root = runCatching { win.root }.getOrNull() ?: continue
+      val pkg = packageAllowed(root) ?: continue
+      val hasUsableBounds = runCatching {
+        win.getBoundsInScreen(winBounds)
+        !winBounds.isEmpty && winBounds.width() > 50 && winBounds.height() > 50
+      }.getOrDefault(true)
+      if (!hasUsableBounds) continue
+      val appWindow = win.type == AccessibilityWindowInfo.TYPE_APPLICATION
+      candidates.add(root to scoreRoot(root, pkg, win.isActive, appWindow))
+    }
+
+    return candidates.maxByOrNull { it.second }?.first
+  }
+
+  private fun checkCycleLimitReached() {
+    val current = AutomationCoordinator.state.value
+    if (current.currentCycleLoops >= current.maxLoopsPerCycle) {
+      AutomationCoordinator.beginCooldownCycle()
+    }
+  }
+
+  private fun launchBrowserToTasksUrl() {
+    val now = System.currentTimeMillis()
+    lastUrlNavigateTimeMs = now
+    unexpectedWindowSinceMs = 0L
+    nextTaskSettlingUntilMs = maxOf(nextTaskSettlingUntilMs, now + 1_400L)
+    AutomationCoordinator.updatePhase(AutomationPhase.OPENING_CHROME)
+    val preferred = AutomationCoordinator.state.value.preferredBrowserPackage
+    val targetPkg = resolveInstalledBrowserPackage(preferred)
+    val browserName = AutomationConfig.displayNameForPackage(targetPkg ?: preferred)
+    AutomationCoordinator.log(LogLevel.INFO, "Ouverture de $browserName → pr.social/tasks")
+
+    val intent =
+      Intent(Intent.ACTION_VIEW, Uri.parse(AutomationConfig.TARGET_TASKS_URL)).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        putExtra(Browser.EXTRA_APPLICATION_ID, packageName)
+        if (targetPkg != null) {
+          setPackage(targetPkg)
+        }
+      }
+    runCatching { startActivity(intent) }
+      .onFailure {
+        val fallback =
+          Intent(Intent.ACTION_VIEW, Uri.parse(AutomationConfig.TARGET_TASKS_URL)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(Browser.EXTRA_APPLICATION_ID, packageName)
+          }
+        runCatching { startActivity(fallback) }
+      }
+  }
+
+  private fun bringBrowserToFront(preferred: String) {
+    val targetPkg = resolveInstalledBrowserPackage(preferred) ?: return
+    val launchIntent =
+      packageManager.getLaunchIntentForPackage(targetPkg)?.apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+      }
+    if (launchIntent != null) {
+      runCatching { startActivity(launchIntent) }
+    }
+  }
+
+  private fun resolveInstalledBrowserPackage(preferred: String): String? {
+    return AutomationConfig.resolveBrowserPackage(applicationContext, preferred)
+  }
+
+  private fun performCalibratedClick(
+    rawNodes: Map<Int, AccessibilityNodeInfo>,
+    snapshot: UiNodeSnapshot,
+    tapX: Int,
+    tapY: Int,
+    screenW: Int,
+    screenH: Int,
+    allowDodgeRight: Boolean = true,
+  ): Boolean {
+    if (screenW <= 0 || screenH <= 0 || tapX <= 0 || tapX >= screenW || tapY <= 0 || tapY >= screenH) {
+      return false
+    }
+    // Safety guard: dodge HUD horizontally on wide buttons, or fall back to direct ACTION_CLICK underneath HUD
+    var safeX = tapX
+    val hudBounds = overlay?.getOverlayBounds()
+    if (hudBounds != null && hudBounds.contains(safeX, tapY)) {
+      val b = snapshot.bounds
+      val candidateLeft = (b.left + (b.width * 0.18f).toInt()).coerceIn((screenW * 0.05f).toInt(), (screenW * 0.95f).toInt())
+      val candidateRight = (b.right - (b.width * 0.18f).toInt()).coerceIn((screenW * 0.05f).toInt(), (screenW * 0.95f).toInt())
+      safeX =
+        when {
+          b.isValid() && !hudBounds.contains(candidateLeft, tapY) -> candidateLeft
+          allowDodgeRight && b.isValid() && !hudBounds.contains(candidateRight, tapY) -> candidateRight
+          else -> {
+            val rawClickWorked = performRawNodeClick(rawNodes[snapshot.id])
+            if (!rawClickWorked) {
+              overlay?.nudgeAwayFromTargetY(tapY, screenH)
+              AutomationCoordinator.log(
+                LogLevel.INFO,
+                "↺ Déplacement auto du panneau OSD hors du bouton",
+              )
+            }
+            return rawClickWorked
+          }
+        }
+    }
+
+    // Prefer the semantic accessibility click. dispatchGesture() returning true only
+    // means Android accepted the gesture for dispatch, not that the target activated.
+    if (performRawNodeClick(rawNodes[snapshot.id])) return true
+    return dispatchTap(safeX, tapY, screenW, screenH)
+  }
+
+  private fun performRawNodeClick(rawNode: AccessibilityNodeInfo?): Boolean {
+    var clickableTarget: AccessibilityNodeInfo? = rawNode ?: return false
+    var hops = 0
+    while (clickableTarget != null && !clickableTarget.isClickable && hops < 4) {
+      clickableTarget = runCatching { clickableTarget.parent }.getOrNull()
+      hops++
+    }
+    return runCatching {
+      clickableTarget?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+    }.getOrDefault(false)
+  }
+
+  private fun dispatchTap(x: Int, y: Int, screenW: Int, screenH: Int): Boolean {
+    val curState = AutomationCoordinator.state.value
+    val humanMode = curState.humanModeEnabled
+    val perf = curState.performanceProfile
+    val maxJitterX = (screenW * 0.005f).toInt().coerceIn(2, 7)
+    val maxJitterY = (screenH * 0.0022f).toInt().coerceIn(1, 4)
+    val jitterX = if (humanMode) Random.nextInt(-maxJitterX, maxJitterX + 1) else 0
+    val jitterY = if (humanMode) Random.nextInt(-maxJitterY, maxJitterY + 1) else 0
+    val clampedX = (x + jitterX).coerceIn(2, (screenW - 2).coerceAtLeast(2))
+    val maxSafeBottomY = (screenH * 0.978f).toInt().coerceAtLeast(2)
+    val clampedY = (y + jitterY).coerceIn(2, maxSafeBottomY)
+    val path = Path().apply { moveTo(clampedX.toFloat(), clampedY.toFloat()) }
+    val stroke =
+      GestureDescription.StrokeDescription(
+        path,
+        0L,
+        perf.tapGestureDurationMs,
+      )
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    val callback =
+      object : AccessibilityService.GestureResultCallback() {
+        override fun onCancelled(gestureDescription: GestureDescription?) {
+          lastActionTimeMs = 0L
+          lastDecisionKind = null
+        }
+      }
+    return runCatching { dispatchGesture(gesture, callback, null) }.getOrDefault(false)
+  }
+
+  private fun performSwipeUp(screenW: Int, screenH: Int) {
+    val path =
+      Path().apply {
+        moveTo(screenW * 0.5f, screenH * 0.68f)
+        lineTo(screenW * 0.5f, screenH * 0.34f)
+      }
+    val stroke = GestureDescription.StrokeDescription(path, 0L, 260L)
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    runCatching { dispatchGesture(gesture, null, null) }
+  }
+
+  private fun performSwipeDown(screenW: Int, screenH: Int) {
+    val path =
+      Path().apply {
+        moveTo(screenW * 0.5f, screenH * 0.34f)
+        lineTo(screenW * 0.5f, screenH * 0.70f)
+      }
+    val stroke = GestureDescription.StrokeDescription(path, 0L, 260L)
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    runCatching { dispatchGesture(gesture, null, null) }
+  }
+
+  private data class CapturedTree(
+    val snapshots: List<UiNodeSnapshot>,
+    val rawNodes: Map<Int, AccessibilityNodeInfo>,
+  )
+
+  private fun captureTree(
+    root: AccessibilityNodeInfo,
+    screenHeight: Int = 0,
+    enhancedCompatibility: Boolean = false,
+  ): CapturedTree {
+    // Always refresh the root snapshot so Chromium/Brave WebViews expose freshly rendered DOM subtrees even when native toolbars exist
+    runCatching { root.refresh() }
+    val snapshots = mutableListOf<UiNodeSnapshot>()
+    val rawMap = mutableMapOf<Int, AccessibilityNodeInfo>()
+    var counter = 0
+    val maxDepthVisibilityBypass = 48
+    val maxNodes = 5_500
+
+    fun traverse(node: AccessibilityNodeInfo, parentId: Int?, depth: Int) {
+      if (counter >= maxNodes) return
+      val rect = Rect()
+      val readOk =
+        runCatching {
+          node.getBoundsInScreen(rect)
+          val visible = node.isVisibleToUser
+          val farOffscreen =
+            screenHeight > 0 &&
+              (rect.bottom < -250 || rect.top > screenHeight + 250)
+          if (!visible && (depth > maxDepthVisibilityBypass || farOffscreen)) return@runCatching false
+
+          val clsName = node.className?.toString()
+          val initialChildCount = node.childCount
+          if (
+            initialChildCount == 0 &&
+              depth in 1..14 &&
+              (clsName?.contains("WebView", ignoreCase = true) == true ||
+                (rect.width() > 300 && rect.height() > 300))
+          ) {
+            runCatching {
+              node.refresh()
+              node.getBoundsInScreen(rect)
+            }
+          }
+
+          val primaryText = node.text?.toString()
+          val descFallback =
+            node.contentDescription?.toString()
+              ?: if (enhancedCompatibility && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                node.hintText?.toString()
+                  ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) node.paneTitle?.toString() else null
+              } else {
+                null
+              }
+
+          val id = counter++
+          snapshots.add(
+            UiNodeSnapshot(
+              id = id,
+              parentId = parentId,
+              viewIdResourceName = node.viewIdResourceName,
+              className = clsName,
+              text = primaryText,
+              contentDescription = descFallback,
+              bounds = NodeBounds(rect.left, rect.top, rect.right, rect.bottom),
+              isClickable = node.isClickable,
+              isVisibleToUser = node.isVisibleToUser,
+              isEnabled = node.isEnabled,
+              depth = depth,
+            ),
+          )
+          rawMap[id] = node
+          val childCount = node.childCount
+          for (i in 0 until childCount) {
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            traverse(child, id, depth + 1)
+          }
+          true
+        }.getOrDefault(false)
+      if (!readOk) return
+    }
+
+    traverse(root, null, 0)
+    return CapturedTree(snapshots, rawMap)
+  }
+}
+}pkg, nœuds=${'
+        if (lastStartTapTimeMs > 0L) {
+          val ocrShowsGreyOrStep4 =
+            ocrDecision is ScreenDecision.TapProfileLink ||
+              (ocrDecision is ScreenDecision.WaitingForScreen &&
+                (ocrDecision.reason.contains("gris", ignoreCase = true) ||
+                  ocrDecision.reason.contains("Attente du lien profil Instagram", ignoreCase = true)))
+          if (ocrShowsGreyOrStep4) {
+            hasConfirmedStartGreyOrStep4 = true
+          }
+        }
+        if (ocrDecision is ScreenDecision.TapFollowButton && !isOnPrSocial) {
+          hasEnteredInstagramForTask = true
+          if (firstEnteredInstagramMs == 0L) {
+            firstEnteredInstagramMs = System.currentTimeMillis()
+          }
+        }
+        val blockPrematureOcrFollowVerified =
+          ocrDecision is ScreenDecision.FollowVerified &&
+            (isOnPrSocial ||
+              (treeDecision is ScreenDecision.TapFollowButton && lastFollowTapTimeMs == 0L) ||
+              (lastLinkTapTimeMs == 0L && pkg !in AutomationConfig.INSTAGRAM_PACKAGES && !isBrowserOnIg))
+        val ocrBlocksStaleStart =
+          treeDecision is ScreenDecision.TapStartTask &&
+            ocrDecision is ScreenDecision.WaitingForScreen &&
+            (ocrDecision.reason.contains("gris", ignoreCase = true) ||
+              ocrDecision.reason.contains("rebours", ignoreCase = true) ||
+              ocrDecision.reason.contains("Transition", ignoreCase = true))
+        val treeBlocksStaleStart =
+          ocrDecision is ScreenDecision.TapStartTask &&
+            (treeDecision is ScreenDecision.TapProfileLink ||
+              NodeCalibrator.hasActiveStep4Markers(captured.snapshots) ||
+              (treeDecision is ScreenDecision.WaitingForScreen &&
+                (treeDecision.reason.contains("gris", ignoreCase = true) ||
+                  treeDecision.reason.contains("rebours", ignoreCase = true))))
+        val ocrBlocksStaleVerify =
+          treeDecision is ScreenDecision.TapVerifySubscription &&
+            ocrDecision is ScreenDecision.WaitingForScreen &&
+            ocrDecision.reason.contains("gris", ignoreCase = true)
+        val treeBlocksStaleVerify =
+          ocrDecision is ScreenDecision.TapVerifySubscription &&
+            treeDecision is ScreenDecision.WaitingForScreen &&
+            treeDecision.reason.contains("gris", ignoreCase = true)
+        val ocrBlocksStaleSelect =
+          treeDecision is ScreenDecision.TapSubscriptionTask &&
+            ocrDecision is ScreenDecision.WaitingForScreen &&
+            (ocrDecision.reason.contains("Tâche en cours", ignoreCase = true) ||
+              ocrDecision.reason.contains("gris", ignoreCase = true) ||
+              ocrDecision.reason.contains("rebours", ignoreCase = true) ||
+              ocrDecision.reason.contains("Transition", ignoreCase = true))
+        val treeActiveBanner =
+          NodeCalibrator.inspectActiveTaskBanner(captured.snapshots, screenH)
+        val treeBlocksStaleSelect =
+          ocrDecision is ScreenDecision.TapSubscriptionTask &&
+            ((treeActiveBanner.hasBanner && !treeActiveBanner.isNonInstagram) ||
+              treeDecision is ScreenDecision.TapResumeActiveTask ||
+              (treeDecision is ScreenDecision.WaitingForScreen &&
+                treeDecision.reason.contains("Tâche en cours", ignoreCase = true)))
+        when {
+          blockPrematureOcrFollowVerified -> {
+            finalDecision = treeDecision
+          }
+          ocrBlocksStaleStart -> {
+            finalDecision = ocrDecision
+          }
+          treeBlocksStaleStart -> {
+            finalDecision = treeDecision
+          }
+          ocrBlocksStaleVerify -> {
+            finalDecision = ocrDecision
+          }
+          treeBlocksStaleVerify -> {
+            finalDecision = treeDecision
+          }
+          ocrBlocksStaleSelect -> {
+            finalDecision = ocrDecision
+          }
+          treeBlocksStaleSelect -> {
+            finalDecision = treeDecision
+          }
+          isHighSpecificityDecision(ocrDecision) -> {
+            finalDecision =
+              when {
+                ocrDecision is ScreenDecision.TapStartTask &&
+                  treeDecision is ScreenDecision.TapStartTask ->
+                  ocrDecision.copy(
+                    targetHandle = treeDecision.targetHandle ?: ocrDecision.targetHandle,
+                    rewardUsd = treeDecision.rewardUsd ?: ocrDecision.rewardUsd,
+                  )
+                ocrDecision is ScreenDecision.TapProfileLink &&
+                  treeDecision is ScreenDecision.TapProfileLink ->
+                  ocrDecision.copy(
+                    targetHandle = treeDecision.targetHandle ?: ocrDecision.targetHandle,
+                    rewardUsd = treeDecision.rewardUsd ?: ocrDecision.rewardUsd,
+                  )
+                ocrDecision is ScreenDecision.WaitAndTapNextTask &&
+                  treeDecision is ScreenDecision.WaitAndTapNextTask ->
+                  ocrDecision.copy(
+                    isConfirmedVerification =
+                      ocrDecision.isConfirmedVerification || treeDecision.isConfirmedVerification,
+                  )
+                ocrDecision is ScreenDecision.TapVerifySubscription &&
+                  treeDecision is ScreenDecision.TapVerifySubscription ->
+                  ocrDecision.copy(
+                    isTooFastRetry = ocrDecision.isTooFastRetry || treeDecision.isTooFastRetry,
+                  )
+                else -> ocrDecision
+              }
+          }
+          isHighSpecificityDecision(treeDecision) -> {
+            finalDecision = treeDecision
+          }
+          treeDecision is ScreenDecision.WaitingForScreen &&
+            !(isBrowserOnIg && ocrDecision is ScreenDecision.NavigateToTasksUrl) -> {
+            finalDecision = ocrDecision
+          }
+          ocrDecision is ScreenDecision.TapResumeActiveTask -> {
+            finalDecision = ocrDecision
+          }
+          ocrDecision is ScreenDecision.TapSubscriptionTask -> {
+            finalDecision = ocrDecision
+          }
+        }
+      }
+    }
+
+    // Startup sync: lock onto the real on-screen event on first concrete detection after Start/Resume
+    if (!initialStageSynced) {
+      when {
+        pkg in AutomationConfig.INSTAGRAM_PACKAGES || isBrowserOnIg -> {
+          currentEventStage = TaskEventStage.FOLLOW_PROFILE
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapVerifySubscription -> {
+          currentEventStage = TaskEventStage.VERIFY_SUBSCRIPTION
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.WaitAndTapNextTask -> {
+          currentEventStage = TaskEventStage.POST_VERIFY_AND_NEXT
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapProfileLink -> {
+          currentEventStage = TaskEventStage.OPEN_PROFILE_LINK
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapStartTask ||
+          (finalDecision is ScreenDecision.WaitingForScreen &&
+            (finalDecision.reason.contains("gris", ignoreCase = true) ||
+              finalDecision.reason.contains("rebours", ignoreCase = true))) -> {
+          currentEventStage = TaskEventStage.START_TASK
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapResumeActiveTask -> {
+          currentEventStage = TaskEventStage.SELECT_TASK
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapSubscriptionTask -> {
+          currentEventStage = TaskEventStage.SELECT_TASK
+          initialStageSynced = true
+        }
+      }
+    } else {
+      // Closed-gate pre-action promotions (only forward along the pipeline)
+      when {
+        currentEventStage == TaskEventStage.SELECT_TASK &&
+          finalDecision is ScreenDecision.TapStartTask ->
+          advanceEventStage(TaskEventStage.START_TASK)
+        currentEventStage == TaskEventStage.SELECT_TASK &&
+          finalDecision is ScreenDecision.TapProfileLink ->
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+        currentEventStage == TaskEventStage.START_TASK &&
+          finalDecision is ScreenDecision.TapProfileLink ->
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+        currentEventStage == TaskEventStage.OPEN_PROFILE_LINK &&
+          (finalDecision is ScreenDecision.TapFollowButton || finalDecision is ScreenDecision.FollowVerified) ->
+          advanceEventStage(TaskEventStage.FOLLOW_PROFILE)
+        currentEventStage == TaskEventStage.VERIFY_SUBSCRIPTION &&
+          finalDecision is ScreenDecision.WaitAndTapNextTask ->
+          advanceEventStage(TaskEventStage.POST_VERIFY_AND_NEXT)
+        currentEventStage == TaskEventStage.POST_VERIFY_AND_NEXT &&
+          finalDecision is ScreenDecision.TapVerifySubscription ->
+          advanceEventStage(TaskEventStage.VERIFY_SUBSCRIPTION)
+      }
+    }
+
+    val decisionReadyNs = System.nanoTime()
+    val currentKind = decisionKindKey(finalDecision)
+    val isActionable = finalDecision !is ScreenDecision.WaitingForScreen
+    if (isActionable && currentKind == lastDecisionKind) {
+      val baseSameCooldown =
+        when (currentKind) {
+          "start" -> maxOf(1_500L, perf.sameActionDebounceMs)
+          "verify" -> maxOf(2_600L, perf.sameActionDebounceMs)
+          "sub", "resume", "wait_next", "skip_next" -> maxOf(1_400L, perf.sameActionDebounceMs)
+          "keep", "dismiss", "cancel_unfollow", "dismiss_ig_popup", "dismiss_browser_banner", "ig_unavailable" -> maxOf(1_200L, perf.sameActionDebounceMs)
+          else -> perf.sameActionDebounceMs
+        }
+      val sameCooldown =
+        baseSameCooldown +
+          if (state.humanModeEnabled) nextActionJitterMs else 0L
+      if (System.currentTimeMillis() - lastActionTimeMs < sameCooldown) {
+        return
+      }
+    }
+
+    fun executeActionClick(
+      snapshot: UiNodeSnapshot,
+      tapX: Int,
+      tapY: Int,
+      rawNodes: Map<Int, AccessibilityNodeInfo> = captured.rawNodes,
+      allowDodgeRight: Boolean = true,
+    ): Boolean {
+      val tapped =
+        performCalibratedClick(
+          rawNodes = rawNodes,
+          snapshot = snapshot,
+          tapX = tapX,
+          tapY = tapY,
+          screenW = screenW,
+          screenH = screenH,
+          allowDodgeRight = allowDodgeRight,
+        )
+      if (tapped) {
+        lastStageProgressMs = System.currentTimeMillis()
+        val latencyMs = ((System.nanoTime() - decisionReadyNs) / 1_000_000L).coerceAtLeast(1L)
+        AutomationCoordinator.updateReactionLatency(latencyMs)
+      }
+      return tapped
+    }
+
+    if (now < confirmingBrokenTaskCancellationUntilMs && isOnPrSocial && pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+      val confirmCancelBtn = NodeCalibrator.findConfirmCancelTaskButton(captured.snapshots, screenW, screenH)
+      if (confirmCancelBtn != null) {
+        val confirmed = executeActionClick(confirmCancelBtn, confirmCancelBtn.bounds.centerX, confirmCancelBtn.bounds.centerY)
+        if (confirmed) {
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 900L
+          lastDecisionKind = "skip_next"
+          lastActionTimeMs = System.currentTimeMillis()
+          AutomationCoordinator.log(LogLevel.INFO, "✓ Annulation de la tâche bloquée confirmée")
+          return
+        }
+      }
+      if (!NodeCalibrator.hasCancelConfirmationMarkers(captured.snapshots) &&
+        (confirmingBrokenTaskCancellationUntilMs - now) < 5_500L
+      ) {
+        confirmingBrokenTaskCancellationUntilMs = 0L
+      }
+    }
+
+    if (brokenLinkRecoveryPending && isOnPrSocial && pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+      val brokenBtn = NodeCalibrator.findBrokenLinkButton(captured.snapshots, screenW, screenH)
+      if (brokenBtn != null) {
+        val clickedBroken = executeActionClick(brokenBtn, brokenBtn.bounds.centerX, brokenBtn.bounds.centerY)
+        if (clickedBroken) {
+          AutomationCoordinator.recordSkippedFullTask()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 900L
+          lastDecisionKind = "skip_next"
+          lastActionTimeMs = System.currentTimeMillis()
+          AutomationCoordinator.log(LogLevel.WARNING, "⏭ Lien Instagram invalide/bloqué — signalement automatique")
+          return
+        }
+      }
+      if (sameTaskReopenCycles >= 3) {
+        val cancelBtn = NodeCalibrator.findCancelTaskButton(captured.snapshots, screenW, screenH)
+        if (cancelBtn != null) {
+          val clickedCancel = executeActionClick(cancelBtn, cancelBtn.bounds.centerX, cancelBtn.bounds.centerY)
+          if (clickedCancel) {
+            val clickedAt = System.currentTimeMillis()
+            AutomationCoordinator.recordSkippedFullTask()
+            AutomationCoordinator.setHasFollowedCurrentTask(false)
+            resetPerTaskState()
+            confirmingBrokenTaskCancellationUntilMs = clickedAt + 7_500L
+            nextTaskSettlingUntilMs = clickedAt + 700L
+            lastDecisionKind = "skip_next"
+            lastActionTimeMs = clickedAt
+            AutomationCoordinator.log(LogLevel.WARNING, "⏭ Tâche bloquée annulée — passage à la suivante")
+            return
+          }
+        }
+      }
+      val elapsedSinceRequest = now - brokenLinkRecoveryRequestedAtMs
+      if (!NodeCalibrator.hasActiveStep4Markers(captured.snapshots) && elapsedSinceRequest > 5_500L) {
+        brokenLinkRecoveryPending = false
+      }
+    }
+
+    when (finalDecision) {
+      is ScreenDecision.NavigateToTasksUrl -> {
+        if (now < awaitingInstagramUntilMs || isOnPrSocial) {
+          return
+        }
+        waitingReasonCount = 0
+        if (now - lastUrlNavigateTimeMs < 9_000L) return
+        AutomationCoordinator.updatePhase(AutomationPhase.OPENING_CHROME)
+        launchBrowserToTasksUrl()
+        lastDecisionKind = currentKind
+        lastActionTimeMs = System.currentTimeMillis()
+      }
+
+      is ScreenDecision.TapSubscriptionTask -> {
+        AutomationCoordinator.updatePhase(AutomationPhase.SELECTING_TASK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          resetPerTaskState()
+          AutomationCoordinator.clearPendingReward()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          advanceEventStage(TaskEventStage.START_TASK)
+          modalOpeningSettlingUntilMs = clickedAt + 420L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.INFO, "→ Tâche IG sélectionnée")
+        }
+      }
+
+      is ScreenDecision.TapResumeActiveTask -> {
+        AutomationCoordinator.updatePhase(AutomationPhase.SELECTING_TASK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          modalOpeningSettlingUntilMs = clickedAt + 420L
+          if (state.hasFollowedCurrentTask && hasEnteredInstagramForTask) {
+            initialStageSynced = true
+            advanceEventStage(TaskEventStage.VERIFY_SUBSCRIPTION)
+          } else {
+            // Resumed modal may open at Step 3 (Commencer) or Step 4 (Link) — sync dynamically on next frame
+            initialStageSynced = false
+            advanceEventStage(TaskEventStage.SELECT_TASK)
+          }
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.INFO, "→ Reprise « Tâche en cours » (Continuer)")
+        }
+      }
+
+      is ScreenDecision.TapStartTask -> {
+        if (lastStartTapTimeMs > 0L) {
+          val sinceStartMs = now - lastStartTapTimeMs
+          if (NodeCalibrator.hasActiveStep4Markers(captured.snapshots)) {
+            hasConfirmedStartGreyOrStep4 = true
+            AutomationCoordinator.updateTelemetry("Tâche en cours — attente du lien www.instagram.com…")
+            return
+          }
+          if (hasConfirmedStartGreyOrStep4 && sinceStartMs < 15_000L) {
+            AutomationCoordinator.updateTelemetry("« Commencer » cliqué/gris — attente du lien www.instagram.com…")
+            return
+          }
+          if (sinceStartMs < 6_500L) {
+            AutomationCoordinator.updateTelemetry("Attente validation « Commencer » (${(sinceStartMs / 1_000L) + 1}s)…")
+            return
+          }
+        }
+        AutomationCoordinator.updatePhase(AutomationPhase.STARTING_TASK, finalDecision.targetHandle)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          resetPerTaskState()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          AutomationCoordinator.setPendingRewardUsd(finalDecision.rewardUsd, resetPrevious = true)
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          advanceEventStage(TaskEventStage.START_TASK)
+          lastStartTapTimeMs = clickedAt
+          awaitingProfileLinkAfterStart = true
+          hasConfirmedStartGreyOrStep4 = false
+          CalibrationCache.recordStart(finalDecision.tapX, finalDecision.tapY)
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          val handleInfo = finalDecision.targetHandle?.let { " $it" }.orEmpty()
+          val rewardInfo = finalDecision.rewardUsd?.let { String.format(java.util.Locale.US, " ($%.4f)", it) }.orEmpty()
+          AutomationCoordinator.log(LogLevel.INFO, "→ Clic « Commencer »$handleInfo$rewardInfo")
+        }
+      }
+
+      is ScreenDecision.TapProfileLink -> {
+        waitingReasonCount = 0
+        followReturnAttempts = 0
+        val minLinkWait =
+          if (!hasLeftBrowserAfterLinkTap && lastLinkTapTimeMs > 0L) {
+            maxOf(4_500L, perf.sameActionDebounceMs * 6L)
+          } else {
+            maxOf(2_400L, perf.sameActionDebounceMs * 4L)
+          }
+        if (now - lastLinkTapTimeMs < minLinkWait) return
+        val taskKey = finalDecision.targetHandle ?: state.activeTargetHandle ?: "${finalDecision.tapY}"
+        if (lastTargetTaskKey != taskKey) {
+          sameTaskReopenCycles = 0
+          lastTargetTaskKey = taskKey
+        }
+        AutomationCoordinator.setPendingRewardUsd(finalDecision.rewardUsd, resetPrevious = false)
+        AutomationCoordinator.updatePhase(
+          AutomationPhase.OPENING_PROFILE_LINK,
+          finalDecision.targetHandle ?: state.activeTargetHandle,
+        )
+        val tapped =
+          executeActionClick(
+            snapshot = finalDecision.node,
+            tapX = finalDecision.tapX,
+            tapY = finalDecision.tapY,
+            allowDodgeRight = false,
+          )
+        if (tapped) {
+          CalibrationCache.recordProfileLink(finalDecision.tapX, finalDecision.tapY)
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          hasLeftBrowserAfterLinkTap = false
+          awaitingProfileLinkAfterStart = false
+          hasConfirmedStartGreyOrStep4 = true
+          lastLinkTapTimeMs = clickedAt
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          awaitingInstagramUntilMs = clickedAt + 12_000L
+          val handleInfo = (finalDecision.targetHandle ?: state.activeTargetHandle)?.let { " $it" }.orEmpty()
+          AutomationCoordinator.log(LogLevel.INFO, "→ Ouverture du profil$handleInfo")
+        }
+      }
+
+      is ScreenDecision.TapOpenInInstagramPrompt -> {
+        waitingReasonCount = 0
+        val minPromptWait = maxOf(900L, perf.sameActionDebounceMs * 2L)
+        if (now - lastPromptTapTimeMs < minPromptWait) return
+        AutomationCoordinator.updatePhase(AutomationPhase.OPENING_PROFILE_LINK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          lastPromptTapTimeMs = clickedAt
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          awaitingInstagramUntilMs = clickedAt + 12_000L
+          AutomationCoordinator.log(LogLevel.INFO, "→ Ouverture dans ${finalDecision.promptLabel}")
+        }
+      }
+
+      is ScreenDecision.TapFollowButton -> {
+        waitingReasonCount = 0
+        awaitingInstagramUntilMs = 0L
+        hasLeftBrowserAfterLinkTap = true
+        hasEnteredInstagramForTask = true
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
+        awaitingProfileLinkAfterStart = false
+        preFollowedConfirmStreak = 0
+
+        val elapsedInIg = now - firstEnteredInstagramMs
+        val expectedHandle = state.activeTargetHandle?.trim()?.removePrefix("@")?.lowercase()
+        val visibleHandle = NodeCalibrator.detectVisibleInstagramHandle(captured.snapshots, screenW, screenH)
+        val expectedHandleVisible =
+          expectedHandle == null ||
+            NodeCalibrator.containsExpectedInstagramHandle(captured.snapshots, expectedHandle, screenH)
+
+        // Reopen at most ONCE if an obviously stale previous profile stayed on screen; never loop endlessly (handles may have been renamed).
+        if (expectedHandle != null &&
+          !expectedHandleVisible &&
+          visibleHandle != null &&
+          visibleHandle != expectedHandle &&
+          !visibleHandle.contains(expectedHandle) &&
+          !expectedHandle.contains(visibleHandle) &&
+          followLinkReopenCount < 1
+        ) {
+          instagramProfileReadyAtMs = 0L
+          if (elapsedInIg >= 3_500L) {
+            followLinkReopenCount++
+            sameTaskReopenCycles++
+            hasEnteredInstagramForTask = false
+            firstEnteredInstagramMs = 0L
+            lastFollowTapTimeMs = 0L
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Ancien profil affiché (@$visibleHandle) — réouverture du lien…")
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            bringBrowserToFront(state.preferredBrowserPackage)
+            return
+          }
+          AutomationCoordinator.updateTelemetry("Redirection vers @$expectedHandle en cours…")
+          return
+        }
+
+        val hasProfileStructure =
+          finalDecision.node.className == "color.InstagramFollow" ||
+            NodeCalibrator.hasInstagramProfileStructure(captured.snapshots, screenH) ||
+            expectedHandleVisible ||
+            isBrowserOnIg
+
+        val looksLikeFeedScreen =
+          expectedHandle != null &&
+            !expectedHandleVisible &&
+            NodeCalibrator.looksLikeInstagramFeedScreen(captured.snapshots, screenH)
+
+        if (looksLikeFeedScreen || (!hasProfileStructure && elapsedInIg >= 5_500L)) {
+          if (followLinkReopenCount < 1) {
+            followLinkReopenCount++
+            sameTaskReopenCycles++
+            hasEnteredInstagramForTask = false
+            firstEnteredInstagramMs = 0L
+            instagramProfileReadyAtMs = 0L
+            lastFollowTapTimeMs = 0L
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Fil d'actualité / hors profil détecté — réouverture du lien…")
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            bringBrowserToFront(state.preferredBrowserPackage)
+            return
+          }
+          AutomationCoordinator.updateTelemetry("Attente du profil @$expectedHandle…")
+          return
+        }
+
+        if (!hasProfileStructure && elapsedInIg < 4_500L) {
+          instagramProfileReadyAtMs = 0L
+          AutomationCoordinator.updateTelemetry("Chargement du profil Instagram…")
+          return
+        }
+
+        if (expectedHandle != null && !expectedHandleVisible && elapsedInIg < 2_200L) {
+          AutomationCoordinator.updateTelemetry("Attente affichage de @$expectedHandle…")
+          return
+        }
+
+        if (instagramProfileReadyAtMs == 0L) {
+          instagramProfileReadyAtMs = now
+        }
+        val settleSinceReady = now - instagramProfileReadyAtMs
+        if (settleSinceReady < 480L) {
+          AutomationCoordinator.updateTelemetry("Stabilisation du profil Instagram…")
+          return
+        }
+
+        if (followTapAttempts >= 4) {
+          sameTaskReopenCycles++
+          followTapAttempts = 0
+          hasEnteredInstagramForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          lastFollowTapTimeMs = 0L
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ « Suivre » bloqué 3× — signalement lien cassé…")
+          } else {
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ « Suivre » sans réaction — réouverture du profil…")
+          }
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          return
+        }
+
+        val minFollowWait = maxOf(3_200L, perf.sameActionDebounceMs * 4L)
+        if (lastFollowTapTimeMs > 0L && now - lastFollowTapTimeMs < minFollowWait) return
+        AutomationCoordinator.updatePhase(AutomationPhase.FOLLOWING_PROFILE)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          followTapAttempts++
+          CalibrationCache.recordFollow(finalDecision.tapX, finalDecision.tapY)
+          lastFollowTapTimeMs = System.currentTimeMillis()
+          lastFollowTapY = finalDecision.tapY
+          lastDecisionKind = currentKind
+          lastActionTimeMs = lastFollowTapTimeMs
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(
+            LogLevel.INFO,
+            if (followTapAttempts > 1) "→ Nouvel essai sur « Suivre » (#$followTapAttempts)"
+            else "→ Clic sur « Suivre »",
+          )
+        }
+      }
+
+      is ScreenDecision.FollowVerified -> {
+        // Safety guard: never treat pr.social or a pre-link state as followed!
+        if ((isOnPrSocial && pkg !in AutomationConfig.INSTAGRAM_PACKAGES) ||
+          (!hasEnteredInstagramForTask && pkg !in AutomationConfig.INSTAGRAM_PACKAGES)
+        ) {
+          preFollowedConfirmStreak = 0
+          AutomationCoordinator.updateTelemetry("Attente ouverture du profil Instagram…")
+          return
+        }
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
+        val elapsedInIg = now - firstEnteredInstagramMs
+        val expectedHandle = state.activeTargetHandle?.trim()?.removePrefix("@")?.lowercase()
+        val visibleHandle = NodeCalibrator.detectVisibleInstagramHandle(captured.snapshots, screenW, screenH)
+        val expectedHandleVisible =
+          expectedHandle == null ||
+            NodeCalibrator.containsExpectedInstagramHandle(captured.snapshots, expectedHandle, screenH)
+
+        if (expectedHandle != null &&
+          !expectedHandleVisible &&
+          visibleHandle != null &&
+          visibleHandle != expectedHandle &&
+          !visibleHandle.contains(expectedHandle) &&
+          !expectedHandle.contains(visibleHandle) &&
+          followLinkReopenCount < 1
+        ) {
+          preFollowedConfirmStreak = 0
+          if (elapsedInIg >= 3_800L) {
+            followLinkReopenCount++
+            sameTaskReopenCycles++
+            hasEnteredInstagramForTask = false
+            firstEnteredInstagramMs = 0L
+            instagramProfileReadyAtMs = 0L
+            lastFollowTapTimeMs = 0L
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Profil Instagram incorrect (@$visibleHandle) — réouverture du lien…")
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            bringBrowserToFront(state.preferredBrowserPackage)
+            return
+          }
+          AutomationCoordinator.updateTelemetry("Attente redirection vers @$expectedHandle…")
+          return
+        }
+
+        // If Follow was NOT tapped by us during this task, guard against stale previous IG profile screens
+        // or premature matches before the target profile actually finishes loading.
+        if (lastFollowTapTimeMs == 0L) {
+          if (lastLinkTapTimeMs == 0L && pkg !in AutomationConfig.INSTAGRAM_PACKAGES && !isBrowserOnIg) {
+            preFollowedConfirmStreak = 0
+            AutomationCoordinator.updateTelemetry("Attente ouverture du lien Instagram…")
+            return
+          }
+          val hasProfileLoaded =
+            NodeCalibrator.hasInstagramProfileStructure(captured.snapshots, screenH) ||
+              expectedHandleVisible ||
+              isBrowserOnIg
+          if (!hasProfileLoaded && elapsedInIg < 6_000L) {
+            preFollowedConfirmStreak = 0
+            AutomationCoordinator.updateTelemetry("Chargement du profil Instagram…")
+            return
+          }
+          preFollowedConfirmStreak++
+          val elapsedSinceLink = if (lastLinkTapTimeMs > 0L) now - lastLinkTapTimeMs else elapsedInIg
+          val minIgWait = if (expectedHandle != null && !expectedHandleVisible) 4_800L else 4_200L
+          val minStreak = if (expectedHandle != null && !expectedHandleVisible) 5 else 4
+          if (preFollowedConfirmStreak < minStreak || elapsedInIg < minIgWait || elapsedSinceLink < 4_200L) {
+            val remSec = ((maxOf(minIgWait - elapsedInIg, 4_200L - elapsedSinceLink)).coerceAtLeast(0L) / 1000L) + 1L
+            AutomationCoordinator.updateTelemetry("Vérification du profil sur Instagram (${remSec}s)…")
+            return
+          }
+        }
+        waitingReasonCount = 0
+        awaitingInstagramUntilMs = 0L
+        awaitingProfileLinkAfterStart = false
+        followReturnAttempts = 0
+        AutomationCoordinator.setHasFollowedCurrentTask(true)
+        AutomationCoordinator.updatePhase(AutomationPhase.VERIFYING_FOLLOWED)
+        AutomationCoordinator.log(LogLevel.SUCCESS, "✓ Suivi confirmé (${finalDecision.matchedLabel})")
+
+        // Keep Instagram in foreground long enough after tapping Follow so the follow request completes cleanly
+        val minFollowDwell =
+          if (lastFollowTapTimeMs > 0L) {
+            val targetAt = lastFollowTapTimeMs + maxOf(1_500L, perf.postVerifyFollowDelayMs * 4L)
+            (targetAt - System.currentTimeMillis()).coerceAtLeast(perf.postVerifyFollowDelayMs)
+          } else {
+            perf.postVerifyFollowDelayMs
+          }
+        var dwellRemaining = minFollowDwell
+        while (dwellRemaining > 0L) {
+          lastTickHeartbeatMs = System.currentTimeMillis()
+          lastStageProgressMs = lastTickHeartbeatMs
+          val cur = AutomationCoordinator.state.value
+          if (!cur.isRunning || cur.isPaused) return
+          val step = minOf(250L, dwellRemaining)
+          delay(step)
+          dwellRemaining -= step
+        }
+
+        // Close Event 4 (FOLLOW_PROFILE) definitively and open Event 5 (RETURN_TO_BROWSER)
+        initialStageSynced = true
+        advanceEventStage(TaskEventStage.RETURN_TO_BROWSER)
+        triggerReturnToBrowserFromStage5(state, pkg, screenW, screenH, perf, workDispatcher)
+        lastDecisionKind = currentKind
+        lastActionTimeMs = System.currentTimeMillis()
+      }
+
+      is ScreenDecision.TapRecentsBrowserCard -> {
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          returningViaRecentsUntilMs = 0L
+          recentsSwitchAttempts = 0
+          returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(350L, perf.returnSettlementMs * 2L)
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          AutomationCoordinator.log(LogLevel.INFO, "→ Retour sur ${finalDecision.browserName}")
+        }
+      }
+
+      is ScreenDecision.TapVerifySubscription -> {
+        // Safety guard: never click Verify unless Instagram profile follow genuinely happened!
+        val actuallyVisitedIg = hasEnteredInstagramForTask &&
+          (lastLinkTapTimeMs > 0L || lastFollowTapTimeMs > 0L || state.hasFollowedCurrentTask)
+        if (!state.hasFollowedCurrentTask || awaitingProfileLinkAfterStart || !actuallyVisitedIg) {
+          tooFastDetectedAtMs = 0L
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          hasEnteredInstagramForTask = false
+          preFollowedConfirmStreak = 0
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          AutomationCoordinator.updateTelemetry(
+            if (awaitingProfileLinkAfterStart) {
+              "Attente du clic sur www.instagram.com avant vérification…"
+            } else {
+              "Suivi non effectué — ouverture du lien Instagram requise…"
+            },
+          )
+          return
+        }
+        waitingReasonCount = 0
+        followReturnAttempts = 0
+
+        if (finalDecision.isTooFastRetry) {
+          if (tooFastRetryCount >= 4 || verifyTapRetries >= 7) {
+            sameTaskReopenCycles++
+            AutomationCoordinator.log(
+              LogLevel.WARNING,
+              if (sameTaskReopenCycles >= 3) "⚠ « Revérifier » bloqué — signalement lien cassé…"
+              else "⚠ « Revérifier » épuisé — réouverture du profil Instagram…",
+            )
+            AutomationCoordinator.setHasFollowedCurrentTask(false)
+            hasEnteredInstagramForTask = false
+            hasLeftBrowserAfterLinkTap = false
+            hasClickedVerifyForTask = false
+            firstEnteredInstagramMs = 0L
+            instagramProfileReadyAtMs = 0L
+            followTapAttempts = 0
+            followReturnAttempts = 0
+            preFollowedConfirmStreak = 0
+            lastFollowTapTimeMs = 0L
+            verifyTapRetries = 0
+            tooFastDetectedAtMs = 0L
+            tooFastRetryCount = 0
+            if (sameTaskReopenCycles >= 3) {
+              brokenLinkRecoveryPending = true
+              brokenLinkRecoveryRequestedAtMs = now
+            }
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            return
+          }
+          if (tooFastDetectedAtMs == 0L) {
+            tooFastDetectedAtMs = now
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ « Un peu trop vite » détecté — pause avant « Revérifier »")
+          }
+          val requiredWaitMs = 5_500L + (tooFastRetryCount * 2_000L)
+          val waitedMs = now - tooFastDetectedAtMs
+          if (waitedMs < requiredWaitMs) {
+            val remSec = ((requiredWaitMs - waitedMs) / 1000L) + 1L
+            AutomationCoordinator.updateTelemetry("« Un peu trop vite » — « Revérifier » dans ${remSec}s…")
+            return
+          }
+        } else {
+          tooFastDetectedAtMs = 0L
+          if (verifyTapRetries == 0 && lastLinkTapTimeMs > 0L) {
+            val elapsedSinceLink = now - lastLinkTapTimeMs
+            val minTotalBeforeVerifyMs = 6_200L
+            if (elapsedSinceLink < minTotalBeforeVerifyMs) {
+              val remSec = ((minTotalBeforeVerifyMs - elapsedSinceLink) / 1000L) + 1L
+              AutomationCoordinator.updateTelemetry("Attente anti « trop vite » (${remSec}s)…")
+              return
+            }
+          }
+        }
+
+        if (verifyTapRetries >= 7) {
+          sameTaskReopenCycles++
+          AutomationCoordinator.log(
+            LogLevel.WARNING,
+            if (sameTaskReopenCycles >= 3) "⚠ Vérification bloquée — signalement lien cassé…"
+            else "⚠ Vérification bloquée — reprise du lien Instagram",
+          )
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          hasEnteredInstagramForTask = false
+          hasLeftBrowserAfterLinkTap = false
+          hasClickedVerifyForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          followTapAttempts = 0
+          followReturnAttempts = 0
+          preFollowedConfirmStreak = 0
+          lastFollowTapTimeMs = 0L
+          verifyTapRetries = 0
+          tooFastDetectedAtMs = 0L
+          tooFastRetryCount = 0
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+          }
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          return
+        }
+        if (AutomationCoordinator.state.value.pendingRewardUsd <= 0.0) {
+          AutomationCoordinator.setPendingRewardUsd(
+            NodeCalibrator.extractRewardUsd(captured.snapshots, screenH),
+            resetPrevious = false,
+          )
+        }
+        AutomationCoordinator.updatePhase(AutomationPhase.VERIFYING_SUBSCRIPTION)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          verifyTapRetries++
+          if (finalDecision.isTooFastRetry) {
+            tooFastRetryCount++
+            tooFastDetectedAtMs = 0L
+          }
+          hasClickedVerifyForTask = true
+          CalibrationCache.recordVerify(finalDecision.tapX, finalDecision.tapY)
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(
+            LogLevel.INFO,
+            if (finalDecision.isTooFastRetry) "→ Clic « Revérifier » (#$tooFastRetryCount)"
+            else "→ Clic « Vérifier mon abonnement »",
+          )
+        }
+      }
+
+      is ScreenDecision.WaitAndTapNextTask -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.updatePhase(AutomationPhase.WAITING_POST_VERIFY)
+        var remaining = AutomationConfig.POST_VERIFY_WAIT_MS
+        while (remaining > 0L) {
+          lastTickHeartbeatMs = System.currentTimeMillis()
+          lastStageProgressMs = lastTickHeartbeatMs
+          val cur = AutomationCoordinator.state.value
+          if (!cur.isRunning) return
+          if (!cur.isPaused) {
+            AutomationCoordinator.updatePostVerifyRemaining(remaining)
+            delay(250L)
+            remaining -= 250L
+          } else {
+            delay(350L)
+          }
+        }
+        AutomationCoordinator.updatePostVerifyRemaining(0L)
+
+        var nextTapX = finalDecision.tapX
+        var nextTapY = finalDecision.tapY
+        var nextNode = finalDecision.node
+        var nextRawNodes = captured.rawNodes
+
+        var freshRoot = findTargetWindowRoot()
+        if (freshRoot == null) {
+          delay(450L)
+          freshRoot = findTargetWindowRoot()
+        }
+        val freshCaptured = freshRoot?.let { captureTree(it, screenHeight = screenH, enhancedCompatibility = !state.effectiveOcrEnabled) }
+        val freshTreeDecision =
+          freshCaptured?.let {
+            NodeCalibrator.analyzeScreen(
+              packageName = freshRoot.packageName?.toString().orEmpty(),
+              nodes = it.snapshots,
+              screenWidth = screenW,
+              screenHeight = screenH,
+              hasFollowedCurrentTask = true,
+              preferInstagramLite = preferIgLite,
+              expectedStage = TaskEventStage.POST_VERIFY_AND_NEXT,
+              knownOwnCompteHandle = ownAccountHandle,
+            )
+          }
+
+        var freshOcrDecision: ScreenDecision? = null
+        if (freshTreeDecision is ScreenDecision.WaitAndTapNextTask) {
+          nextTapX = freshTreeDecision.tapX
+          nextTapY = freshTreeDecision.tapY
+          nextNode = freshTreeDecision.node
+          nextRawNodes = freshCaptured.rawNodes
+        } else if (
+          freshTreeDecision !is ScreenDecision.TapNextTaskImmediate &&
+            freshTreeDecision !is ScreenDecision.TapVerifySubscription &&
+            state.effectiveOcrEnabled &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        ) {
+          lastScreenshotTimeMs = System.currentTimeMillis()
+          val freshOcr =
+            withTimeoutOrNull(4_500L) {
+              ocrRecognizer.captureAndAnalyze(
+                service = this@TaskPilotAccessibilityService,
+                packageName = freshRoot?.packageName?.toString().orEmpty(),
+                screenWidth = screenW,
+                screenHeight = screenH,
+                hasFollowedCurrentTask = true,
+                preferInstagramLite = preferIgLite,
+                recentlyTappedFollow = false,
+                isOnPrSocialHint = true,
+                ignoreOverlayRect = overlay?.getOverlayBounds(),
+                expectedStage = TaskEventStage.POST_VERIFY_AND_NEXT,
+                knownOwnCompteHandle = ownAccountHandle,
+              )
+            }
+          freshOcrDecision = freshOcr?.decision
+          if (freshOcrDecision is ScreenDecision.WaitAndTapNextTask) {
+            nextTapX = freshOcrDecision.tapX
+            nextTapY = freshOcrDecision.tapY
+            nextNode = freshOcrDecision.node
+          }
+        }
+
+        // If verification reverted back to "Vérifier mon abonnement", reopen Event 6 and retry instead of counting or skipping
+        if (freshTreeDecision is ScreenDecision.TapVerifySubscription ||
+          freshOcrDecision is ScreenDecision.TapVerifySubscription
+        ) {
+          advanceEventStage(TaskEventStage.VERIFY_SUBSCRIPTION)
+          AutomationCoordinator.updateTelemetry("Vérification à relancer — nouvel essai…")
+          return
+        }
+
+        // If PR Social switched to failure / unavailable ("Toutes les places...", "Échoué", etc.) during the 5s wait, DO NOT credit!
+        val postWaitFailed =
+          (freshTreeDecision as? ScreenDecision.TapNextTaskImmediate)
+            ?: (freshOcrDecision as? ScreenDecision.TapNextTaskImmediate)
+        if (postWaitFailed != null) {
+          AutomationCoordinator.updatePhase(AutomationPhase.SKIPPING_FULL_TASK)
+          val skippedTapped =
+            executeActionClick(
+              postWaitFailed.node,
+              postWaitFailed.tapX,
+              postWaitFailed.tapY,
+              freshCaptured?.rawNodes ?: nextRawNodes,
+            )
+          if (skippedTapped) {
+            CalibrationCache.recordNextTask(postWaitFailed.tapX, postWaitFailed.tapY)
+            AutomationCoordinator.recordSkippedFullTask()
+            AutomationCoordinator.setHasFollowedCurrentTask(false)
+            resetPerTaskState()
+            nextTaskSettlingUntilMs = System.currentTimeMillis() + 500L
+            lastDecisionKind = "skip_next"
+            lastActionTimeMs = System.currentTimeMillis()
+            refreshNextActionJitter(state.humanModeEnabled, perf)
+            AutomationCoordinator.log(
+              LogLevel.WARNING,
+              "Vérification non créditée — passage à la tâche suivante sans compter de gain.",
+            )
+          }
+          return
+        }
+
+        if (AutomationCoordinator.state.value.pendingRewardUsd <= 0.0) {
+          val fallbackReward =
+            NodeCalibrator.extractRewardUsd(freshCaptured?.snapshots ?: captured.snapshots, screenH)
+          AutomationCoordinator.setPendingRewardUsd(fallbackReward, resetPrevious = false)
+        }
+
+        val confirmedAfterWait =
+          finalDecision.isConfirmedVerification ||
+            (freshTreeDecision as? ScreenDecision.WaitAndTapNextTask)?.isConfirmedVerification == true ||
+            (freshOcrDecision as? ScreenDecision.WaitAndTapNextTask)?.isConfirmedVerification == true ||
+            (hasClickedVerifyForTask && hasEnteredInstagramForTask)
+
+        if (!verifiedThisTask) {
+          if (confirmedAfterWait && hasEnteredInstagramForTask) {
+            verifiedThisTask = true
+            AutomationCoordinator.recordVerifiedTask()
+            val updatedState = AutomationCoordinator.state.value
+            AutomationCoordinator.log(
+              LogLevel.SUCCESS,
+              "✓ Tâche vérifiée • Gains : ${updatedState.formattedEarningsUsd} (${updatedState.currentCycleLoops}/${updatedState.maxLoopsPerCycle})",
+            )
+          } else {
+            AutomationCoordinator.clearPendingReward()
+            AutomationCoordinator.log(
+              LogLevel.WARNING,
+              "⚠ Gain non confirmé — tâche suivante",
+            )
+          }
+        }
+
+        val freshNextStillVisible =
+          freshTreeDecision is ScreenDecision.WaitAndTapNextTask ||
+            freshOcrDecision is ScreenDecision.WaitAndTapNextTask
+        val modalAlreadyClosed =
+          freshCaptured != null && !NodeCalibrator.hasPrSocialModalMarkers(freshCaptured.snapshots)
+
+        if (!freshNextStillVisible && (modalAlreadyClosed || (freshCaptured == null && freshOcrDecision == null))) {
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 300L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          checkCycleLimitReached()
+          return
+        }
+
+        AutomationCoordinator.updatePhase(AutomationPhase.CLICKING_NEXT_TASK)
+        val tappedNext = executeActionClick(nextNode, nextTapX, nextTapY, nextRawNodes)
+        if (tappedNext) {
+          CalibrationCache.recordNextTask(nextTapX, nextTapY)
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 500L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.INFO, "→ Passage à la tâche suivante")
+          checkCycleLimitReached()
+        }
+      }
+
+      is ScreenDecision.TapNextTaskImmediate -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.updatePhase(AutomationPhase.SKIPPING_FULL_TASK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          CalibrationCache.recordNextTask(finalDecision.tapX, finalDecision.tapY)
+          AutomationCoordinator.recordSkippedFullTask()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 500L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          val updatedState = AutomationCoordinator.state.value
+          AutomationCoordinator.log(
+            LogLevel.WARNING,
+            "⏭ Places prises → suivante (${updatedState.currentCycleLoops}/${updatedState.maxLoopsPerCycle})",
+          )
+        }
+      }
+
+      is ScreenDecision.TapKeepTask -> {
+        if (now < confirmingBrokenTaskCancellationUntilMs) {
+          return
+        }
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.WARNING, "→ Maintien de la tâche (évite l'annulation)")
+        }
+      }
+
+      is ScreenDecision.DismissWrongTaskModal -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.clearPendingReward()
+        AutomationCoordinator.setHasFollowedCurrentTask(false)
+        resetPerTaskState()
+        nextTaskSettlingUntilMs = System.currentTimeMillis() + 400L
+        val closeNode = finalDecision.node
+        val dismissed =
+          if (closeNode != null) {
+            executeActionClick(closeNode, finalDecision.tapX, finalDecision.tapY)
+          } else {
+            performBack3Button()
+          }
+        if (!dismissed) {
+          performBack3Button()
+        }
+        lastDecisionKind = currentKind
+        lastActionTimeMs = System.currentTimeMillis()
+        refreshNextActionJitter(state.humanModeEnabled, perf)
+        AutomationCoordinator.log(
+          LogLevel.INFO,
+          "⏭ Tâche non-Instagram ignorée (${finalDecision.detectedLabel})",
+        )
+      }
+
+      is ScreenDecision.TapCancelUnfollowModal -> {
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          lastFollowTapTimeMs = clickedAt
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          nextTaskSettlingUntilMs = clickedAt + 900L
+          AutomationCoordinator.log(LogLevel.WARNING, "🛡 Pop-up « Se désabonner » évitée (clic « Annuler »)")
+        }
+      }
+
+      is ScreenDecision.DismissInstagramPopup -> {
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          nextTaskSettlingUntilMs = clickedAt + 650L
+          AutomationCoordinator.log(LogLevel.INFO, "→ Pop-up Instagram fermée (${finalDecision.label})")
+        }
+      }
+
+      is ScreenDecision.DismissBrowserBanner -> {
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          nextTaskSettlingUntilMs = clickedAt + 550L
+          AutomationCoordinator.log(LogLevel.INFO, "→ Bannière navigateur fermée (${finalDecision.label})")
+        }
+      }
+
+      is ScreenDecision.InstagramProfileUnavailable -> {
+        waitingReasonCount = 0
+        hasEnteredInstagramForTask = true
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
+        val elapsedInIg = now - firstEnteredInstagramMs
+        if (elapsedInIg < 2_400L) {
+          AutomationCoordinator.updateTelemetry("Vérification de la disponibilité du profil…")
+          return
+        }
+        sameTaskReopenCycles++
+        if (followLinkReopenCount < 1 && sameTaskReopenCycles <= 1) {
+          followLinkReopenCount++
+          hasEnteredInstagramForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          lastFollowTapTimeMs = 0L
+          AutomationCoordinator.log(LogLevel.WARNING, "↻ Profil indisponible — réessai d'ouverture du lien…")
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          nextTaskSettlingUntilMs = now + 700L
+        } else {
+          brokenLinkRecoveryPending = true
+          brokenLinkRecoveryRequestedAtMs = now
+          hasEnteredInstagramForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          lastFollowTapTimeMs = 0L
+          AutomationCoordinator.log(LogLevel.WARNING, "⚠ ${finalDecision.reason} Retour pour signaler le lien…")
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          nextTaskSettlingUntilMs = now + 700L
+        }
+      }
+
+      is ScreenDecision.AlertInstagramBlockedOrLogin -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.pauseForAlert(finalDecision.reason)
+      }
+
+      is ScreenDecision.WaitingForScreen -> {
+        waitingReasonCount++
+        AutomationCoordinator.updateTelemetry(finalDecision.reason)
+        if (
+          finalDecision.reason.contains("recherche de « Continuer »", ignoreCase = true) &&
+            waitingReasonCount >= 2
+        ) {
+          val hudBounds = overlay?.getOverlayBounds()
+          if (hudBounds != null && hudBounds.top < (screenH * 0.48f).toInt()) {
+            overlay?.nudgeAwayFromTargetY((screenH * 0.22f).toInt(), screenH)
+          }
+        }
+        val isOnInstagramScreen =
+          pkg in AutomationConfig.INSTAGRAM_PACKAGES ||
+            isOnInstagramBrowserScreen(captured.snapshots, screenH)
+        val isOnPrSocialScreen =
+          isOnPrSocial ||
+            captured.snapshots.any {
+              val t = it.text?.lowercase().orEmpty()
+              t.contains("pr.social") || t.contains("abonnement sur instagram") || t.contains("tâches")
+            }
+        val activeBanner = NodeCalibrator.inspectActiveTaskBanner(captured.snapshots, screenH)
+        val stallElapsedMs = if (lastStageProgressMs > 0L) now - lastStageProgressMs else 0L
+
+        if (
+          currentEventStage == TaskEventStage.START_TASK &&
+            lastStartTapTimeMs == 0L &&
+            isOnPrSocialScreen &&
+            pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES &&
+            !NodeCalibrator.hasPrSocialModalMarkers(captured.snapshots) &&
+            now >= modalOpeningSettlingUntilMs &&
+            stallElapsedMs >= 2_400L
+        ) {
+          waitingReasonCount = 0
+          lastDecisionKind = null
+          lastActionTimeMs = 0L
+          advanceEventStage(TaskEventStage.SELECT_TASK)
+          AutomationCoordinator.log(LogLevel.INFO, "↻ Réouverture de la tâche…")
+          wakeSignal.trySend(Unit)
+        } else if (
+          currentEventStage == TaskEventStage.SELECT_TASK &&
+            stallElapsedMs >= 22_000L &&
+            now >= awaitingInstagramUntilMs &&
+            now - lastUrlNavigateTimeMs >= 18_000L
+        ) {
+          lastStageProgressMs = now
+          waitingReasonCount = 0
+          selectScrollSwipeCount = 0
+          AutomationCoordinator.log(LogLevel.INFO, "↻ Actualisation automatique de pr.social/tasks…")
+          launchBrowserToTasksUrl()
+          nextTaskSettlingUntilMs = now + 1_200L
+        } else if (
+          currentEventStage == TaskEventStage.FOLLOW_PROFILE &&
+            lastFollowTapTimeMs == 0L &&
+            ((followLinkReopenCount < 1 && stallElapsedMs >= 11_000L) ||
+              (followLinkReopenCount >= 1 && stallElapsedMs >= 16_000L))
+        ) {
+          followLinkReopenCount++
+          sameTaskReopenCycles++
+          lastStageProgressMs = now
+          waitingReasonCount = 0
+          hasEnteredInstagramForTask = false
+          hasLeftBrowserAfterLinkTap = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          preFollowedConfirmStreak = 0
+          followTapAttempts = 0
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ Profil Instagram injoignable — signalement lien cassé…")
+          } else {
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Profil Instagram non chargé — réouverture du lien…")
+          }
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          nextTaskSettlingUntilMs = now + 700L
+        } else if (
+          currentEventStage != TaskEventStage.SELECT_TASK &&
+            stallElapsedMs >= 28_000L &&
+            now >= awaitingInstagramUntilMs
+        ) {
+          sameTaskReopenCycles++
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+          }
+          lastStageProgressMs = now
+          waitingReasonCount = 0
+          initialStageSynced = false
+          awaitingProfileLinkAfterStart = false
+          returningViaRecentsUntilMs = 0L
+          hasEnteredInstagramForTask = false
+          hasLeftBrowserAfterLinkTap = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          preFollowedConfirmStreak = 0
+          followTapAttempts = 0
+          followReturnAttempts = 0
+          AutomationCoordinator.log(LogLevel.WARNING, "↻ Blocage détecté (${currentEventStage.name}) — resynchronisation auto…")
+          if (pkg !in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+            bringBrowserToFront(state.preferredBrowserPackage)
+          }
+          advanceEventStage(TaskEventStage.SELECT_TASK)
+          nextTaskSettlingUntilMs = now + 700L
+        } else if (
+          currentEventStage == TaskEventStage.SELECT_TASK &&
+            waitingReasonCount >= 6 &&
+            now >= awaitingInstagramUntilMs &&
+            now - lastSwipeUpTimeMs >= 2_800L &&
+            !isOnInstagramScreen &&
+            isOnPrSocialScreen &&
+            pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES &&
+            (!activeBanner.hasBanner || activeBanner.isNonInstagram) &&
+            !NodeCalibrator.hasPrSocialModalMarkers(captured.snapshots) &&
+            !finalDecision.reason.contains("Aucune tâche", ignoreCase = true) &&
+            !finalDecision.reason.contains("Session pr.social", ignoreCase = true) &&
+            !finalDecision.reason.contains("Cloudflare", ignoreCase = true)
+        ) {
+          if (selectScrollSwipeCount % 2 == 0) {
+            performSwipeUp(screenW, screenH)
+          } else {
+            performSwipeDown(screenW, screenH)
+          }
+          selectScrollSwipeCount++
+          lastSwipeUpTimeMs = System.currentTimeMillis()
+          nextTaskSettlingUntilMs = lastSwipeUpTimeMs + 500L
+          waitingReasonCount = 0
+        } else if (waitingReasonCount >= 18) {
+          waitingReasonCount = 0
+          AutomationCoordinator.log(LogLevel.INFO, finalDecision.reason)
+        }
+      }
+    }
+  }
+
+  private suspend fun triggerReturnToBrowserFromStage5(
+    state: AutomationState,
+    pkg: String,
+    screenW: Int,
+    screenH: Int,
+    perf: PerformanceProfile,
+    workDispatcher: kotlinx.coroutines.CoroutineDispatcher,
+  ) {
+    followReturnAttempts++
+    AutomationCoordinator.updatePhase(AutomationPhase.RETURNING_TO_CHROME)
+    val isInExternalIgApp = pkg in AutomationConfig.INSTAGRAM_PACKAGES
+    val useRecentsSwitch =
+      isInExternalIgApp &&
+        followReturnAttempts == 1 &&
+        (state.navigationReturnMode == NavigationReturnMode.THREE_BUTTON_RECENTS ||
+          pkg == AutomationConfig.INSTAGRAM_LITE_PACKAGE)
+
+    if (useRecentsSwitch) {
+      val openedRecents = openRecents3Button()
+      if (openedRecents) {
+        returningViaRecentsUntilMs = System.currentTimeMillis() + 2_600L
+        recentsSwitchAttempts = 0
+        val browserLabel = AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)
+        AutomationCoordinator.log(LogLevel.INFO, "→ Retour $browserLabel (Récents)")
+        delay(maxOf(220L, perf.returnSettlementMs))
+        val recentsPkg = rootInActiveWindow?.packageName?.toString().orEmpty()
+        if (recentsPkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+          returningViaRecentsUntilMs = 0L
+          returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(350L, perf.returnSettlementMs * 2L)
+        } else {
+          handleRecentsReturnTick(state, recentsPkg, screenW, screenH, perf, workDispatcher)
+        }
+      } else {
+        bringBrowserToFront(state.preferredBrowserPackage)
+        returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+      }
+    } else if (isInExternalIgApp && state.navigationReturnMode == NavigationReturnMode.THREE_BUTTON_BACK && followReturnAttempts == 1) {
+      val backed = performBack3Button()
+      delay(maxOf(220L, perf.returnSettlementMs))
+      val currentPkg = findTargetWindowRoot()?.packageName?.toString().orEmpty()
+      if (!backed || currentPkg in AutomationConfig.INSTAGRAM_PACKAGES) {
+        bringBrowserToFront(state.preferredBrowserPackage)
+        returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+      }
+    } else if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+      // Instagram opened inside a browser tab (not external IG app): Back exits IG tab back to pr.social/tasks!
+      if (followReturnAttempts <= 2) {
+        val backed = performBack3Button()
+        delay(maxOf(260L, perf.returnSettlementMs * 2L))
+        if (!backed) {
+          launchBrowserToTasksUrl()
+        } else {
+          returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+        }
+      } else {
+        launchBrowserToTasksUrl()
+      }
+    } else {
+      // NEVER send GLOBAL_ACTION_BACK once Recents/Browser transition is underway — Back inside Brave/Chrome closes the PR Social modal!
+      bringBrowserToFront(state.preferredBrowserPackage)
+      returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+    }
+    lastActionTimeMs = System.currentTimeMillis()
+  }
+
+  private suspend fun handleRecentsReturnTick(
+    state: AutomationState,
+    activePkg: String,
+    screenW: Int,
+    screenH: Int,
+    perf: PerformanceProfile,
+    workDispatcher: kotlinx.coroutines.CoroutineDispatcher,
+  ) {
+    recentsSwitchAttempts++
+    val candidateSnapshots = mutableListOf<UiNodeSnapshot>()
+    val candidateRawNodes = mutableMapOf<Int, AccessibilityNodeInfo>()
+
+    val primaryRoot = rootInActiveWindow ?: findTargetWindowRoot(includeSystemUi = true)
+    if (primaryRoot != null) {
+      val captured = captureTree(primaryRoot, enhancedCompatibility = true)
+      candidateSnapshots.addAll(captured.snapshots)
+      candidateRawNodes.putAll(captured.rawNodes)
+    }
+
+    // Also inspect all visible launcher/system windows if primary root didn't yield the browser card
+    var treeCard =
+      NodeCalibrator.findBrowserInRecents(
+        nodes = candidateSnapshots,
+        preferredBrowserPackage = state.preferredBrowserPackage,
+        screenWidth = screenW,
+        screenHeight = screenH,
+      )
+
+    if (treeCard == null) {
+      val extraRoots =
+        runCatching {
+          windows
+            ?.mapNotNull { runCatching { it.root }.getOrNull() }
+            ?.filter {
+              val p = runCatching { it.packageName?.toString() }.getOrNull()
+              it != primaryRoot && p != packageName
+            }
+            .orEmpty()
+        }.getOrDefault(emptyList())
+      for (winRoot in extraRoots) {
+        val extraCaptured = captureTree(winRoot, enhancedCompatibility = true)
+        val match =
+          NodeCalibrator.findBrowserInRecents(
+            nodes = extraCaptured.snapshots,
+            preferredBrowserPackage = state.preferredBrowserPackage,
+            screenWidth = screenW,
+            screenHeight = screenH,
+          )
+        if (match != null) {
+          treeCard = match
+          candidateRawNodes.putAll(extraCaptured.rawNodes)
+          break
+        }
+      }
+    }
+
+    val now = System.currentTimeMillis()
+    val chosenDecision =
+      if (treeCard != null) {
+        treeCard
+      } else if (
+        state.effectiveOcrEnabled &&
+          Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+          (now - lastScreenshotTimeMs >= ocrRecognizer.effectiveCooldownMs(minOf(550L, perf.ocrThrottleMs)))
+      ) {
+        lastScreenshotTimeMs = now
+        withTimeoutOrNull(3_000L) {
+          withContext(workDispatcher) {
+            ocrRecognizer.captureAndAnalyze(
+              service = this@TaskPilotAccessibilityService,
+              packageName = activePkg,
+              screenWidth = screenW,
+              screenHeight = screenH,
+              hasFollowedCurrentTask = true,
+              isReturningViaRecents = true,
+              preferredBrowserPackage = state.preferredBrowserPackage,
+              pixelScanStridePx = perf.pixelScanStridePx,
+              ignoreOverlayRect = overlay?.getOverlayBounds(),
+              expectedStage = TaskEventStage.RETURN_TO_BROWSER,
+            )?.decision as? ScreenDecision.TapRecentsBrowserCard
+          }
+        }
+      } else {
+        null
+      }
+
+    if (chosenDecision != null) {
+      performCalibratedClick(
+        rawNodes = candidateRawNodes,
+        snapshot = chosenDecision.node,
+        tapX = chosenDecision.tapX,
+        tapY = chosenDecision.tapY,
+        screenW = screenW,
+        screenH = screenH,
+      )
+      returningViaRecentsUntilMs = 0L
+      recentsSwitchAttempts = 0
+      val clickedAt = System.currentTimeMillis()
+      returnBrowserSettlingUntilMs = clickedAt + maxOf(420L, perf.returnSettlementMs * 2L)
+      lastDecisionKind = "recents"
+      lastActionTimeMs = clickedAt
+      AutomationCoordinator.log(
+        LogLevel.INFO,
+        "→ Retour sur ${chosenDecision.browserName}",
+      )
+      return
+    }
+
+    if (recentsSwitchAttempts >= 2) {
+      returningViaRecentsUntilMs = 0L
+      recentsSwitchAttempts = 0
+      val clickedAt = System.currentTimeMillis()
+      returnBrowserSettlingUntilMs = clickedAt + maxOf(420L, perf.returnSettlementMs * 2L)
+      AutomationCoordinator.log(
+        LogLevel.INFO,
+        "Bascule directe vers ${AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)}.",
+      )
+      bringBrowserToFront(state.preferredBrowserPackage)
+      lastDecisionKind = "recents"
+      lastActionTimeMs = clickedAt
+    }
+  }
+
+  private fun openRecents3Button(): Boolean {
+    if (performGlobalAction(GLOBAL_ACTION_RECENTS)) return true
+    return clickSystemNavButton(listOf("recent_apps", "recents", "récents", "aperçu"))
+  }
+
+  private fun performBack3Button(): Boolean {
+    if (performGlobalAction(GLOBAL_ACTION_BACK)) return true
+    return clickSystemNavButton(listOf("back", "retour"))
+  }
+
+  private fun clickSystemNavButton(keywords: List<String>): Boolean {
+    val sysWindow =
+      runCatching {
+        windows?.firstOrNull { win ->
+          runCatching { win.root?.packageName?.toString() == "com.android.systemui" }.getOrDefault(false)
+        }?.root
+      }.getOrNull() ?: return false
+
+    val captured = captureTree(sysWindow, enhancedCompatibility = true)
+    val navBtn =
+      captured.snapshots.firstOrNull { node ->
+        val id = node.viewIdResourceName?.lowercase().orEmpty()
+        val desc = NodeCalibrator.normalize(node.contentDescription)
+        val txt = NodeCalibrator.normalize(node.text)
+        keywords.any { kw -> id.contains(kw) || desc.contains(kw) || txt.contains(kw) } &&
+          node.isVisibleToUser &&
+          node.bounds.isValid()
+      } ?: return false
+
+    val raw = captured.rawNodes[navBtn.id]
+    if (runCatching { raw?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true }.getOrDefault(false)) {
+      return true
+    }
+    val (w, h) = getRealScreenDimensions()
+    return dispatchTap(navBtn.bounds.centerX, navBtn.bounds.centerY, w, h)
+  }
+
+  private fun isOnPrSocialBrowserPage(
+    snapshots: List<UiNodeSnapshot>,
+    screenH: Int,
+  ): Boolean {
+    if (NodeCalibrator.hasPrSocialModalMarkers(snapshots)) return true
+    val hasIgUrlBar =
+      snapshots.any {
+        val id = it.viewIdResourceName.orEmpty().lowercase()
+        val l = NodeCalibrator.normalize(it.text ?: it.contentDescription)
+        (id.endsWith("url_bar") || id.endsWith("omnibox_text_input") || id.endsWith("location_bar")) &&
+          (l.contains("instagram.com") || l.contains("ig.me"))
+      }
+    if (hasIgUrlBar) return false
+    if (NodeCalibrator.hasInstagramProfileStructure(snapshots, screenH)) return false
+    return snapshots.any {
+      val l = NodeCalibrator.normalize(it.text ?: it.contentDescription)
+      l.contains("pr.social") ||
+        l.contains(".social/tasks") ||
+        (l.contains("abonnement sur instagram") && it.bounds.top < (screenH * 0.85f).toInt()) ||
+        l.contains("j'aime sur instagram") ||
+        l.contains("j’aime sur instagram") ||
+        l.contains("les mieux payées") ||
+        l.contains("les mieux payees") ||
+        l.contains("mes tâches") ||
+        l.contains("mes taches") ||
+        l.contains("portefeuille") ||
+        l.contains("associer un compte") ||
+        l.contains("autres réseaux") ||
+        l.contains("autres reseaux") ||
+        l.contains("aucune tâche disponible") ||
+        l.contains("aucune tache disponible") ||
+        l.contains("tâche en cours") ||
+        l.contains("tache en cours")
+    }
+  }
+
+  private fun isOnInstagramBrowserScreen(
+    snapshots: List<UiNodeSnapshot>,
+    screenH: Int,
+  ): Boolean {
+    if (isOnPrSocialBrowserPage(snapshots, screenH)) return false
+    return snapshots.any {
+      (it.bounds.top < (screenH * 0.18f).toInt() || it.bounds.bottom > (screenH * 0.85f).toInt()) &&
+        (it.text?.contains("instagram.com", ignoreCase = true) == true ||
+          it.text?.contains("ig.me", ignoreCase = true) == true)
+    }
+  }
+
+  private fun findTargetWindowRoot(includeSystemUi: Boolean = false): AccessibilityNodeInfo? {
+    val candidates = mutableListOf<Pair<AccessibilityNodeInfo, Int>>()
+    val winBounds = Rect()
+
+    fun packageAllowed(root: AccessibilityNodeInfo?): String? {
+      val pkg = runCatching { root?.packageName?.toString() }.getOrNull().orEmpty()
+      if (pkg.isBlank() || pkg == packageName ||
+        pkg.contains("inputmethod", ignoreCase = true) ||
+        pkg.contains("gboard", ignoreCase = true) ||
+        (!includeSystemUi && pkg == "com.android.systemui")
+      ) return null
+      return pkg
+    }
+
+    fun scoreRoot(root: AccessibilityNodeInfo, pkg: String, active: Boolean, appWindow: Boolean): Int {
+      runCatching { root.refresh() }
+      var score = 0
+      if (active) score += 18
+      if (appWindow) score += 8
+      if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) score += 16
+      if (pkg in AutomationConfig.INSTAGRAM_PACKAGES) score += 14
+      val rootChildren = runCatching { root.childCount }.getOrDefault(0)
+      score += minOf(rootChildren, 8)
+      // Score the actual accessible content, not only the browser's active toolbar window.
+      val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+      queue.add(root to 0)
+      var visited = 0
+      var textNodes = 0
+      var webViewNodes = 0
+      var taskPageSignals = 0
+      while (queue.isNotEmpty() && visited < 420) {
+        val (node, depth) = queue.removeFirst()
+        visited++
+        runCatching {
+          val text = node.text?.toString().orEmpty()
+          val description = node.contentDescription?.toString().orEmpty()
+          if (text.isNotBlank() || description.isNotBlank()) textNodes++
+          val visibleCopy = "$text $description".lowercase()
+          if (listOf("pr.social", "commencer", "tâches", "tasks", "s'abonner", "suivre", "suivi(e)", "vérifier").any { visibleCopy.contains(it) }) {
+            taskPageSignals++
+          }
+          if (node.className?.toString()?.contains("WebView", ignoreCase = true) == true) webViewNodes++
+          if (depth < 14) {
+            for (i in 0 until node.childCount) {
+              node.getChild(i)?.let { queue.add(it to depth + 1) }
+            }
+          }
+        }
+      }
+      score += minOf(textNodes, 30) * 2
+      score += minOf(webViewNodes, 3) * 10
+      score += minOf(taskPageSignals, 8) * 18
+      return score
+    }
+
+    // rootInActiveWindow can be just the browser chrome/address bar. Keep it as a
+    // candidate, but compare it with every retrievable application window.
+    val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
+    packageAllowed(activeRoot)?.let { pkg ->
+      candidates.add(activeRoot!! to scoreRoot(activeRoot, pkg, active = true, appWindow = true))
+    }
+
+    val allWindows = runCatching { windows }.getOrNull().orEmpty()
+    for (win in allWindows) {
+      val root = runCatching { win.root }.getOrNull() ?: continue
+      val pkg = packageAllowed(root) ?: continue
+      val hasUsableBounds = runCatching {
+        win.getBoundsInScreen(winBounds)
+        !winBounds.isEmpty && winBounds.width() > 50 && winBounds.height() > 50
+      }.getOrDefault(true)
+      if (!hasUsableBounds) continue
+      val appWindow = win.type == AccessibilityWindowInfo.TYPE_APPLICATION
+      candidates.add(root to scoreRoot(root, pkg, win.isActive, appWindow))
+    }
+
+    return candidates.maxByOrNull { it.second }?.first
+  }
+
+  private fun checkCycleLimitReached() {
+    val current = AutomationCoordinator.state.value
+    if (current.currentCycleLoops >= current.maxLoopsPerCycle) {
+      AutomationCoordinator.beginCooldownCycle()
+    }
+  }
+
+  private fun launchBrowserToTasksUrl() {
+    val now = System.currentTimeMillis()
+    lastUrlNavigateTimeMs = now
+    unexpectedWindowSinceMs = 0L
+    nextTaskSettlingUntilMs = maxOf(nextTaskSettlingUntilMs, now + 1_400L)
+    AutomationCoordinator.updatePhase(AutomationPhase.OPENING_CHROME)
+    val preferred = AutomationCoordinator.state.value.preferredBrowserPackage
+    val targetPkg = resolveInstalledBrowserPackage(preferred)
+    val browserName = AutomationConfig.displayNameForPackage(targetPkg ?: preferred)
+    AutomationCoordinator.log(LogLevel.INFO, "Ouverture de $browserName → pr.social/tasks")
+
+    val intent =
+      Intent(Intent.ACTION_VIEW, Uri.parse(AutomationConfig.TARGET_TASKS_URL)).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        putExtra(Browser.EXTRA_APPLICATION_ID, packageName)
+        if (targetPkg != null) {
+          setPackage(targetPkg)
+        }
+      }
+    runCatching { startActivity(intent) }
+      .onFailure {
+        val fallback =
+          Intent(Intent.ACTION_VIEW, Uri.parse(AutomationConfig.TARGET_TASKS_URL)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(Browser.EXTRA_APPLICATION_ID, packageName)
+          }
+        runCatching { startActivity(fallback) }
+      }
+  }
+
+  private fun bringBrowserToFront(preferred: String) {
+    val targetPkg = resolveInstalledBrowserPackage(preferred) ?: return
+    val launchIntent =
+      packageManager.getLaunchIntentForPackage(targetPkg)?.apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+      }
+    if (launchIntent != null) {
+      runCatching { startActivity(launchIntent) }
+    }
+  }
+
+  private fun resolveInstalledBrowserPackage(preferred: String): String? {
+    return AutomationConfig.resolveBrowserPackage(applicationContext, preferred)
+  }
+
+  private fun performCalibratedClick(
+    rawNodes: Map<Int, AccessibilityNodeInfo>,
+    snapshot: UiNodeSnapshot,
+    tapX: Int,
+    tapY: Int,
+    screenW: Int,
+    screenH: Int,
+    allowDodgeRight: Boolean = true,
+  ): Boolean {
+    if (screenW <= 0 || screenH <= 0 || tapX <= 0 || tapX >= screenW || tapY <= 0 || tapY >= screenH) {
+      return false
+    }
+    // Safety guard: dodge HUD horizontally on wide buttons, or fall back to direct ACTION_CLICK underneath HUD
+    var safeX = tapX
+    val hudBounds = overlay?.getOverlayBounds()
+    if (hudBounds != null && hudBounds.contains(safeX, tapY)) {
+      val b = snapshot.bounds
+      val candidateLeft = (b.left + (b.width * 0.18f).toInt()).coerceIn((screenW * 0.05f).toInt(), (screenW * 0.95f).toInt())
+      val candidateRight = (b.right - (b.width * 0.18f).toInt()).coerceIn((screenW * 0.05f).toInt(), (screenW * 0.95f).toInt())
+      safeX =
+        when {
+          b.isValid() && !hudBounds.contains(candidateLeft, tapY) -> candidateLeft
+          allowDodgeRight && b.isValid() && !hudBounds.contains(candidateRight, tapY) -> candidateRight
+          else -> {
+            val rawClickWorked = performRawNodeClick(rawNodes[snapshot.id])
+            if (!rawClickWorked) {
+              overlay?.nudgeAwayFromTargetY(tapY, screenH)
+              AutomationCoordinator.log(
+                LogLevel.INFO,
+                "↺ Déplacement auto du panneau OSD hors du bouton",
+              )
+            }
+            return rawClickWorked
+          }
+        }
+    }
+
+    // Prefer the semantic accessibility click. dispatchGesture() returning true only
+    // means Android accepted the gesture for dispatch, not that the target activated.
+    if (performRawNodeClick(rawNodes[snapshot.id])) return true
+    return dispatchTap(safeX, tapY, screenW, screenH)
+  }
+
+  private fun performRawNodeClick(rawNode: AccessibilityNodeInfo?): Boolean {
+    var clickableTarget: AccessibilityNodeInfo? = rawNode ?: return false
+    var hops = 0
+    while (clickableTarget != null && !clickableTarget.isClickable && hops < 4) {
+      clickableTarget = runCatching { clickableTarget.parent }.getOrNull()
+      hops++
+    }
+    return runCatching {
+      clickableTarget?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+    }.getOrDefault(false)
+  }
+
+  private fun dispatchTap(x: Int, y: Int, screenW: Int, screenH: Int): Boolean {
+    val curState = AutomationCoordinator.state.value
+    val humanMode = curState.humanModeEnabled
+    val perf = curState.performanceProfile
+    val maxJitterX = (screenW * 0.005f).toInt().coerceIn(2, 7)
+    val maxJitterY = (screenH * 0.0022f).toInt().coerceIn(1, 4)
+    val jitterX = if (humanMode) Random.nextInt(-maxJitterX, maxJitterX + 1) else 0
+    val jitterY = if (humanMode) Random.nextInt(-maxJitterY, maxJitterY + 1) else 0
+    val clampedX = (x + jitterX).coerceIn(2, (screenW - 2).coerceAtLeast(2))
+    val maxSafeBottomY = (screenH * 0.978f).toInt().coerceAtLeast(2)
+    val clampedY = (y + jitterY).coerceIn(2, maxSafeBottomY)
+    val path = Path().apply { moveTo(clampedX.toFloat(), clampedY.toFloat()) }
+    val stroke =
+      GestureDescription.StrokeDescription(
+        path,
+        0L,
+        perf.tapGestureDurationMs,
+      )
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    val callback =
+      object : AccessibilityService.GestureResultCallback() {
+        override fun onCancelled(gestureDescription: GestureDescription?) {
+          lastActionTimeMs = 0L
+          lastDecisionKind = null
+        }
+      }
+    return runCatching { dispatchGesture(gesture, callback, null) }.getOrDefault(false)
+  }
+
+  private fun performSwipeUp(screenW: Int, screenH: Int) {
+    val path =
+      Path().apply {
+        moveTo(screenW * 0.5f, screenH * 0.68f)
+        lineTo(screenW * 0.5f, screenH * 0.34f)
+      }
+    val stroke = GestureDescription.StrokeDescription(path, 0L, 260L)
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    runCatching { dispatchGesture(gesture, null, null) }
+  }
+
+  private fun performSwipeDown(screenW: Int, screenH: Int) {
+    val path =
+      Path().apply {
+        moveTo(screenW * 0.5f, screenH * 0.34f)
+        lineTo(screenW * 0.5f, screenH * 0.70f)
+      }
+    val stroke = GestureDescription.StrokeDescription(path, 0L, 260L)
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    runCatching { dispatchGesture(gesture, null, null) }
+  }
+
+  private data class CapturedTree(
+    val snapshots: List<UiNodeSnapshot>,
+    val rawNodes: Map<Int, AccessibilityNodeInfo>,
+  )
+
+  private fun captureTree(
+    root: AccessibilityNodeInfo,
+    screenHeight: Int = 0,
+    enhancedCompatibility: Boolean = false,
+  ): CapturedTree {
+    // Always refresh the root snapshot so Chromium/Brave WebViews expose freshly rendered DOM subtrees even when native toolbars exist
+    runCatching { root.refresh() }
+    val snapshots = mutableListOf<UiNodeSnapshot>()
+    val rawMap = mutableMapOf<Int, AccessibilityNodeInfo>()
+    var counter = 0
+    val maxDepthVisibilityBypass = 48
+    val maxNodes = 5_500
+
+    fun traverse(node: AccessibilityNodeInfo, parentId: Int?, depth: Int) {
+      if (counter >= maxNodes) return
+      val rect = Rect()
+      val readOk =
+        runCatching {
+          node.getBoundsInScreen(rect)
+          val visible = node.isVisibleToUser
+          val farOffscreen =
+            screenHeight > 0 &&
+              (rect.bottom < -250 || rect.top > screenHeight + 250)
+          if (!visible && (depth > maxDepthVisibilityBypass || farOffscreen)) return@runCatching false
+
+          val clsName = node.className?.toString()
+          val initialChildCount = node.childCount
+          if (
+            initialChildCount == 0 &&
+              depth in 1..14 &&
+              (clsName?.contains("WebView", ignoreCase = true) == true ||
+                (rect.width() > 300 && rect.height() > 300))
+          ) {
+            runCatching {
+              node.refresh()
+              node.getBoundsInScreen(rect)
+            }
+          }
+
+          val primaryText = node.text?.toString()
+          val descFallback =
+            node.contentDescription?.toString()
+              ?: if (enhancedCompatibility && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                node.hintText?.toString()
+                  ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) node.paneTitle?.toString() else null
+              } else {
+                null
+              }
+
+          val id = counter++
+          snapshots.add(
+            UiNodeSnapshot(
+              id = id,
+              parentId = parentId,
+              viewIdResourceName = node.viewIdResourceName,
+              className = clsName,
+              text = primaryText,
+              contentDescription = descFallback,
+              bounds = NodeBounds(rect.left, rect.top, rect.right, rect.bottom),
+              isClickable = node.isClickable,
+              isVisibleToUser = node.isVisibleToUser,
+              isEnabled = node.isEnabled,
+              depth = depth,
+            ),
+          )
+          rawMap[id] = node
+          val childCount = node.childCount
+          for (i in 0 until childCount) {
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            traverse(child, id, depth + 1)
+          }
+          true
+        }.getOrDefault(false)
+      if (!readOk) return
+    }
+
+    traverse(root, null, 0)
+    return CapturedTree(snapshots, rawMap)
+  }
+}
+}{captured.snapshots.size}, textes=${'
+        if (lastStartTapTimeMs > 0L) {
+          val ocrShowsGreyOrStep4 =
+            ocrDecision is ScreenDecision.TapProfileLink ||
+              (ocrDecision is ScreenDecision.WaitingForScreen &&
+                (ocrDecision.reason.contains("gris", ignoreCase = true) ||
+                  ocrDecision.reason.contains("Attente du lien profil Instagram", ignoreCase = true)))
+          if (ocrShowsGreyOrStep4) {
+            hasConfirmedStartGreyOrStep4 = true
+          }
+        }
+        if (ocrDecision is ScreenDecision.TapFollowButton && !isOnPrSocial) {
+          hasEnteredInstagramForTask = true
+          if (firstEnteredInstagramMs == 0L) {
+            firstEnteredInstagramMs = System.currentTimeMillis()
+          }
+        }
+        val blockPrematureOcrFollowVerified =
+          ocrDecision is ScreenDecision.FollowVerified &&
+            (isOnPrSocial ||
+              (treeDecision is ScreenDecision.TapFollowButton && lastFollowTapTimeMs == 0L) ||
+              (lastLinkTapTimeMs == 0L && pkg !in AutomationConfig.INSTAGRAM_PACKAGES && !isBrowserOnIg))
+        val ocrBlocksStaleStart =
+          treeDecision is ScreenDecision.TapStartTask &&
+            ocrDecision is ScreenDecision.WaitingForScreen &&
+            (ocrDecision.reason.contains("gris", ignoreCase = true) ||
+              ocrDecision.reason.contains("rebours", ignoreCase = true) ||
+              ocrDecision.reason.contains("Transition", ignoreCase = true))
+        val treeBlocksStaleStart =
+          ocrDecision is ScreenDecision.TapStartTask &&
+            (treeDecision is ScreenDecision.TapProfileLink ||
+              NodeCalibrator.hasActiveStep4Markers(captured.snapshots) ||
+              (treeDecision is ScreenDecision.WaitingForScreen &&
+                (treeDecision.reason.contains("gris", ignoreCase = true) ||
+                  treeDecision.reason.contains("rebours", ignoreCase = true))))
+        val ocrBlocksStaleVerify =
+          treeDecision is ScreenDecision.TapVerifySubscription &&
+            ocrDecision is ScreenDecision.WaitingForScreen &&
+            ocrDecision.reason.contains("gris", ignoreCase = true)
+        val treeBlocksStaleVerify =
+          ocrDecision is ScreenDecision.TapVerifySubscription &&
+            treeDecision is ScreenDecision.WaitingForScreen &&
+            treeDecision.reason.contains("gris", ignoreCase = true)
+        val ocrBlocksStaleSelect =
+          treeDecision is ScreenDecision.TapSubscriptionTask &&
+            ocrDecision is ScreenDecision.WaitingForScreen &&
+            (ocrDecision.reason.contains("Tâche en cours", ignoreCase = true) ||
+              ocrDecision.reason.contains("gris", ignoreCase = true) ||
+              ocrDecision.reason.contains("rebours", ignoreCase = true) ||
+              ocrDecision.reason.contains("Transition", ignoreCase = true))
+        val treeActiveBanner =
+          NodeCalibrator.inspectActiveTaskBanner(captured.snapshots, screenH)
+        val treeBlocksStaleSelect =
+          ocrDecision is ScreenDecision.TapSubscriptionTask &&
+            ((treeActiveBanner.hasBanner && !treeActiveBanner.isNonInstagram) ||
+              treeDecision is ScreenDecision.TapResumeActiveTask ||
+              (treeDecision is ScreenDecision.WaitingForScreen &&
+                treeDecision.reason.contains("Tâche en cours", ignoreCase = true)))
+        when {
+          blockPrematureOcrFollowVerified -> {
+            finalDecision = treeDecision
+          }
+          ocrBlocksStaleStart -> {
+            finalDecision = ocrDecision
+          }
+          treeBlocksStaleStart -> {
+            finalDecision = treeDecision
+          }
+          ocrBlocksStaleVerify -> {
+            finalDecision = ocrDecision
+          }
+          treeBlocksStaleVerify -> {
+            finalDecision = treeDecision
+          }
+          ocrBlocksStaleSelect -> {
+            finalDecision = ocrDecision
+          }
+          treeBlocksStaleSelect -> {
+            finalDecision = treeDecision
+          }
+          isHighSpecificityDecision(ocrDecision) -> {
+            finalDecision =
+              when {
+                ocrDecision is ScreenDecision.TapStartTask &&
+                  treeDecision is ScreenDecision.TapStartTask ->
+                  ocrDecision.copy(
+                    targetHandle = treeDecision.targetHandle ?: ocrDecision.targetHandle,
+                    rewardUsd = treeDecision.rewardUsd ?: ocrDecision.rewardUsd,
+                  )
+                ocrDecision is ScreenDecision.TapProfileLink &&
+                  treeDecision is ScreenDecision.TapProfileLink ->
+                  ocrDecision.copy(
+                    targetHandle = treeDecision.targetHandle ?: ocrDecision.targetHandle,
+                    rewardUsd = treeDecision.rewardUsd ?: ocrDecision.rewardUsd,
+                  )
+                ocrDecision is ScreenDecision.WaitAndTapNextTask &&
+                  treeDecision is ScreenDecision.WaitAndTapNextTask ->
+                  ocrDecision.copy(
+                    isConfirmedVerification =
+                      ocrDecision.isConfirmedVerification || treeDecision.isConfirmedVerification,
+                  )
+                ocrDecision is ScreenDecision.TapVerifySubscription &&
+                  treeDecision is ScreenDecision.TapVerifySubscription ->
+                  ocrDecision.copy(
+                    isTooFastRetry = ocrDecision.isTooFastRetry || treeDecision.isTooFastRetry,
+                  )
+                else -> ocrDecision
+              }
+          }
+          isHighSpecificityDecision(treeDecision) -> {
+            finalDecision = treeDecision
+          }
+          treeDecision is ScreenDecision.WaitingForScreen &&
+            !(isBrowserOnIg && ocrDecision is ScreenDecision.NavigateToTasksUrl) -> {
+            finalDecision = ocrDecision
+          }
+          ocrDecision is ScreenDecision.TapResumeActiveTask -> {
+            finalDecision = ocrDecision
+          }
+          ocrDecision is ScreenDecision.TapSubscriptionTask -> {
+            finalDecision = ocrDecision
+          }
+        }
+      }
+    }
+
+    // Startup sync: lock onto the real on-screen event on first concrete detection after Start/Resume
+    if (!initialStageSynced) {
+      when {
+        pkg in AutomationConfig.INSTAGRAM_PACKAGES || isBrowserOnIg -> {
+          currentEventStage = TaskEventStage.FOLLOW_PROFILE
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapVerifySubscription -> {
+          currentEventStage = TaskEventStage.VERIFY_SUBSCRIPTION
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.WaitAndTapNextTask -> {
+          currentEventStage = TaskEventStage.POST_VERIFY_AND_NEXT
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapProfileLink -> {
+          currentEventStage = TaskEventStage.OPEN_PROFILE_LINK
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapStartTask ||
+          (finalDecision is ScreenDecision.WaitingForScreen &&
+            (finalDecision.reason.contains("gris", ignoreCase = true) ||
+              finalDecision.reason.contains("rebours", ignoreCase = true))) -> {
+          currentEventStage = TaskEventStage.START_TASK
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapResumeActiveTask -> {
+          currentEventStage = TaskEventStage.SELECT_TASK
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapSubscriptionTask -> {
+          currentEventStage = TaskEventStage.SELECT_TASK
+          initialStageSynced = true
+        }
+      }
+    } else {
+      // Closed-gate pre-action promotions (only forward along the pipeline)
+      when {
+        currentEventStage == TaskEventStage.SELECT_TASK &&
+          finalDecision is ScreenDecision.TapStartTask ->
+          advanceEventStage(TaskEventStage.START_TASK)
+        currentEventStage == TaskEventStage.SELECT_TASK &&
+          finalDecision is ScreenDecision.TapProfileLink ->
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+        currentEventStage == TaskEventStage.START_TASK &&
+          finalDecision is ScreenDecision.TapProfileLink ->
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+        currentEventStage == TaskEventStage.OPEN_PROFILE_LINK &&
+          (finalDecision is ScreenDecision.TapFollowButton || finalDecision is ScreenDecision.FollowVerified) ->
+          advanceEventStage(TaskEventStage.FOLLOW_PROFILE)
+        currentEventStage == TaskEventStage.VERIFY_SUBSCRIPTION &&
+          finalDecision is ScreenDecision.WaitAndTapNextTask ->
+          advanceEventStage(TaskEventStage.POST_VERIFY_AND_NEXT)
+        currentEventStage == TaskEventStage.POST_VERIFY_AND_NEXT &&
+          finalDecision is ScreenDecision.TapVerifySubscription ->
+          advanceEventStage(TaskEventStage.VERIFY_SUBSCRIPTION)
+      }
+    }
+
+    val decisionReadyNs = System.nanoTime()
+    val currentKind = decisionKindKey(finalDecision)
+    val isActionable = finalDecision !is ScreenDecision.WaitingForScreen
+    if (isActionable && currentKind == lastDecisionKind) {
+      val baseSameCooldown =
+        when (currentKind) {
+          "start" -> maxOf(1_500L, perf.sameActionDebounceMs)
+          "verify" -> maxOf(2_600L, perf.sameActionDebounceMs)
+          "sub", "resume", "wait_next", "skip_next" -> maxOf(1_400L, perf.sameActionDebounceMs)
+          "keep", "dismiss", "cancel_unfollow", "dismiss_ig_popup", "dismiss_browser_banner", "ig_unavailable" -> maxOf(1_200L, perf.sameActionDebounceMs)
+          else -> perf.sameActionDebounceMs
+        }
+      val sameCooldown =
+        baseSameCooldown +
+          if (state.humanModeEnabled) nextActionJitterMs else 0L
+      if (System.currentTimeMillis() - lastActionTimeMs < sameCooldown) {
+        return
+      }
+    }
+
+    fun executeActionClick(
+      snapshot: UiNodeSnapshot,
+      tapX: Int,
+      tapY: Int,
+      rawNodes: Map<Int, AccessibilityNodeInfo> = captured.rawNodes,
+      allowDodgeRight: Boolean = true,
+    ): Boolean {
+      val tapped =
+        performCalibratedClick(
+          rawNodes = rawNodes,
+          snapshot = snapshot,
+          tapX = tapX,
+          tapY = tapY,
+          screenW = screenW,
+          screenH = screenH,
+          allowDodgeRight = allowDodgeRight,
+        )
+      if (tapped) {
+        lastStageProgressMs = System.currentTimeMillis()
+        val latencyMs = ((System.nanoTime() - decisionReadyNs) / 1_000_000L).coerceAtLeast(1L)
+        AutomationCoordinator.updateReactionLatency(latencyMs)
+      }
+      return tapped
+    }
+
+    if (now < confirmingBrokenTaskCancellationUntilMs && isOnPrSocial && pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+      val confirmCancelBtn = NodeCalibrator.findConfirmCancelTaskButton(captured.snapshots, screenW, screenH)
+      if (confirmCancelBtn != null) {
+        val confirmed = executeActionClick(confirmCancelBtn, confirmCancelBtn.bounds.centerX, confirmCancelBtn.bounds.centerY)
+        if (confirmed) {
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 900L
+          lastDecisionKind = "skip_next"
+          lastActionTimeMs = System.currentTimeMillis()
+          AutomationCoordinator.log(LogLevel.INFO, "✓ Annulation de la tâche bloquée confirmée")
+          return
+        }
+      }
+      if (!NodeCalibrator.hasCancelConfirmationMarkers(captured.snapshots) &&
+        (confirmingBrokenTaskCancellationUntilMs - now) < 5_500L
+      ) {
+        confirmingBrokenTaskCancellationUntilMs = 0L
+      }
+    }
+
+    if (brokenLinkRecoveryPending && isOnPrSocial && pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+      val brokenBtn = NodeCalibrator.findBrokenLinkButton(captured.snapshots, screenW, screenH)
+      if (brokenBtn != null) {
+        val clickedBroken = executeActionClick(brokenBtn, brokenBtn.bounds.centerX, brokenBtn.bounds.centerY)
+        if (clickedBroken) {
+          AutomationCoordinator.recordSkippedFullTask()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 900L
+          lastDecisionKind = "skip_next"
+          lastActionTimeMs = System.currentTimeMillis()
+          AutomationCoordinator.log(LogLevel.WARNING, "⏭ Lien Instagram invalide/bloqué — signalement automatique")
+          return
+        }
+      }
+      if (sameTaskReopenCycles >= 3) {
+        val cancelBtn = NodeCalibrator.findCancelTaskButton(captured.snapshots, screenW, screenH)
+        if (cancelBtn != null) {
+          val clickedCancel = executeActionClick(cancelBtn, cancelBtn.bounds.centerX, cancelBtn.bounds.centerY)
+          if (clickedCancel) {
+            val clickedAt = System.currentTimeMillis()
+            AutomationCoordinator.recordSkippedFullTask()
+            AutomationCoordinator.setHasFollowedCurrentTask(false)
+            resetPerTaskState()
+            confirmingBrokenTaskCancellationUntilMs = clickedAt + 7_500L
+            nextTaskSettlingUntilMs = clickedAt + 700L
+            lastDecisionKind = "skip_next"
+            lastActionTimeMs = clickedAt
+            AutomationCoordinator.log(LogLevel.WARNING, "⏭ Tâche bloquée annulée — passage à la suivante")
+            return
+          }
+        }
+      }
+      val elapsedSinceRequest = now - brokenLinkRecoveryRequestedAtMs
+      if (!NodeCalibrator.hasActiveStep4Markers(captured.snapshots) && elapsedSinceRequest > 5_500L) {
+        brokenLinkRecoveryPending = false
+      }
+    }
+
+    when (finalDecision) {
+      is ScreenDecision.NavigateToTasksUrl -> {
+        if (now < awaitingInstagramUntilMs || isOnPrSocial) {
+          return
+        }
+        waitingReasonCount = 0
+        if (now - lastUrlNavigateTimeMs < 9_000L) return
+        AutomationCoordinator.updatePhase(AutomationPhase.OPENING_CHROME)
+        launchBrowserToTasksUrl()
+        lastDecisionKind = currentKind
+        lastActionTimeMs = System.currentTimeMillis()
+      }
+
+      is ScreenDecision.TapSubscriptionTask -> {
+        AutomationCoordinator.updatePhase(AutomationPhase.SELECTING_TASK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          resetPerTaskState()
+          AutomationCoordinator.clearPendingReward()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          advanceEventStage(TaskEventStage.START_TASK)
+          modalOpeningSettlingUntilMs = clickedAt + 420L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.INFO, "→ Tâche IG sélectionnée")
+        }
+      }
+
+      is ScreenDecision.TapResumeActiveTask -> {
+        AutomationCoordinator.updatePhase(AutomationPhase.SELECTING_TASK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          modalOpeningSettlingUntilMs = clickedAt + 420L
+          if (state.hasFollowedCurrentTask && hasEnteredInstagramForTask) {
+            initialStageSynced = true
+            advanceEventStage(TaskEventStage.VERIFY_SUBSCRIPTION)
+          } else {
+            // Resumed modal may open at Step 3 (Commencer) or Step 4 (Link) — sync dynamically on next frame
+            initialStageSynced = false
+            advanceEventStage(TaskEventStage.SELECT_TASK)
+          }
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.INFO, "→ Reprise « Tâche en cours » (Continuer)")
+        }
+      }
+
+      is ScreenDecision.TapStartTask -> {
+        if (lastStartTapTimeMs > 0L) {
+          val sinceStartMs = now - lastStartTapTimeMs
+          if (NodeCalibrator.hasActiveStep4Markers(captured.snapshots)) {
+            hasConfirmedStartGreyOrStep4 = true
+            AutomationCoordinator.updateTelemetry("Tâche en cours — attente du lien www.instagram.com…")
+            return
+          }
+          if (hasConfirmedStartGreyOrStep4 && sinceStartMs < 15_000L) {
+            AutomationCoordinator.updateTelemetry("« Commencer » cliqué/gris — attente du lien www.instagram.com…")
+            return
+          }
+          if (sinceStartMs < 6_500L) {
+            AutomationCoordinator.updateTelemetry("Attente validation « Commencer » (${(sinceStartMs / 1_000L) + 1}s)…")
+            return
+          }
+        }
+        AutomationCoordinator.updatePhase(AutomationPhase.STARTING_TASK, finalDecision.targetHandle)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          resetPerTaskState()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          AutomationCoordinator.setPendingRewardUsd(finalDecision.rewardUsd, resetPrevious = true)
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          advanceEventStage(TaskEventStage.START_TASK)
+          lastStartTapTimeMs = clickedAt
+          awaitingProfileLinkAfterStart = true
+          hasConfirmedStartGreyOrStep4 = false
+          CalibrationCache.recordStart(finalDecision.tapX, finalDecision.tapY)
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          val handleInfo = finalDecision.targetHandle?.let { " $it" }.orEmpty()
+          val rewardInfo = finalDecision.rewardUsd?.let { String.format(java.util.Locale.US, " ($%.4f)", it) }.orEmpty()
+          AutomationCoordinator.log(LogLevel.INFO, "→ Clic « Commencer »$handleInfo$rewardInfo")
+        }
+      }
+
+      is ScreenDecision.TapProfileLink -> {
+        waitingReasonCount = 0
+        followReturnAttempts = 0
+        val minLinkWait =
+          if (!hasLeftBrowserAfterLinkTap && lastLinkTapTimeMs > 0L) {
+            maxOf(4_500L, perf.sameActionDebounceMs * 6L)
+          } else {
+            maxOf(2_400L, perf.sameActionDebounceMs * 4L)
+          }
+        if (now - lastLinkTapTimeMs < minLinkWait) return
+        val taskKey = finalDecision.targetHandle ?: state.activeTargetHandle ?: "${finalDecision.tapY}"
+        if (lastTargetTaskKey != taskKey) {
+          sameTaskReopenCycles = 0
+          lastTargetTaskKey = taskKey
+        }
+        AutomationCoordinator.setPendingRewardUsd(finalDecision.rewardUsd, resetPrevious = false)
+        AutomationCoordinator.updatePhase(
+          AutomationPhase.OPENING_PROFILE_LINK,
+          finalDecision.targetHandle ?: state.activeTargetHandle,
+        )
+        val tapped =
+          executeActionClick(
+            snapshot = finalDecision.node,
+            tapX = finalDecision.tapX,
+            tapY = finalDecision.tapY,
+            allowDodgeRight = false,
+          )
+        if (tapped) {
+          CalibrationCache.recordProfileLink(finalDecision.tapX, finalDecision.tapY)
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          hasLeftBrowserAfterLinkTap = false
+          awaitingProfileLinkAfterStart = false
+          hasConfirmedStartGreyOrStep4 = true
+          lastLinkTapTimeMs = clickedAt
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          awaitingInstagramUntilMs = clickedAt + 12_000L
+          val handleInfo = (finalDecision.targetHandle ?: state.activeTargetHandle)?.let { " $it" }.orEmpty()
+          AutomationCoordinator.log(LogLevel.INFO, "→ Ouverture du profil$handleInfo")
+        }
+      }
+
+      is ScreenDecision.TapOpenInInstagramPrompt -> {
+        waitingReasonCount = 0
+        val minPromptWait = maxOf(900L, perf.sameActionDebounceMs * 2L)
+        if (now - lastPromptTapTimeMs < minPromptWait) return
+        AutomationCoordinator.updatePhase(AutomationPhase.OPENING_PROFILE_LINK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          lastPromptTapTimeMs = clickedAt
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          awaitingInstagramUntilMs = clickedAt + 12_000L
+          AutomationCoordinator.log(LogLevel.INFO, "→ Ouverture dans ${finalDecision.promptLabel}")
+        }
+      }
+
+      is ScreenDecision.TapFollowButton -> {
+        waitingReasonCount = 0
+        awaitingInstagramUntilMs = 0L
+        hasLeftBrowserAfterLinkTap = true
+        hasEnteredInstagramForTask = true
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
+        awaitingProfileLinkAfterStart = false
+        preFollowedConfirmStreak = 0
+
+        val elapsedInIg = now - firstEnteredInstagramMs
+        val expectedHandle = state.activeTargetHandle?.trim()?.removePrefix("@")?.lowercase()
+        val visibleHandle = NodeCalibrator.detectVisibleInstagramHandle(captured.snapshots, screenW, screenH)
+        val expectedHandleVisible =
+          expectedHandle == null ||
+            NodeCalibrator.containsExpectedInstagramHandle(captured.snapshots, expectedHandle, screenH)
+
+        // Reopen at most ONCE if an obviously stale previous profile stayed on screen; never loop endlessly (handles may have been renamed).
+        if (expectedHandle != null &&
+          !expectedHandleVisible &&
+          visibleHandle != null &&
+          visibleHandle != expectedHandle &&
+          !visibleHandle.contains(expectedHandle) &&
+          !expectedHandle.contains(visibleHandle) &&
+          followLinkReopenCount < 1
+        ) {
+          instagramProfileReadyAtMs = 0L
+          if (elapsedInIg >= 3_500L) {
+            followLinkReopenCount++
+            sameTaskReopenCycles++
+            hasEnteredInstagramForTask = false
+            firstEnteredInstagramMs = 0L
+            lastFollowTapTimeMs = 0L
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Ancien profil affiché (@$visibleHandle) — réouverture du lien…")
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            bringBrowserToFront(state.preferredBrowserPackage)
+            return
+          }
+          AutomationCoordinator.updateTelemetry("Redirection vers @$expectedHandle en cours…")
+          return
+        }
+
+        val hasProfileStructure =
+          finalDecision.node.className == "color.InstagramFollow" ||
+            NodeCalibrator.hasInstagramProfileStructure(captured.snapshots, screenH) ||
+            expectedHandleVisible ||
+            isBrowserOnIg
+
+        val looksLikeFeedScreen =
+          expectedHandle != null &&
+            !expectedHandleVisible &&
+            NodeCalibrator.looksLikeInstagramFeedScreen(captured.snapshots, screenH)
+
+        if (looksLikeFeedScreen || (!hasProfileStructure && elapsedInIg >= 5_500L)) {
+          if (followLinkReopenCount < 1) {
+            followLinkReopenCount++
+            sameTaskReopenCycles++
+            hasEnteredInstagramForTask = false
+            firstEnteredInstagramMs = 0L
+            instagramProfileReadyAtMs = 0L
+            lastFollowTapTimeMs = 0L
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Fil d'actualité / hors profil détecté — réouverture du lien…")
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            bringBrowserToFront(state.preferredBrowserPackage)
+            return
+          }
+          AutomationCoordinator.updateTelemetry("Attente du profil @$expectedHandle…")
+          return
+        }
+
+        if (!hasProfileStructure && elapsedInIg < 4_500L) {
+          instagramProfileReadyAtMs = 0L
+          AutomationCoordinator.updateTelemetry("Chargement du profil Instagram…")
+          return
+        }
+
+        if (expectedHandle != null && !expectedHandleVisible && elapsedInIg < 2_200L) {
+          AutomationCoordinator.updateTelemetry("Attente affichage de @$expectedHandle…")
+          return
+        }
+
+        if (instagramProfileReadyAtMs == 0L) {
+          instagramProfileReadyAtMs = now
+        }
+        val settleSinceReady = now - instagramProfileReadyAtMs
+        if (settleSinceReady < 480L) {
+          AutomationCoordinator.updateTelemetry("Stabilisation du profil Instagram…")
+          return
+        }
+
+        if (followTapAttempts >= 4) {
+          sameTaskReopenCycles++
+          followTapAttempts = 0
+          hasEnteredInstagramForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          lastFollowTapTimeMs = 0L
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ « Suivre » bloqué 3× — signalement lien cassé…")
+          } else {
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ « Suivre » sans réaction — réouverture du profil…")
+          }
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          return
+        }
+
+        val minFollowWait = maxOf(3_200L, perf.sameActionDebounceMs * 4L)
+        if (lastFollowTapTimeMs > 0L && now - lastFollowTapTimeMs < minFollowWait) return
+        AutomationCoordinator.updatePhase(AutomationPhase.FOLLOWING_PROFILE)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          followTapAttempts++
+          CalibrationCache.recordFollow(finalDecision.tapX, finalDecision.tapY)
+          lastFollowTapTimeMs = System.currentTimeMillis()
+          lastFollowTapY = finalDecision.tapY
+          lastDecisionKind = currentKind
+          lastActionTimeMs = lastFollowTapTimeMs
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(
+            LogLevel.INFO,
+            if (followTapAttempts > 1) "→ Nouvel essai sur « Suivre » (#$followTapAttempts)"
+            else "→ Clic sur « Suivre »",
+          )
+        }
+      }
+
+      is ScreenDecision.FollowVerified -> {
+        // Safety guard: never treat pr.social or a pre-link state as followed!
+        if ((isOnPrSocial && pkg !in AutomationConfig.INSTAGRAM_PACKAGES) ||
+          (!hasEnteredInstagramForTask && pkg !in AutomationConfig.INSTAGRAM_PACKAGES)
+        ) {
+          preFollowedConfirmStreak = 0
+          AutomationCoordinator.updateTelemetry("Attente ouverture du profil Instagram…")
+          return
+        }
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
+        val elapsedInIg = now - firstEnteredInstagramMs
+        val expectedHandle = state.activeTargetHandle?.trim()?.removePrefix("@")?.lowercase()
+        val visibleHandle = NodeCalibrator.detectVisibleInstagramHandle(captured.snapshots, screenW, screenH)
+        val expectedHandleVisible =
+          expectedHandle == null ||
+            NodeCalibrator.containsExpectedInstagramHandle(captured.snapshots, expectedHandle, screenH)
+
+        if (expectedHandle != null &&
+          !expectedHandleVisible &&
+          visibleHandle != null &&
+          visibleHandle != expectedHandle &&
+          !visibleHandle.contains(expectedHandle) &&
+          !expectedHandle.contains(visibleHandle) &&
+          followLinkReopenCount < 1
+        ) {
+          preFollowedConfirmStreak = 0
+          if (elapsedInIg >= 3_800L) {
+            followLinkReopenCount++
+            sameTaskReopenCycles++
+            hasEnteredInstagramForTask = false
+            firstEnteredInstagramMs = 0L
+            instagramProfileReadyAtMs = 0L
+            lastFollowTapTimeMs = 0L
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Profil Instagram incorrect (@$visibleHandle) — réouverture du lien…")
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            bringBrowserToFront(state.preferredBrowserPackage)
+            return
+          }
+          AutomationCoordinator.updateTelemetry("Attente redirection vers @$expectedHandle…")
+          return
+        }
+
+        // If Follow was NOT tapped by us during this task, guard against stale previous IG profile screens
+        // or premature matches before the target profile actually finishes loading.
+        if (lastFollowTapTimeMs == 0L) {
+          if (lastLinkTapTimeMs == 0L && pkg !in AutomationConfig.INSTAGRAM_PACKAGES && !isBrowserOnIg) {
+            preFollowedConfirmStreak = 0
+            AutomationCoordinator.updateTelemetry("Attente ouverture du lien Instagram…")
+            return
+          }
+          val hasProfileLoaded =
+            NodeCalibrator.hasInstagramProfileStructure(captured.snapshots, screenH) ||
+              expectedHandleVisible ||
+              isBrowserOnIg
+          if (!hasProfileLoaded && elapsedInIg < 6_000L) {
+            preFollowedConfirmStreak = 0
+            AutomationCoordinator.updateTelemetry("Chargement du profil Instagram…")
+            return
+          }
+          preFollowedConfirmStreak++
+          val elapsedSinceLink = if (lastLinkTapTimeMs > 0L) now - lastLinkTapTimeMs else elapsedInIg
+          val minIgWait = if (expectedHandle != null && !expectedHandleVisible) 4_800L else 4_200L
+          val minStreak = if (expectedHandle != null && !expectedHandleVisible) 5 else 4
+          if (preFollowedConfirmStreak < minStreak || elapsedInIg < minIgWait || elapsedSinceLink < 4_200L) {
+            val remSec = ((maxOf(minIgWait - elapsedInIg, 4_200L - elapsedSinceLink)).coerceAtLeast(0L) / 1000L) + 1L
+            AutomationCoordinator.updateTelemetry("Vérification du profil sur Instagram (${remSec}s)…")
+            return
+          }
+        }
+        waitingReasonCount = 0
+        awaitingInstagramUntilMs = 0L
+        awaitingProfileLinkAfterStart = false
+        followReturnAttempts = 0
+        AutomationCoordinator.setHasFollowedCurrentTask(true)
+        AutomationCoordinator.updatePhase(AutomationPhase.VERIFYING_FOLLOWED)
+        AutomationCoordinator.log(LogLevel.SUCCESS, "✓ Suivi confirmé (${finalDecision.matchedLabel})")
+
+        // Keep Instagram in foreground long enough after tapping Follow so the follow request completes cleanly
+        val minFollowDwell =
+          if (lastFollowTapTimeMs > 0L) {
+            val targetAt = lastFollowTapTimeMs + maxOf(1_500L, perf.postVerifyFollowDelayMs * 4L)
+            (targetAt - System.currentTimeMillis()).coerceAtLeast(perf.postVerifyFollowDelayMs)
+          } else {
+            perf.postVerifyFollowDelayMs
+          }
+        var dwellRemaining = minFollowDwell
+        while (dwellRemaining > 0L) {
+          lastTickHeartbeatMs = System.currentTimeMillis()
+          lastStageProgressMs = lastTickHeartbeatMs
+          val cur = AutomationCoordinator.state.value
+          if (!cur.isRunning || cur.isPaused) return
+          val step = minOf(250L, dwellRemaining)
+          delay(step)
+          dwellRemaining -= step
+        }
+
+        // Close Event 4 (FOLLOW_PROFILE) definitively and open Event 5 (RETURN_TO_BROWSER)
+        initialStageSynced = true
+        advanceEventStage(TaskEventStage.RETURN_TO_BROWSER)
+        triggerReturnToBrowserFromStage5(state, pkg, screenW, screenH, perf, workDispatcher)
+        lastDecisionKind = currentKind
+        lastActionTimeMs = System.currentTimeMillis()
+      }
+
+      is ScreenDecision.TapRecentsBrowserCard -> {
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          returningViaRecentsUntilMs = 0L
+          recentsSwitchAttempts = 0
+          returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(350L, perf.returnSettlementMs * 2L)
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          AutomationCoordinator.log(LogLevel.INFO, "→ Retour sur ${finalDecision.browserName}")
+        }
+      }
+
+      is ScreenDecision.TapVerifySubscription -> {
+        // Safety guard: never click Verify unless Instagram profile follow genuinely happened!
+        val actuallyVisitedIg = hasEnteredInstagramForTask &&
+          (lastLinkTapTimeMs > 0L || lastFollowTapTimeMs > 0L || state.hasFollowedCurrentTask)
+        if (!state.hasFollowedCurrentTask || awaitingProfileLinkAfterStart || !actuallyVisitedIg) {
+          tooFastDetectedAtMs = 0L
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          hasEnteredInstagramForTask = false
+          preFollowedConfirmStreak = 0
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          AutomationCoordinator.updateTelemetry(
+            if (awaitingProfileLinkAfterStart) {
+              "Attente du clic sur www.instagram.com avant vérification…"
+            } else {
+              "Suivi non effectué — ouverture du lien Instagram requise…"
+            },
+          )
+          return
+        }
+        waitingReasonCount = 0
+        followReturnAttempts = 0
+
+        if (finalDecision.isTooFastRetry) {
+          if (tooFastRetryCount >= 4 || verifyTapRetries >= 7) {
+            sameTaskReopenCycles++
+            AutomationCoordinator.log(
+              LogLevel.WARNING,
+              if (sameTaskReopenCycles >= 3) "⚠ « Revérifier » bloqué — signalement lien cassé…"
+              else "⚠ « Revérifier » épuisé — réouverture du profil Instagram…",
+            )
+            AutomationCoordinator.setHasFollowedCurrentTask(false)
+            hasEnteredInstagramForTask = false
+            hasLeftBrowserAfterLinkTap = false
+            hasClickedVerifyForTask = false
+            firstEnteredInstagramMs = 0L
+            instagramProfileReadyAtMs = 0L
+            followTapAttempts = 0
+            followReturnAttempts = 0
+            preFollowedConfirmStreak = 0
+            lastFollowTapTimeMs = 0L
+            verifyTapRetries = 0
+            tooFastDetectedAtMs = 0L
+            tooFastRetryCount = 0
+            if (sameTaskReopenCycles >= 3) {
+              brokenLinkRecoveryPending = true
+              brokenLinkRecoveryRequestedAtMs = now
+            }
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            return
+          }
+          if (tooFastDetectedAtMs == 0L) {
+            tooFastDetectedAtMs = now
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ « Un peu trop vite » détecté — pause avant « Revérifier »")
+          }
+          val requiredWaitMs = 5_500L + (tooFastRetryCount * 2_000L)
+          val waitedMs = now - tooFastDetectedAtMs
+          if (waitedMs < requiredWaitMs) {
+            val remSec = ((requiredWaitMs - waitedMs) / 1000L) + 1L
+            AutomationCoordinator.updateTelemetry("« Un peu trop vite » — « Revérifier » dans ${remSec}s…")
+            return
+          }
+        } else {
+          tooFastDetectedAtMs = 0L
+          if (verifyTapRetries == 0 && lastLinkTapTimeMs > 0L) {
+            val elapsedSinceLink = now - lastLinkTapTimeMs
+            val minTotalBeforeVerifyMs = 6_200L
+            if (elapsedSinceLink < minTotalBeforeVerifyMs) {
+              val remSec = ((minTotalBeforeVerifyMs - elapsedSinceLink) / 1000L) + 1L
+              AutomationCoordinator.updateTelemetry("Attente anti « trop vite » (${remSec}s)…")
+              return
+            }
+          }
+        }
+
+        if (verifyTapRetries >= 7) {
+          sameTaskReopenCycles++
+          AutomationCoordinator.log(
+            LogLevel.WARNING,
+            if (sameTaskReopenCycles >= 3) "⚠ Vérification bloquée — signalement lien cassé…"
+            else "⚠ Vérification bloquée — reprise du lien Instagram",
+          )
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          hasEnteredInstagramForTask = false
+          hasLeftBrowserAfterLinkTap = false
+          hasClickedVerifyForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          followTapAttempts = 0
+          followReturnAttempts = 0
+          preFollowedConfirmStreak = 0
+          lastFollowTapTimeMs = 0L
+          verifyTapRetries = 0
+          tooFastDetectedAtMs = 0L
+          tooFastRetryCount = 0
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+          }
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          return
+        }
+        if (AutomationCoordinator.state.value.pendingRewardUsd <= 0.0) {
+          AutomationCoordinator.setPendingRewardUsd(
+            NodeCalibrator.extractRewardUsd(captured.snapshots, screenH),
+            resetPrevious = false,
+          )
+        }
+        AutomationCoordinator.updatePhase(AutomationPhase.VERIFYING_SUBSCRIPTION)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          verifyTapRetries++
+          if (finalDecision.isTooFastRetry) {
+            tooFastRetryCount++
+            tooFastDetectedAtMs = 0L
+          }
+          hasClickedVerifyForTask = true
+          CalibrationCache.recordVerify(finalDecision.tapX, finalDecision.tapY)
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(
+            LogLevel.INFO,
+            if (finalDecision.isTooFastRetry) "→ Clic « Revérifier » (#$tooFastRetryCount)"
+            else "→ Clic « Vérifier mon abonnement »",
+          )
+        }
+      }
+
+      is ScreenDecision.WaitAndTapNextTask -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.updatePhase(AutomationPhase.WAITING_POST_VERIFY)
+        var remaining = AutomationConfig.POST_VERIFY_WAIT_MS
+        while (remaining > 0L) {
+          lastTickHeartbeatMs = System.currentTimeMillis()
+          lastStageProgressMs = lastTickHeartbeatMs
+          val cur = AutomationCoordinator.state.value
+          if (!cur.isRunning) return
+          if (!cur.isPaused) {
+            AutomationCoordinator.updatePostVerifyRemaining(remaining)
+            delay(250L)
+            remaining -= 250L
+          } else {
+            delay(350L)
+          }
+        }
+        AutomationCoordinator.updatePostVerifyRemaining(0L)
+
+        var nextTapX = finalDecision.tapX
+        var nextTapY = finalDecision.tapY
+        var nextNode = finalDecision.node
+        var nextRawNodes = captured.rawNodes
+
+        var freshRoot = findTargetWindowRoot()
+        if (freshRoot == null) {
+          delay(450L)
+          freshRoot = findTargetWindowRoot()
+        }
+        val freshCaptured = freshRoot?.let { captureTree(it, screenHeight = screenH, enhancedCompatibility = !state.effectiveOcrEnabled) }
+        val freshTreeDecision =
+          freshCaptured?.let {
+            NodeCalibrator.analyzeScreen(
+              packageName = freshRoot.packageName?.toString().orEmpty(),
+              nodes = it.snapshots,
+              screenWidth = screenW,
+              screenHeight = screenH,
+              hasFollowedCurrentTask = true,
+              preferInstagramLite = preferIgLite,
+              expectedStage = TaskEventStage.POST_VERIFY_AND_NEXT,
+              knownOwnCompteHandle = ownAccountHandle,
+            )
+          }
+
+        var freshOcrDecision: ScreenDecision? = null
+        if (freshTreeDecision is ScreenDecision.WaitAndTapNextTask) {
+          nextTapX = freshTreeDecision.tapX
+          nextTapY = freshTreeDecision.tapY
+          nextNode = freshTreeDecision.node
+          nextRawNodes = freshCaptured.rawNodes
+        } else if (
+          freshTreeDecision !is ScreenDecision.TapNextTaskImmediate &&
+            freshTreeDecision !is ScreenDecision.TapVerifySubscription &&
+            state.effectiveOcrEnabled &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        ) {
+          lastScreenshotTimeMs = System.currentTimeMillis()
+          val freshOcr =
+            withTimeoutOrNull(4_500L) {
+              ocrRecognizer.captureAndAnalyze(
+                service = this@TaskPilotAccessibilityService,
+                packageName = freshRoot?.packageName?.toString().orEmpty(),
+                screenWidth = screenW,
+                screenHeight = screenH,
+                hasFollowedCurrentTask = true,
+                preferInstagramLite = preferIgLite,
+                recentlyTappedFollow = false,
+                isOnPrSocialHint = true,
+                ignoreOverlayRect = overlay?.getOverlayBounds(),
+                expectedStage = TaskEventStage.POST_VERIFY_AND_NEXT,
+                knownOwnCompteHandle = ownAccountHandle,
+              )
+            }
+          freshOcrDecision = freshOcr?.decision
+          if (freshOcrDecision is ScreenDecision.WaitAndTapNextTask) {
+            nextTapX = freshOcrDecision.tapX
+            nextTapY = freshOcrDecision.tapY
+            nextNode = freshOcrDecision.node
+          }
+        }
+
+        // If verification reverted back to "Vérifier mon abonnement", reopen Event 6 and retry instead of counting or skipping
+        if (freshTreeDecision is ScreenDecision.TapVerifySubscription ||
+          freshOcrDecision is ScreenDecision.TapVerifySubscription
+        ) {
+          advanceEventStage(TaskEventStage.VERIFY_SUBSCRIPTION)
+          AutomationCoordinator.updateTelemetry("Vérification à relancer — nouvel essai…")
+          return
+        }
+
+        // If PR Social switched to failure / unavailable ("Toutes les places...", "Échoué", etc.) during the 5s wait, DO NOT credit!
+        val postWaitFailed =
+          (freshTreeDecision as? ScreenDecision.TapNextTaskImmediate)
+            ?: (freshOcrDecision as? ScreenDecision.TapNextTaskImmediate)
+        if (postWaitFailed != null) {
+          AutomationCoordinator.updatePhase(AutomationPhase.SKIPPING_FULL_TASK)
+          val skippedTapped =
+            executeActionClick(
+              postWaitFailed.node,
+              postWaitFailed.tapX,
+              postWaitFailed.tapY,
+              freshCaptured?.rawNodes ?: nextRawNodes,
+            )
+          if (skippedTapped) {
+            CalibrationCache.recordNextTask(postWaitFailed.tapX, postWaitFailed.tapY)
+            AutomationCoordinator.recordSkippedFullTask()
+            AutomationCoordinator.setHasFollowedCurrentTask(false)
+            resetPerTaskState()
+            nextTaskSettlingUntilMs = System.currentTimeMillis() + 500L
+            lastDecisionKind = "skip_next"
+            lastActionTimeMs = System.currentTimeMillis()
+            refreshNextActionJitter(state.humanModeEnabled, perf)
+            AutomationCoordinator.log(
+              LogLevel.WARNING,
+              "Vérification non créditée — passage à la tâche suivante sans compter de gain.",
+            )
+          }
+          return
+        }
+
+        if (AutomationCoordinator.state.value.pendingRewardUsd <= 0.0) {
+          val fallbackReward =
+            NodeCalibrator.extractRewardUsd(freshCaptured?.snapshots ?: captured.snapshots, screenH)
+          AutomationCoordinator.setPendingRewardUsd(fallbackReward, resetPrevious = false)
+        }
+
+        val confirmedAfterWait =
+          finalDecision.isConfirmedVerification ||
+            (freshTreeDecision as? ScreenDecision.WaitAndTapNextTask)?.isConfirmedVerification == true ||
+            (freshOcrDecision as? ScreenDecision.WaitAndTapNextTask)?.isConfirmedVerification == true ||
+            (hasClickedVerifyForTask && hasEnteredInstagramForTask)
+
+        if (!verifiedThisTask) {
+          if (confirmedAfterWait && hasEnteredInstagramForTask) {
+            verifiedThisTask = true
+            AutomationCoordinator.recordVerifiedTask()
+            val updatedState = AutomationCoordinator.state.value
+            AutomationCoordinator.log(
+              LogLevel.SUCCESS,
+              "✓ Tâche vérifiée • Gains : ${updatedState.formattedEarningsUsd} (${updatedState.currentCycleLoops}/${updatedState.maxLoopsPerCycle})",
+            )
+          } else {
+            AutomationCoordinator.clearPendingReward()
+            AutomationCoordinator.log(
+              LogLevel.WARNING,
+              "⚠ Gain non confirmé — tâche suivante",
+            )
+          }
+        }
+
+        val freshNextStillVisible =
+          freshTreeDecision is ScreenDecision.WaitAndTapNextTask ||
+            freshOcrDecision is ScreenDecision.WaitAndTapNextTask
+        val modalAlreadyClosed =
+          freshCaptured != null && !NodeCalibrator.hasPrSocialModalMarkers(freshCaptured.snapshots)
+
+        if (!freshNextStillVisible && (modalAlreadyClosed || (freshCaptured == null && freshOcrDecision == null))) {
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 300L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          checkCycleLimitReached()
+          return
+        }
+
+        AutomationCoordinator.updatePhase(AutomationPhase.CLICKING_NEXT_TASK)
+        val tappedNext = executeActionClick(nextNode, nextTapX, nextTapY, nextRawNodes)
+        if (tappedNext) {
+          CalibrationCache.recordNextTask(nextTapX, nextTapY)
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 500L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.INFO, "→ Passage à la tâche suivante")
+          checkCycleLimitReached()
+        }
+      }
+
+      is ScreenDecision.TapNextTaskImmediate -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.updatePhase(AutomationPhase.SKIPPING_FULL_TASK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          CalibrationCache.recordNextTask(finalDecision.tapX, finalDecision.tapY)
+          AutomationCoordinator.recordSkippedFullTask()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 500L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          val updatedState = AutomationCoordinator.state.value
+          AutomationCoordinator.log(
+            LogLevel.WARNING,
+            "⏭ Places prises → suivante (${updatedState.currentCycleLoops}/${updatedState.maxLoopsPerCycle})",
+          )
+        }
+      }
+
+      is ScreenDecision.TapKeepTask -> {
+        if (now < confirmingBrokenTaskCancellationUntilMs) {
+          return
+        }
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.WARNING, "→ Maintien de la tâche (évite l'annulation)")
+        }
+      }
+
+      is ScreenDecision.DismissWrongTaskModal -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.clearPendingReward()
+        AutomationCoordinator.setHasFollowedCurrentTask(false)
+        resetPerTaskState()
+        nextTaskSettlingUntilMs = System.currentTimeMillis() + 400L
+        val closeNode = finalDecision.node
+        val dismissed =
+          if (closeNode != null) {
+            executeActionClick(closeNode, finalDecision.tapX, finalDecision.tapY)
+          } else {
+            performBack3Button()
+          }
+        if (!dismissed) {
+          performBack3Button()
+        }
+        lastDecisionKind = currentKind
+        lastActionTimeMs = System.currentTimeMillis()
+        refreshNextActionJitter(state.humanModeEnabled, perf)
+        AutomationCoordinator.log(
+          LogLevel.INFO,
+          "⏭ Tâche non-Instagram ignorée (${finalDecision.detectedLabel})",
+        )
+      }
+
+      is ScreenDecision.TapCancelUnfollowModal -> {
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          lastFollowTapTimeMs = clickedAt
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          nextTaskSettlingUntilMs = clickedAt + 900L
+          AutomationCoordinator.log(LogLevel.WARNING, "🛡 Pop-up « Se désabonner » évitée (clic « Annuler »)")
+        }
+      }
+
+      is ScreenDecision.DismissInstagramPopup -> {
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          nextTaskSettlingUntilMs = clickedAt + 650L
+          AutomationCoordinator.log(LogLevel.INFO, "→ Pop-up Instagram fermée (${finalDecision.label})")
+        }
+      }
+
+      is ScreenDecision.DismissBrowserBanner -> {
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          nextTaskSettlingUntilMs = clickedAt + 550L
+          AutomationCoordinator.log(LogLevel.INFO, "→ Bannière navigateur fermée (${finalDecision.label})")
+        }
+      }
+
+      is ScreenDecision.InstagramProfileUnavailable -> {
+        waitingReasonCount = 0
+        hasEnteredInstagramForTask = true
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
+        val elapsedInIg = now - firstEnteredInstagramMs
+        if (elapsedInIg < 2_400L) {
+          AutomationCoordinator.updateTelemetry("Vérification de la disponibilité du profil…")
+          return
+        }
+        sameTaskReopenCycles++
+        if (followLinkReopenCount < 1 && sameTaskReopenCycles <= 1) {
+          followLinkReopenCount++
+          hasEnteredInstagramForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          lastFollowTapTimeMs = 0L
+          AutomationCoordinator.log(LogLevel.WARNING, "↻ Profil indisponible — réessai d'ouverture du lien…")
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          nextTaskSettlingUntilMs = now + 700L
+        } else {
+          brokenLinkRecoveryPending = true
+          brokenLinkRecoveryRequestedAtMs = now
+          hasEnteredInstagramForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          lastFollowTapTimeMs = 0L
+          AutomationCoordinator.log(LogLevel.WARNING, "⚠ ${finalDecision.reason} Retour pour signaler le lien…")
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          nextTaskSettlingUntilMs = now + 700L
+        }
+      }
+
+      is ScreenDecision.AlertInstagramBlockedOrLogin -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.pauseForAlert(finalDecision.reason)
+      }
+
+      is ScreenDecision.WaitingForScreen -> {
+        waitingReasonCount++
+        AutomationCoordinator.updateTelemetry(finalDecision.reason)
+        if (
+          finalDecision.reason.contains("recherche de « Continuer »", ignoreCase = true) &&
+            waitingReasonCount >= 2
+        ) {
+          val hudBounds = overlay?.getOverlayBounds()
+          if (hudBounds != null && hudBounds.top < (screenH * 0.48f).toInt()) {
+            overlay?.nudgeAwayFromTargetY((screenH * 0.22f).toInt(), screenH)
+          }
+        }
+        val isOnInstagramScreen =
+          pkg in AutomationConfig.INSTAGRAM_PACKAGES ||
+            isOnInstagramBrowserScreen(captured.snapshots, screenH)
+        val isOnPrSocialScreen =
+          isOnPrSocial ||
+            captured.snapshots.any {
+              val t = it.text?.lowercase().orEmpty()
+              t.contains("pr.social") || t.contains("abonnement sur instagram") || t.contains("tâches")
+            }
+        val activeBanner = NodeCalibrator.inspectActiveTaskBanner(captured.snapshots, screenH)
+        val stallElapsedMs = if (lastStageProgressMs > 0L) now - lastStageProgressMs else 0L
+
+        if (
+          currentEventStage == TaskEventStage.START_TASK &&
+            lastStartTapTimeMs == 0L &&
+            isOnPrSocialScreen &&
+            pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES &&
+            !NodeCalibrator.hasPrSocialModalMarkers(captured.snapshots) &&
+            now >= modalOpeningSettlingUntilMs &&
+            stallElapsedMs >= 2_400L
+        ) {
+          waitingReasonCount = 0
+          lastDecisionKind = null
+          lastActionTimeMs = 0L
+          advanceEventStage(TaskEventStage.SELECT_TASK)
+          AutomationCoordinator.log(LogLevel.INFO, "↻ Réouverture de la tâche…")
+          wakeSignal.trySend(Unit)
+        } else if (
+          currentEventStage == TaskEventStage.SELECT_TASK &&
+            stallElapsedMs >= 22_000L &&
+            now >= awaitingInstagramUntilMs &&
+            now - lastUrlNavigateTimeMs >= 18_000L
+        ) {
+          lastStageProgressMs = now
+          waitingReasonCount = 0
+          selectScrollSwipeCount = 0
+          AutomationCoordinator.log(LogLevel.INFO, "↻ Actualisation automatique de pr.social/tasks…")
+          launchBrowserToTasksUrl()
+          nextTaskSettlingUntilMs = now + 1_200L
+        } else if (
+          currentEventStage == TaskEventStage.FOLLOW_PROFILE &&
+            lastFollowTapTimeMs == 0L &&
+            ((followLinkReopenCount < 1 && stallElapsedMs >= 11_000L) ||
+              (followLinkReopenCount >= 1 && stallElapsedMs >= 16_000L))
+        ) {
+          followLinkReopenCount++
+          sameTaskReopenCycles++
+          lastStageProgressMs = now
+          waitingReasonCount = 0
+          hasEnteredInstagramForTask = false
+          hasLeftBrowserAfterLinkTap = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          preFollowedConfirmStreak = 0
+          followTapAttempts = 0
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ Profil Instagram injoignable — signalement lien cassé…")
+          } else {
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Profil Instagram non chargé — réouverture du lien…")
+          }
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          nextTaskSettlingUntilMs = now + 700L
+        } else if (
+          currentEventStage != TaskEventStage.SELECT_TASK &&
+            stallElapsedMs >= 28_000L &&
+            now >= awaitingInstagramUntilMs
+        ) {
+          sameTaskReopenCycles++
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+          }
+          lastStageProgressMs = now
+          waitingReasonCount = 0
+          initialStageSynced = false
+          awaitingProfileLinkAfterStart = false
+          returningViaRecentsUntilMs = 0L
+          hasEnteredInstagramForTask = false
+          hasLeftBrowserAfterLinkTap = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          preFollowedConfirmStreak = 0
+          followTapAttempts = 0
+          followReturnAttempts = 0
+          AutomationCoordinator.log(LogLevel.WARNING, "↻ Blocage détecté (${currentEventStage.name}) — resynchronisation auto…")
+          if (pkg !in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+            bringBrowserToFront(state.preferredBrowserPackage)
+          }
+          advanceEventStage(TaskEventStage.SELECT_TASK)
+          nextTaskSettlingUntilMs = now + 700L
+        } else if (
+          currentEventStage == TaskEventStage.SELECT_TASK &&
+            waitingReasonCount >= 6 &&
+            now >= awaitingInstagramUntilMs &&
+            now - lastSwipeUpTimeMs >= 2_800L &&
+            !isOnInstagramScreen &&
+            isOnPrSocialScreen &&
+            pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES &&
+            (!activeBanner.hasBanner || activeBanner.isNonInstagram) &&
+            !NodeCalibrator.hasPrSocialModalMarkers(captured.snapshots) &&
+            !finalDecision.reason.contains("Aucune tâche", ignoreCase = true) &&
+            !finalDecision.reason.contains("Session pr.social", ignoreCase = true) &&
+            !finalDecision.reason.contains("Cloudflare", ignoreCase = true)
+        ) {
+          if (selectScrollSwipeCount % 2 == 0) {
+            performSwipeUp(screenW, screenH)
+          } else {
+            performSwipeDown(screenW, screenH)
+          }
+          selectScrollSwipeCount++
+          lastSwipeUpTimeMs = System.currentTimeMillis()
+          nextTaskSettlingUntilMs = lastSwipeUpTimeMs + 500L
+          waitingReasonCount = 0
+        } else if (waitingReasonCount >= 18) {
+          waitingReasonCount = 0
+          AutomationCoordinator.log(LogLevel.INFO, finalDecision.reason)
+        }
+      }
+    }
+  }
+
+  private suspend fun triggerReturnToBrowserFromStage5(
+    state: AutomationState,
+    pkg: String,
+    screenW: Int,
+    screenH: Int,
+    perf: PerformanceProfile,
+    workDispatcher: kotlinx.coroutines.CoroutineDispatcher,
+  ) {
+    followReturnAttempts++
+    AutomationCoordinator.updatePhase(AutomationPhase.RETURNING_TO_CHROME)
+    val isInExternalIgApp = pkg in AutomationConfig.INSTAGRAM_PACKAGES
+    val useRecentsSwitch =
+      isInExternalIgApp &&
+        followReturnAttempts == 1 &&
+        (state.navigationReturnMode == NavigationReturnMode.THREE_BUTTON_RECENTS ||
+          pkg == AutomationConfig.INSTAGRAM_LITE_PACKAGE)
+
+    if (useRecentsSwitch) {
+      val openedRecents = openRecents3Button()
+      if (openedRecents) {
+        returningViaRecentsUntilMs = System.currentTimeMillis() + 2_600L
+        recentsSwitchAttempts = 0
+        val browserLabel = AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)
+        AutomationCoordinator.log(LogLevel.INFO, "→ Retour $browserLabel (Récents)")
+        delay(maxOf(220L, perf.returnSettlementMs))
+        val recentsPkg = rootInActiveWindow?.packageName?.toString().orEmpty()
+        if (recentsPkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+          returningViaRecentsUntilMs = 0L
+          returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(350L, perf.returnSettlementMs * 2L)
+        } else {
+          handleRecentsReturnTick(state, recentsPkg, screenW, screenH, perf, workDispatcher)
+        }
+      } else {
+        bringBrowserToFront(state.preferredBrowserPackage)
+        returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+      }
+    } else if (isInExternalIgApp && state.navigationReturnMode == NavigationReturnMode.THREE_BUTTON_BACK && followReturnAttempts == 1) {
+      val backed = performBack3Button()
+      delay(maxOf(220L, perf.returnSettlementMs))
+      val currentPkg = findTargetWindowRoot()?.packageName?.toString().orEmpty()
+      if (!backed || currentPkg in AutomationConfig.INSTAGRAM_PACKAGES) {
+        bringBrowserToFront(state.preferredBrowserPackage)
+        returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+      }
+    } else if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+      // Instagram opened inside a browser tab (not external IG app): Back exits IG tab back to pr.social/tasks!
+      if (followReturnAttempts <= 2) {
+        val backed = performBack3Button()
+        delay(maxOf(260L, perf.returnSettlementMs * 2L))
+        if (!backed) {
+          launchBrowserToTasksUrl()
+        } else {
+          returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+        }
+      } else {
+        launchBrowserToTasksUrl()
+      }
+    } else {
+      // NEVER send GLOBAL_ACTION_BACK once Recents/Browser transition is underway — Back inside Brave/Chrome closes the PR Social modal!
+      bringBrowserToFront(state.preferredBrowserPackage)
+      returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+    }
+    lastActionTimeMs = System.currentTimeMillis()
+  }
+
+  private suspend fun handleRecentsReturnTick(
+    state: AutomationState,
+    activePkg: String,
+    screenW: Int,
+    screenH: Int,
+    perf: PerformanceProfile,
+    workDispatcher: kotlinx.coroutines.CoroutineDispatcher,
+  ) {
+    recentsSwitchAttempts++
+    val candidateSnapshots = mutableListOf<UiNodeSnapshot>()
+    val candidateRawNodes = mutableMapOf<Int, AccessibilityNodeInfo>()
+
+    val primaryRoot = rootInActiveWindow ?: findTargetWindowRoot(includeSystemUi = true)
+    if (primaryRoot != null) {
+      val captured = captureTree(primaryRoot, enhancedCompatibility = true)
+      candidateSnapshots.addAll(captured.snapshots)
+      candidateRawNodes.putAll(captured.rawNodes)
+    }
+
+    // Also inspect all visible launcher/system windows if primary root didn't yield the browser card
+    var treeCard =
+      NodeCalibrator.findBrowserInRecents(
+        nodes = candidateSnapshots,
+        preferredBrowserPackage = state.preferredBrowserPackage,
+        screenWidth = screenW,
+        screenHeight = screenH,
+      )
+
+    if (treeCard == null) {
+      val extraRoots =
+        runCatching {
+          windows
+            ?.mapNotNull { runCatching { it.root }.getOrNull() }
+            ?.filter {
+              val p = runCatching { it.packageName?.toString() }.getOrNull()
+              it != primaryRoot && p != packageName
+            }
+            .orEmpty()
+        }.getOrDefault(emptyList())
+      for (winRoot in extraRoots) {
+        val extraCaptured = captureTree(winRoot, enhancedCompatibility = true)
+        val match =
+          NodeCalibrator.findBrowserInRecents(
+            nodes = extraCaptured.snapshots,
+            preferredBrowserPackage = state.preferredBrowserPackage,
+            screenWidth = screenW,
+            screenHeight = screenH,
+          )
+        if (match != null) {
+          treeCard = match
+          candidateRawNodes.putAll(extraCaptured.rawNodes)
+          break
+        }
+      }
+    }
+
+    val now = System.currentTimeMillis()
+    val chosenDecision =
+      if (treeCard != null) {
+        treeCard
+      } else if (
+        state.effectiveOcrEnabled &&
+          Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+          (now - lastScreenshotTimeMs >= ocrRecognizer.effectiveCooldownMs(minOf(550L, perf.ocrThrottleMs)))
+      ) {
+        lastScreenshotTimeMs = now
+        withTimeoutOrNull(3_000L) {
+          withContext(workDispatcher) {
+            ocrRecognizer.captureAndAnalyze(
+              service = this@TaskPilotAccessibilityService,
+              packageName = activePkg,
+              screenWidth = screenW,
+              screenHeight = screenH,
+              hasFollowedCurrentTask = true,
+              isReturningViaRecents = true,
+              preferredBrowserPackage = state.preferredBrowserPackage,
+              pixelScanStridePx = perf.pixelScanStridePx,
+              ignoreOverlayRect = overlay?.getOverlayBounds(),
+              expectedStage = TaskEventStage.RETURN_TO_BROWSER,
+            )?.decision as? ScreenDecision.TapRecentsBrowserCard
+          }
+        }
+      } else {
+        null
+      }
+
+    if (chosenDecision != null) {
+      performCalibratedClick(
+        rawNodes = candidateRawNodes,
+        snapshot = chosenDecision.node,
+        tapX = chosenDecision.tapX,
+        tapY = chosenDecision.tapY,
+        screenW = screenW,
+        screenH = screenH,
+      )
+      returningViaRecentsUntilMs = 0L
+      recentsSwitchAttempts = 0
+      val clickedAt = System.currentTimeMillis()
+      returnBrowserSettlingUntilMs = clickedAt + maxOf(420L, perf.returnSettlementMs * 2L)
+      lastDecisionKind = "recents"
+      lastActionTimeMs = clickedAt
+      AutomationCoordinator.log(
+        LogLevel.INFO,
+        "→ Retour sur ${chosenDecision.browserName}",
+      )
+      return
+    }
+
+    if (recentsSwitchAttempts >= 2) {
+      returningViaRecentsUntilMs = 0L
+      recentsSwitchAttempts = 0
+      val clickedAt = System.currentTimeMillis()
+      returnBrowserSettlingUntilMs = clickedAt + maxOf(420L, perf.returnSettlementMs * 2L)
+      AutomationCoordinator.log(
+        LogLevel.INFO,
+        "Bascule directe vers ${AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)}.",
+      )
+      bringBrowserToFront(state.preferredBrowserPackage)
+      lastDecisionKind = "recents"
+      lastActionTimeMs = clickedAt
+    }
+  }
+
+  private fun openRecents3Button(): Boolean {
+    if (performGlobalAction(GLOBAL_ACTION_RECENTS)) return true
+    return clickSystemNavButton(listOf("recent_apps", "recents", "récents", "aperçu"))
+  }
+
+  private fun performBack3Button(): Boolean {
+    if (performGlobalAction(GLOBAL_ACTION_BACK)) return true
+    return clickSystemNavButton(listOf("back", "retour"))
+  }
+
+  private fun clickSystemNavButton(keywords: List<String>): Boolean {
+    val sysWindow =
+      runCatching {
+        windows?.firstOrNull { win ->
+          runCatching { win.root?.packageName?.toString() == "com.android.systemui" }.getOrDefault(false)
+        }?.root
+      }.getOrNull() ?: return false
+
+    val captured = captureTree(sysWindow, enhancedCompatibility = true)
+    val navBtn =
+      captured.snapshots.firstOrNull { node ->
+        val id = node.viewIdResourceName?.lowercase().orEmpty()
+        val desc = NodeCalibrator.normalize(node.contentDescription)
+        val txt = NodeCalibrator.normalize(node.text)
+        keywords.any { kw -> id.contains(kw) || desc.contains(kw) || txt.contains(kw) } &&
+          node.isVisibleToUser &&
+          node.bounds.isValid()
+      } ?: return false
+
+    val raw = captured.rawNodes[navBtn.id]
+    if (runCatching { raw?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true }.getOrDefault(false)) {
+      return true
+    }
+    val (w, h) = getRealScreenDimensions()
+    return dispatchTap(navBtn.bounds.centerX, navBtn.bounds.centerY, w, h)
+  }
+
+  private fun isOnPrSocialBrowserPage(
+    snapshots: List<UiNodeSnapshot>,
+    screenH: Int,
+  ): Boolean {
+    if (NodeCalibrator.hasPrSocialModalMarkers(snapshots)) return true
+    val hasIgUrlBar =
+      snapshots.any {
+        val id = it.viewIdResourceName.orEmpty().lowercase()
+        val l = NodeCalibrator.normalize(it.text ?: it.contentDescription)
+        (id.endsWith("url_bar") || id.endsWith("omnibox_text_input") || id.endsWith("location_bar")) &&
+          (l.contains("instagram.com") || l.contains("ig.me"))
+      }
+    if (hasIgUrlBar) return false
+    if (NodeCalibrator.hasInstagramProfileStructure(snapshots, screenH)) return false
+    return snapshots.any {
+      val l = NodeCalibrator.normalize(it.text ?: it.contentDescription)
+      l.contains("pr.social") ||
+        l.contains(".social/tasks") ||
+        (l.contains("abonnement sur instagram") && it.bounds.top < (screenH * 0.85f).toInt()) ||
+        l.contains("j'aime sur instagram") ||
+        l.contains("j’aime sur instagram") ||
+        l.contains("les mieux payées") ||
+        l.contains("les mieux payees") ||
+        l.contains("mes tâches") ||
+        l.contains("mes taches") ||
+        l.contains("portefeuille") ||
+        l.contains("associer un compte") ||
+        l.contains("autres réseaux") ||
+        l.contains("autres reseaux") ||
+        l.contains("aucune tâche disponible") ||
+        l.contains("aucune tache disponible") ||
+        l.contains("tâche en cours") ||
+        l.contains("tache en cours")
+    }
+  }
+
+  private fun isOnInstagramBrowserScreen(
+    snapshots: List<UiNodeSnapshot>,
+    screenH: Int,
+  ): Boolean {
+    if (isOnPrSocialBrowserPage(snapshots, screenH)) return false
+    return snapshots.any {
+      (it.bounds.top < (screenH * 0.18f).toInt() || it.bounds.bottom > (screenH * 0.85f).toInt()) &&
+        (it.text?.contains("instagram.com", ignoreCase = true) == true ||
+          it.text?.contains("ig.me", ignoreCase = true) == true)
+    }
+  }
+
+  private fun findTargetWindowRoot(includeSystemUi: Boolean = false): AccessibilityNodeInfo? {
+    val candidates = mutableListOf<Pair<AccessibilityNodeInfo, Int>>()
+    val winBounds = Rect()
+
+    fun packageAllowed(root: AccessibilityNodeInfo?): String? {
+      val pkg = runCatching { root?.packageName?.toString() }.getOrNull().orEmpty()
+      if (pkg.isBlank() || pkg == packageName ||
+        pkg.contains("inputmethod", ignoreCase = true) ||
+        pkg.contains("gboard", ignoreCase = true) ||
+        (!includeSystemUi && pkg == "com.android.systemui")
+      ) return null
+      return pkg
+    }
+
+    fun scoreRoot(root: AccessibilityNodeInfo, pkg: String, active: Boolean, appWindow: Boolean): Int {
+      runCatching { root.refresh() }
+      var score = 0
+      if (active) score += 18
+      if (appWindow) score += 8
+      if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) score += 16
+      if (pkg in AutomationConfig.INSTAGRAM_PACKAGES) score += 14
+      val rootChildren = runCatching { root.childCount }.getOrDefault(0)
+      score += minOf(rootChildren, 8)
+      // Score the actual accessible content, not only the browser's active toolbar window.
+      val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+      queue.add(root to 0)
+      var visited = 0
+      var textNodes = 0
+      var webViewNodes = 0
+      var taskPageSignals = 0
+      while (queue.isNotEmpty() && visited < 420) {
+        val (node, depth) = queue.removeFirst()
+        visited++
+        runCatching {
+          val text = node.text?.toString().orEmpty()
+          val description = node.contentDescription?.toString().orEmpty()
+          if (text.isNotBlank() || description.isNotBlank()) textNodes++
+          val visibleCopy = "$text $description".lowercase()
+          if (listOf("pr.social", "commencer", "tâches", "tasks", "s'abonner", "suivre", "suivi(e)", "vérifier").any { visibleCopy.contains(it) }) {
+            taskPageSignals++
+          }
+          if (node.className?.toString()?.contains("WebView", ignoreCase = true) == true) webViewNodes++
+          if (depth < 14) {
+            for (i in 0 until node.childCount) {
+              node.getChild(i)?.let { queue.add(it to depth + 1) }
+            }
+          }
+        }
+      }
+      score += minOf(textNodes, 30) * 2
+      score += minOf(webViewNodes, 3) * 10
+      score += minOf(taskPageSignals, 8) * 18
+      return score
+    }
+
+    // rootInActiveWindow can be just the browser chrome/address bar. Keep it as a
+    // candidate, but compare it with every retrievable application window.
+    val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
+    packageAllowed(activeRoot)?.let { pkg ->
+      candidates.add(activeRoot!! to scoreRoot(activeRoot, pkg, active = true, appWindow = true))
+    }
+
+    val allWindows = runCatching { windows }.getOrNull().orEmpty()
+    for (win in allWindows) {
+      val root = runCatching { win.root }.getOrNull() ?: continue
+      val pkg = packageAllowed(root) ?: continue
+      val hasUsableBounds = runCatching {
+        win.getBoundsInScreen(winBounds)
+        !winBounds.isEmpty && winBounds.width() > 50 && winBounds.height() > 50
+      }.getOrDefault(true)
+      if (!hasUsableBounds) continue
+      val appWindow = win.type == AccessibilityWindowInfo.TYPE_APPLICATION
+      candidates.add(root to scoreRoot(root, pkg, win.isActive, appWindow))
+    }
+
+    return candidates.maxByOrNull { it.second }?.first
+  }
+
+  private fun checkCycleLimitReached() {
+    val current = AutomationCoordinator.state.value
+    if (current.currentCycleLoops >= current.maxLoopsPerCycle) {
+      AutomationCoordinator.beginCooldownCycle()
+    }
+  }
+
+  private fun launchBrowserToTasksUrl() {
+    val now = System.currentTimeMillis()
+    lastUrlNavigateTimeMs = now
+    unexpectedWindowSinceMs = 0L
+    nextTaskSettlingUntilMs = maxOf(nextTaskSettlingUntilMs, now + 1_400L)
+    AutomationCoordinator.updatePhase(AutomationPhase.OPENING_CHROME)
+    val preferred = AutomationCoordinator.state.value.preferredBrowserPackage
+    val targetPkg = resolveInstalledBrowserPackage(preferred)
+    val browserName = AutomationConfig.displayNameForPackage(targetPkg ?: preferred)
+    AutomationCoordinator.log(LogLevel.INFO, "Ouverture de $browserName → pr.social/tasks")
+
+    val intent =
+      Intent(Intent.ACTION_VIEW, Uri.parse(AutomationConfig.TARGET_TASKS_URL)).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        putExtra(Browser.EXTRA_APPLICATION_ID, packageName)
+        if (targetPkg != null) {
+          setPackage(targetPkg)
+        }
+      }
+    runCatching { startActivity(intent) }
+      .onFailure {
+        val fallback =
+          Intent(Intent.ACTION_VIEW, Uri.parse(AutomationConfig.TARGET_TASKS_URL)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(Browser.EXTRA_APPLICATION_ID, packageName)
+          }
+        runCatching { startActivity(fallback) }
+      }
+  }
+
+  private fun bringBrowserToFront(preferred: String) {
+    val targetPkg = resolveInstalledBrowserPackage(preferred) ?: return
+    val launchIntent =
+      packageManager.getLaunchIntentForPackage(targetPkg)?.apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+      }
+    if (launchIntent != null) {
+      runCatching { startActivity(launchIntent) }
+    }
+  }
+
+  private fun resolveInstalledBrowserPackage(preferred: String): String? {
+    return AutomationConfig.resolveBrowserPackage(applicationContext, preferred)
+  }
+
+  private fun performCalibratedClick(
+    rawNodes: Map<Int, AccessibilityNodeInfo>,
+    snapshot: UiNodeSnapshot,
+    tapX: Int,
+    tapY: Int,
+    screenW: Int,
+    screenH: Int,
+    allowDodgeRight: Boolean = true,
+  ): Boolean {
+    if (screenW <= 0 || screenH <= 0 || tapX <= 0 || tapX >= screenW || tapY <= 0 || tapY >= screenH) {
+      return false
+    }
+    // Safety guard: dodge HUD horizontally on wide buttons, or fall back to direct ACTION_CLICK underneath HUD
+    var safeX = tapX
+    val hudBounds = overlay?.getOverlayBounds()
+    if (hudBounds != null && hudBounds.contains(safeX, tapY)) {
+      val b = snapshot.bounds
+      val candidateLeft = (b.left + (b.width * 0.18f).toInt()).coerceIn((screenW * 0.05f).toInt(), (screenW * 0.95f).toInt())
+      val candidateRight = (b.right - (b.width * 0.18f).toInt()).coerceIn((screenW * 0.05f).toInt(), (screenW * 0.95f).toInt())
+      safeX =
+        when {
+          b.isValid() && !hudBounds.contains(candidateLeft, tapY) -> candidateLeft
+          allowDodgeRight && b.isValid() && !hudBounds.contains(candidateRight, tapY) -> candidateRight
+          else -> {
+            val rawClickWorked = performRawNodeClick(rawNodes[snapshot.id])
+            if (!rawClickWorked) {
+              overlay?.nudgeAwayFromTargetY(tapY, screenH)
+              AutomationCoordinator.log(
+                LogLevel.INFO,
+                "↺ Déplacement auto du panneau OSD hors du bouton",
+              )
+            }
+            return rawClickWorked
+          }
+        }
+    }
+
+    // Prefer the semantic accessibility click. dispatchGesture() returning true only
+    // means Android accepted the gesture for dispatch, not that the target activated.
+    if (performRawNodeClick(rawNodes[snapshot.id])) return true
+    return dispatchTap(safeX, tapY, screenW, screenH)
+  }
+
+  private fun performRawNodeClick(rawNode: AccessibilityNodeInfo?): Boolean {
+    var clickableTarget: AccessibilityNodeInfo? = rawNode ?: return false
+    var hops = 0
+    while (clickableTarget != null && !clickableTarget.isClickable && hops < 4) {
+      clickableTarget = runCatching { clickableTarget.parent }.getOrNull()
+      hops++
+    }
+    return runCatching {
+      clickableTarget?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+    }.getOrDefault(false)
+  }
+
+  private fun dispatchTap(x: Int, y: Int, screenW: Int, screenH: Int): Boolean {
+    val curState = AutomationCoordinator.state.value
+    val humanMode = curState.humanModeEnabled
+    val perf = curState.performanceProfile
+    val maxJitterX = (screenW * 0.005f).toInt().coerceIn(2, 7)
+    val maxJitterY = (screenH * 0.0022f).toInt().coerceIn(1, 4)
+    val jitterX = if (humanMode) Random.nextInt(-maxJitterX, maxJitterX + 1) else 0
+    val jitterY = if (humanMode) Random.nextInt(-maxJitterY, maxJitterY + 1) else 0
+    val clampedX = (x + jitterX).coerceIn(2, (screenW - 2).coerceAtLeast(2))
+    val maxSafeBottomY = (screenH * 0.978f).toInt().coerceAtLeast(2)
+    val clampedY = (y + jitterY).coerceIn(2, maxSafeBottomY)
+    val path = Path().apply { moveTo(clampedX.toFloat(), clampedY.toFloat()) }
+    val stroke =
+      GestureDescription.StrokeDescription(
+        path,
+        0L,
+        perf.tapGestureDurationMs,
+      )
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    val callback =
+      object : AccessibilityService.GestureResultCallback() {
+        override fun onCancelled(gestureDescription: GestureDescription?) {
+          lastActionTimeMs = 0L
+          lastDecisionKind = null
+        }
+      }
+    return runCatching { dispatchGesture(gesture, callback, null) }.getOrDefault(false)
+  }
+
+  private fun performSwipeUp(screenW: Int, screenH: Int) {
+    val path =
+      Path().apply {
+        moveTo(screenW * 0.5f, screenH * 0.68f)
+        lineTo(screenW * 0.5f, screenH * 0.34f)
+      }
+    val stroke = GestureDescription.StrokeDescription(path, 0L, 260L)
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    runCatching { dispatchGesture(gesture, null, null) }
+  }
+
+  private fun performSwipeDown(screenW: Int, screenH: Int) {
+    val path =
+      Path().apply {
+        moveTo(screenW * 0.5f, screenH * 0.34f)
+        lineTo(screenW * 0.5f, screenH * 0.70f)
+      }
+    val stroke = GestureDescription.StrokeDescription(path, 0L, 260L)
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    runCatching { dispatchGesture(gesture, null, null) }
+  }
+
+  private data class CapturedTree(
+    val snapshots: List<UiNodeSnapshot>,
+    val rawNodes: Map<Int, AccessibilityNodeInfo>,
+  )
+
+  private fun captureTree(
+    root: AccessibilityNodeInfo,
+    screenHeight: Int = 0,
+    enhancedCompatibility: Boolean = false,
+  ): CapturedTree {
+    // Always refresh the root snapshot so Chromium/Brave WebViews expose freshly rendered DOM subtrees even when native toolbars exist
+    runCatching { root.refresh() }
+    val snapshots = mutableListOf<UiNodeSnapshot>()
+    val rawMap = mutableMapOf<Int, AccessibilityNodeInfo>()
+    var counter = 0
+    val maxDepthVisibilityBypass = 48
+    val maxNodes = 5_500
+
+    fun traverse(node: AccessibilityNodeInfo, parentId: Int?, depth: Int) {
+      if (counter >= maxNodes) return
+      val rect = Rect()
+      val readOk =
+        runCatching {
+          node.getBoundsInScreen(rect)
+          val visible = node.isVisibleToUser
+          val farOffscreen =
+            screenHeight > 0 &&
+              (rect.bottom < -250 || rect.top > screenHeight + 250)
+          if (!visible && (depth > maxDepthVisibilityBypass || farOffscreen)) return@runCatching false
+
+          val clsName = node.className?.toString()
+          val initialChildCount = node.childCount
+          if (
+            initialChildCount == 0 &&
+              depth in 1..14 &&
+              (clsName?.contains("WebView", ignoreCase = true) == true ||
+                (rect.width() > 300 && rect.height() > 300))
+          ) {
+            runCatching {
+              node.refresh()
+              node.getBoundsInScreen(rect)
+            }
+          }
+
+          val primaryText = node.text?.toString()
+          val descFallback =
+            node.contentDescription?.toString()
+              ?: if (enhancedCompatibility && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                node.hintText?.toString()
+                  ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) node.paneTitle?.toString() else null
+              } else {
+                null
+              }
+
+          val id = counter++
+          snapshots.add(
+            UiNodeSnapshot(
+              id = id,
+              parentId = parentId,
+              viewIdResourceName = node.viewIdResourceName,
+              className = clsName,
+              text = primaryText,
+              contentDescription = descFallback,
+              bounds = NodeBounds(rect.left, rect.top, rect.right, rect.bottom),
+              isClickable = node.isClickable,
+              isVisibleToUser = node.isVisibleToUser,
+              isEnabled = node.isEnabled,
+              depth = depth,
+            ),
+          )
+          rawMap[id] = node
+          val childCount = node.childCount
+          for (i in 0 until childCount) {
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            traverse(child, id, depth + 1)
+          }
+          true
+        }.getOrDefault(false)
+      if (!readOk) return
+    }
+
+    traverse(root, null, 0)
+    return CapturedTree(snapshots, rawMap)
+  }
+}
+}treeTextCount, arbre=${'
+        if (lastStartTapTimeMs > 0L) {
+          val ocrShowsGreyOrStep4 =
+            ocrDecision is ScreenDecision.TapProfileLink ||
+              (ocrDecision is ScreenDecision.WaitingForScreen &&
+                (ocrDecision.reason.contains("gris", ignoreCase = true) ||
+                  ocrDecision.reason.contains("Attente du lien profil Instagram", ignoreCase = true)))
+          if (ocrShowsGreyOrStep4) {
+            hasConfirmedStartGreyOrStep4 = true
+          }
+        }
+        if (ocrDecision is ScreenDecision.TapFollowButton && !isOnPrSocial) {
+          hasEnteredInstagramForTask = true
+          if (firstEnteredInstagramMs == 0L) {
+            firstEnteredInstagramMs = System.currentTimeMillis()
+          }
+        }
+        val blockPrematureOcrFollowVerified =
+          ocrDecision is ScreenDecision.FollowVerified &&
+            (isOnPrSocial ||
+              (treeDecision is ScreenDecision.TapFollowButton && lastFollowTapTimeMs == 0L) ||
+              (lastLinkTapTimeMs == 0L && pkg !in AutomationConfig.INSTAGRAM_PACKAGES && !isBrowserOnIg))
+        val ocrBlocksStaleStart =
+          treeDecision is ScreenDecision.TapStartTask &&
+            ocrDecision is ScreenDecision.WaitingForScreen &&
+            (ocrDecision.reason.contains("gris", ignoreCase = true) ||
+              ocrDecision.reason.contains("rebours", ignoreCase = true) ||
+              ocrDecision.reason.contains("Transition", ignoreCase = true))
+        val treeBlocksStaleStart =
+          ocrDecision is ScreenDecision.TapStartTask &&
+            (treeDecision is ScreenDecision.TapProfileLink ||
+              NodeCalibrator.hasActiveStep4Markers(captured.snapshots) ||
+              (treeDecision is ScreenDecision.WaitingForScreen &&
+                (treeDecision.reason.contains("gris", ignoreCase = true) ||
+                  treeDecision.reason.contains("rebours", ignoreCase = true))))
+        val ocrBlocksStaleVerify =
+          treeDecision is ScreenDecision.TapVerifySubscription &&
+            ocrDecision is ScreenDecision.WaitingForScreen &&
+            ocrDecision.reason.contains("gris", ignoreCase = true)
+        val treeBlocksStaleVerify =
+          ocrDecision is ScreenDecision.TapVerifySubscription &&
+            treeDecision is ScreenDecision.WaitingForScreen &&
+            treeDecision.reason.contains("gris", ignoreCase = true)
+        val ocrBlocksStaleSelect =
+          treeDecision is ScreenDecision.TapSubscriptionTask &&
+            ocrDecision is ScreenDecision.WaitingForScreen &&
+            (ocrDecision.reason.contains("Tâche en cours", ignoreCase = true) ||
+              ocrDecision.reason.contains("gris", ignoreCase = true) ||
+              ocrDecision.reason.contains("rebours", ignoreCase = true) ||
+              ocrDecision.reason.contains("Transition", ignoreCase = true))
+        val treeActiveBanner =
+          NodeCalibrator.inspectActiveTaskBanner(captured.snapshots, screenH)
+        val treeBlocksStaleSelect =
+          ocrDecision is ScreenDecision.TapSubscriptionTask &&
+            ((treeActiveBanner.hasBanner && !treeActiveBanner.isNonInstagram) ||
+              treeDecision is ScreenDecision.TapResumeActiveTask ||
+              (treeDecision is ScreenDecision.WaitingForScreen &&
+                treeDecision.reason.contains("Tâche en cours", ignoreCase = true)))
+        when {
+          blockPrematureOcrFollowVerified -> {
+            finalDecision = treeDecision
+          }
+          ocrBlocksStaleStart -> {
+            finalDecision = ocrDecision
+          }
+          treeBlocksStaleStart -> {
+            finalDecision = treeDecision
+          }
+          ocrBlocksStaleVerify -> {
+            finalDecision = ocrDecision
+          }
+          treeBlocksStaleVerify -> {
+            finalDecision = treeDecision
+          }
+          ocrBlocksStaleSelect -> {
+            finalDecision = ocrDecision
+          }
+          treeBlocksStaleSelect -> {
+            finalDecision = treeDecision
+          }
+          isHighSpecificityDecision(ocrDecision) -> {
+            finalDecision =
+              when {
+                ocrDecision is ScreenDecision.TapStartTask &&
+                  treeDecision is ScreenDecision.TapStartTask ->
+                  ocrDecision.copy(
+                    targetHandle = treeDecision.targetHandle ?: ocrDecision.targetHandle,
+                    rewardUsd = treeDecision.rewardUsd ?: ocrDecision.rewardUsd,
+                  )
+                ocrDecision is ScreenDecision.TapProfileLink &&
+                  treeDecision is ScreenDecision.TapProfileLink ->
+                  ocrDecision.copy(
+                    targetHandle = treeDecision.targetHandle ?: ocrDecision.targetHandle,
+                    rewardUsd = treeDecision.rewardUsd ?: ocrDecision.rewardUsd,
+                  )
+                ocrDecision is ScreenDecision.WaitAndTapNextTask &&
+                  treeDecision is ScreenDecision.WaitAndTapNextTask ->
+                  ocrDecision.copy(
+                    isConfirmedVerification =
+                      ocrDecision.isConfirmedVerification || treeDecision.isConfirmedVerification,
+                  )
+                ocrDecision is ScreenDecision.TapVerifySubscription &&
+                  treeDecision is ScreenDecision.TapVerifySubscription ->
+                  ocrDecision.copy(
+                    isTooFastRetry = ocrDecision.isTooFastRetry || treeDecision.isTooFastRetry,
+                  )
+                else -> ocrDecision
+              }
+          }
+          isHighSpecificityDecision(treeDecision) -> {
+            finalDecision = treeDecision
+          }
+          treeDecision is ScreenDecision.WaitingForScreen &&
+            !(isBrowserOnIg && ocrDecision is ScreenDecision.NavigateToTasksUrl) -> {
+            finalDecision = ocrDecision
+          }
+          ocrDecision is ScreenDecision.TapResumeActiveTask -> {
+            finalDecision = ocrDecision
+          }
+          ocrDecision is ScreenDecision.TapSubscriptionTask -> {
+            finalDecision = ocrDecision
+          }
+        }
+      }
+    }
+
+    // Startup sync: lock onto the real on-screen event on first concrete detection after Start/Resume
+    if (!initialStageSynced) {
+      when {
+        pkg in AutomationConfig.INSTAGRAM_PACKAGES || isBrowserOnIg -> {
+          currentEventStage = TaskEventStage.FOLLOW_PROFILE
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapVerifySubscription -> {
+          currentEventStage = TaskEventStage.VERIFY_SUBSCRIPTION
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.WaitAndTapNextTask -> {
+          currentEventStage = TaskEventStage.POST_VERIFY_AND_NEXT
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapProfileLink -> {
+          currentEventStage = TaskEventStage.OPEN_PROFILE_LINK
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapStartTask ||
+          (finalDecision is ScreenDecision.WaitingForScreen &&
+            (finalDecision.reason.contains("gris", ignoreCase = true) ||
+              finalDecision.reason.contains("rebours", ignoreCase = true))) -> {
+          currentEventStage = TaskEventStage.START_TASK
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapResumeActiveTask -> {
+          currentEventStage = TaskEventStage.SELECT_TASK
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapSubscriptionTask -> {
+          currentEventStage = TaskEventStage.SELECT_TASK
+          initialStageSynced = true
+        }
+      }
+    } else {
+      // Closed-gate pre-action promotions (only forward along the pipeline)
+      when {
+        currentEventStage == TaskEventStage.SELECT_TASK &&
+          finalDecision is ScreenDecision.TapStartTask ->
+          advanceEventStage(TaskEventStage.START_TASK)
+        currentEventStage == TaskEventStage.SELECT_TASK &&
+          finalDecision is ScreenDecision.TapProfileLink ->
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+        currentEventStage == TaskEventStage.START_TASK &&
+          finalDecision is ScreenDecision.TapProfileLink ->
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+        currentEventStage == TaskEventStage.OPEN_PROFILE_LINK &&
+          (finalDecision is ScreenDecision.TapFollowButton || finalDecision is ScreenDecision.FollowVerified) ->
+          advanceEventStage(TaskEventStage.FOLLOW_PROFILE)
+        currentEventStage == TaskEventStage.VERIFY_SUBSCRIPTION &&
+          finalDecision is ScreenDecision.WaitAndTapNextTask ->
+          advanceEventStage(TaskEventStage.POST_VERIFY_AND_NEXT)
+        currentEventStage == TaskEventStage.POST_VERIFY_AND_NEXT &&
+          finalDecision is ScreenDecision.TapVerifySubscription ->
+          advanceEventStage(TaskEventStage.VERIFY_SUBSCRIPTION)
+      }
+    }
+
+    val decisionReadyNs = System.nanoTime()
+    val currentKind = decisionKindKey(finalDecision)
+    val isActionable = finalDecision !is ScreenDecision.WaitingForScreen
+    if (isActionable && currentKind == lastDecisionKind) {
+      val baseSameCooldown =
+        when (currentKind) {
+          "start" -> maxOf(1_500L, perf.sameActionDebounceMs)
+          "verify" -> maxOf(2_600L, perf.sameActionDebounceMs)
+          "sub", "resume", "wait_next", "skip_next" -> maxOf(1_400L, perf.sameActionDebounceMs)
+          "keep", "dismiss", "cancel_unfollow", "dismiss_ig_popup", "dismiss_browser_banner", "ig_unavailable" -> maxOf(1_200L, perf.sameActionDebounceMs)
+          else -> perf.sameActionDebounceMs
+        }
+      val sameCooldown =
+        baseSameCooldown +
+          if (state.humanModeEnabled) nextActionJitterMs else 0L
+      if (System.currentTimeMillis() - lastActionTimeMs < sameCooldown) {
+        return
+      }
+    }
+
+    fun executeActionClick(
+      snapshot: UiNodeSnapshot,
+      tapX: Int,
+      tapY: Int,
+      rawNodes: Map<Int, AccessibilityNodeInfo> = captured.rawNodes,
+      allowDodgeRight: Boolean = true,
+    ): Boolean {
+      val tapped =
+        performCalibratedClick(
+          rawNodes = rawNodes,
+          snapshot = snapshot,
+          tapX = tapX,
+          tapY = tapY,
+          screenW = screenW,
+          screenH = screenH,
+          allowDodgeRight = allowDodgeRight,
+        )
+      if (tapped) {
+        lastStageProgressMs = System.currentTimeMillis()
+        val latencyMs = ((System.nanoTime() - decisionReadyNs) / 1_000_000L).coerceAtLeast(1L)
+        AutomationCoordinator.updateReactionLatency(latencyMs)
+      }
+      return tapped
+    }
+
+    if (now < confirmingBrokenTaskCancellationUntilMs && isOnPrSocial && pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+      val confirmCancelBtn = NodeCalibrator.findConfirmCancelTaskButton(captured.snapshots, screenW, screenH)
+      if (confirmCancelBtn != null) {
+        val confirmed = executeActionClick(confirmCancelBtn, confirmCancelBtn.bounds.centerX, confirmCancelBtn.bounds.centerY)
+        if (confirmed) {
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 900L
+          lastDecisionKind = "skip_next"
+          lastActionTimeMs = System.currentTimeMillis()
+          AutomationCoordinator.log(LogLevel.INFO, "✓ Annulation de la tâche bloquée confirmée")
+          return
+        }
+      }
+      if (!NodeCalibrator.hasCancelConfirmationMarkers(captured.snapshots) &&
+        (confirmingBrokenTaskCancellationUntilMs - now) < 5_500L
+      ) {
+        confirmingBrokenTaskCancellationUntilMs = 0L
+      }
+    }
+
+    if (brokenLinkRecoveryPending && isOnPrSocial && pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+      val brokenBtn = NodeCalibrator.findBrokenLinkButton(captured.snapshots, screenW, screenH)
+      if (brokenBtn != null) {
+        val clickedBroken = executeActionClick(brokenBtn, brokenBtn.bounds.centerX, brokenBtn.bounds.centerY)
+        if (clickedBroken) {
+          AutomationCoordinator.recordSkippedFullTask()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 900L
+          lastDecisionKind = "skip_next"
+          lastActionTimeMs = System.currentTimeMillis()
+          AutomationCoordinator.log(LogLevel.WARNING, "⏭ Lien Instagram invalide/bloqué — signalement automatique")
+          return
+        }
+      }
+      if (sameTaskReopenCycles >= 3) {
+        val cancelBtn = NodeCalibrator.findCancelTaskButton(captured.snapshots, screenW, screenH)
+        if (cancelBtn != null) {
+          val clickedCancel = executeActionClick(cancelBtn, cancelBtn.bounds.centerX, cancelBtn.bounds.centerY)
+          if (clickedCancel) {
+            val clickedAt = System.currentTimeMillis()
+            AutomationCoordinator.recordSkippedFullTask()
+            AutomationCoordinator.setHasFollowedCurrentTask(false)
+            resetPerTaskState()
+            confirmingBrokenTaskCancellationUntilMs = clickedAt + 7_500L
+            nextTaskSettlingUntilMs = clickedAt + 700L
+            lastDecisionKind = "skip_next"
+            lastActionTimeMs = clickedAt
+            AutomationCoordinator.log(LogLevel.WARNING, "⏭ Tâche bloquée annulée — passage à la suivante")
+            return
+          }
+        }
+      }
+      val elapsedSinceRequest = now - brokenLinkRecoveryRequestedAtMs
+      if (!NodeCalibrator.hasActiveStep4Markers(captured.snapshots) && elapsedSinceRequest > 5_500L) {
+        brokenLinkRecoveryPending = false
+      }
+    }
+
+    when (finalDecision) {
+      is ScreenDecision.NavigateToTasksUrl -> {
+        if (now < awaitingInstagramUntilMs || isOnPrSocial) {
+          return
+        }
+        waitingReasonCount = 0
+        if (now - lastUrlNavigateTimeMs < 9_000L) return
+        AutomationCoordinator.updatePhase(AutomationPhase.OPENING_CHROME)
+        launchBrowserToTasksUrl()
+        lastDecisionKind = currentKind
+        lastActionTimeMs = System.currentTimeMillis()
+      }
+
+      is ScreenDecision.TapSubscriptionTask -> {
+        AutomationCoordinator.updatePhase(AutomationPhase.SELECTING_TASK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          resetPerTaskState()
+          AutomationCoordinator.clearPendingReward()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          advanceEventStage(TaskEventStage.START_TASK)
+          modalOpeningSettlingUntilMs = clickedAt + 420L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.INFO, "→ Tâche IG sélectionnée")
+        }
+      }
+
+      is ScreenDecision.TapResumeActiveTask -> {
+        AutomationCoordinator.updatePhase(AutomationPhase.SELECTING_TASK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          modalOpeningSettlingUntilMs = clickedAt + 420L
+          if (state.hasFollowedCurrentTask && hasEnteredInstagramForTask) {
+            initialStageSynced = true
+            advanceEventStage(TaskEventStage.VERIFY_SUBSCRIPTION)
+          } else {
+            // Resumed modal may open at Step 3 (Commencer) or Step 4 (Link) — sync dynamically on next frame
+            initialStageSynced = false
+            advanceEventStage(TaskEventStage.SELECT_TASK)
+          }
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.INFO, "→ Reprise « Tâche en cours » (Continuer)")
+        }
+      }
+
+      is ScreenDecision.TapStartTask -> {
+        if (lastStartTapTimeMs > 0L) {
+          val sinceStartMs = now - lastStartTapTimeMs
+          if (NodeCalibrator.hasActiveStep4Markers(captured.snapshots)) {
+            hasConfirmedStartGreyOrStep4 = true
+            AutomationCoordinator.updateTelemetry("Tâche en cours — attente du lien www.instagram.com…")
+            return
+          }
+          if (hasConfirmedStartGreyOrStep4 && sinceStartMs < 15_000L) {
+            AutomationCoordinator.updateTelemetry("« Commencer » cliqué/gris — attente du lien www.instagram.com…")
+            return
+          }
+          if (sinceStartMs < 6_500L) {
+            AutomationCoordinator.updateTelemetry("Attente validation « Commencer » (${(sinceStartMs / 1_000L) + 1}s)…")
+            return
+          }
+        }
+        AutomationCoordinator.updatePhase(AutomationPhase.STARTING_TASK, finalDecision.targetHandle)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          resetPerTaskState()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          AutomationCoordinator.setPendingRewardUsd(finalDecision.rewardUsd, resetPrevious = true)
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          advanceEventStage(TaskEventStage.START_TASK)
+          lastStartTapTimeMs = clickedAt
+          awaitingProfileLinkAfterStart = true
+          hasConfirmedStartGreyOrStep4 = false
+          CalibrationCache.recordStart(finalDecision.tapX, finalDecision.tapY)
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          val handleInfo = finalDecision.targetHandle?.let { " $it" }.orEmpty()
+          val rewardInfo = finalDecision.rewardUsd?.let { String.format(java.util.Locale.US, " ($%.4f)", it) }.orEmpty()
+          AutomationCoordinator.log(LogLevel.INFO, "→ Clic « Commencer »$handleInfo$rewardInfo")
+        }
+      }
+
+      is ScreenDecision.TapProfileLink -> {
+        waitingReasonCount = 0
+        followReturnAttempts = 0
+        val minLinkWait =
+          if (!hasLeftBrowserAfterLinkTap && lastLinkTapTimeMs > 0L) {
+            maxOf(4_500L, perf.sameActionDebounceMs * 6L)
+          } else {
+            maxOf(2_400L, perf.sameActionDebounceMs * 4L)
+          }
+        if (now - lastLinkTapTimeMs < minLinkWait) return
+        val taskKey = finalDecision.targetHandle ?: state.activeTargetHandle ?: "${finalDecision.tapY}"
+        if (lastTargetTaskKey != taskKey) {
+          sameTaskReopenCycles = 0
+          lastTargetTaskKey = taskKey
+        }
+        AutomationCoordinator.setPendingRewardUsd(finalDecision.rewardUsd, resetPrevious = false)
+        AutomationCoordinator.updatePhase(
+          AutomationPhase.OPENING_PROFILE_LINK,
+          finalDecision.targetHandle ?: state.activeTargetHandle,
+        )
+        val tapped =
+          executeActionClick(
+            snapshot = finalDecision.node,
+            tapX = finalDecision.tapX,
+            tapY = finalDecision.tapY,
+            allowDodgeRight = false,
+          )
+        if (tapped) {
+          CalibrationCache.recordProfileLink(finalDecision.tapX, finalDecision.tapY)
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          hasLeftBrowserAfterLinkTap = false
+          awaitingProfileLinkAfterStart = false
+          hasConfirmedStartGreyOrStep4 = true
+          lastLinkTapTimeMs = clickedAt
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          awaitingInstagramUntilMs = clickedAt + 12_000L
+          val handleInfo = (finalDecision.targetHandle ?: state.activeTargetHandle)?.let { " $it" }.orEmpty()
+          AutomationCoordinator.log(LogLevel.INFO, "→ Ouverture du profil$handleInfo")
+        }
+      }
+
+      is ScreenDecision.TapOpenInInstagramPrompt -> {
+        waitingReasonCount = 0
+        val minPromptWait = maxOf(900L, perf.sameActionDebounceMs * 2L)
+        if (now - lastPromptTapTimeMs < minPromptWait) return
+        AutomationCoordinator.updatePhase(AutomationPhase.OPENING_PROFILE_LINK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          lastPromptTapTimeMs = clickedAt
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          awaitingInstagramUntilMs = clickedAt + 12_000L
+          AutomationCoordinator.log(LogLevel.INFO, "→ Ouverture dans ${finalDecision.promptLabel}")
+        }
+      }
+
+      is ScreenDecision.TapFollowButton -> {
+        waitingReasonCount = 0
+        awaitingInstagramUntilMs = 0L
+        hasLeftBrowserAfterLinkTap = true
+        hasEnteredInstagramForTask = true
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
+        awaitingProfileLinkAfterStart = false
+        preFollowedConfirmStreak = 0
+
+        val elapsedInIg = now - firstEnteredInstagramMs
+        val expectedHandle = state.activeTargetHandle?.trim()?.removePrefix("@")?.lowercase()
+        val visibleHandle = NodeCalibrator.detectVisibleInstagramHandle(captured.snapshots, screenW, screenH)
+        val expectedHandleVisible =
+          expectedHandle == null ||
+            NodeCalibrator.containsExpectedInstagramHandle(captured.snapshots, expectedHandle, screenH)
+
+        // Reopen at most ONCE if an obviously stale previous profile stayed on screen; never loop endlessly (handles may have been renamed).
+        if (expectedHandle != null &&
+          !expectedHandleVisible &&
+          visibleHandle != null &&
+          visibleHandle != expectedHandle &&
+          !visibleHandle.contains(expectedHandle) &&
+          !expectedHandle.contains(visibleHandle) &&
+          followLinkReopenCount < 1
+        ) {
+          instagramProfileReadyAtMs = 0L
+          if (elapsedInIg >= 3_500L) {
+            followLinkReopenCount++
+            sameTaskReopenCycles++
+            hasEnteredInstagramForTask = false
+            firstEnteredInstagramMs = 0L
+            lastFollowTapTimeMs = 0L
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Ancien profil affiché (@$visibleHandle) — réouverture du lien…")
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            bringBrowserToFront(state.preferredBrowserPackage)
+            return
+          }
+          AutomationCoordinator.updateTelemetry("Redirection vers @$expectedHandle en cours…")
+          return
+        }
+
+        val hasProfileStructure =
+          finalDecision.node.className == "color.InstagramFollow" ||
+            NodeCalibrator.hasInstagramProfileStructure(captured.snapshots, screenH) ||
+            expectedHandleVisible ||
+            isBrowserOnIg
+
+        val looksLikeFeedScreen =
+          expectedHandle != null &&
+            !expectedHandleVisible &&
+            NodeCalibrator.looksLikeInstagramFeedScreen(captured.snapshots, screenH)
+
+        if (looksLikeFeedScreen || (!hasProfileStructure && elapsedInIg >= 5_500L)) {
+          if (followLinkReopenCount < 1) {
+            followLinkReopenCount++
+            sameTaskReopenCycles++
+            hasEnteredInstagramForTask = false
+            firstEnteredInstagramMs = 0L
+            instagramProfileReadyAtMs = 0L
+            lastFollowTapTimeMs = 0L
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Fil d'actualité / hors profil détecté — réouverture du lien…")
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            bringBrowserToFront(state.preferredBrowserPackage)
+            return
+          }
+          AutomationCoordinator.updateTelemetry("Attente du profil @$expectedHandle…")
+          return
+        }
+
+        if (!hasProfileStructure && elapsedInIg < 4_500L) {
+          instagramProfileReadyAtMs = 0L
+          AutomationCoordinator.updateTelemetry("Chargement du profil Instagram…")
+          return
+        }
+
+        if (expectedHandle != null && !expectedHandleVisible && elapsedInIg < 2_200L) {
+          AutomationCoordinator.updateTelemetry("Attente affichage de @$expectedHandle…")
+          return
+        }
+
+        if (instagramProfileReadyAtMs == 0L) {
+          instagramProfileReadyAtMs = now
+        }
+        val settleSinceReady = now - instagramProfileReadyAtMs
+        if (settleSinceReady < 480L) {
+          AutomationCoordinator.updateTelemetry("Stabilisation du profil Instagram…")
+          return
+        }
+
+        if (followTapAttempts >= 4) {
+          sameTaskReopenCycles++
+          followTapAttempts = 0
+          hasEnteredInstagramForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          lastFollowTapTimeMs = 0L
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ « Suivre » bloqué 3× — signalement lien cassé…")
+          } else {
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ « Suivre » sans réaction — réouverture du profil…")
+          }
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          return
+        }
+
+        val minFollowWait = maxOf(3_200L, perf.sameActionDebounceMs * 4L)
+        if (lastFollowTapTimeMs > 0L && now - lastFollowTapTimeMs < minFollowWait) return
+        AutomationCoordinator.updatePhase(AutomationPhase.FOLLOWING_PROFILE)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          followTapAttempts++
+          CalibrationCache.recordFollow(finalDecision.tapX, finalDecision.tapY)
+          lastFollowTapTimeMs = System.currentTimeMillis()
+          lastFollowTapY = finalDecision.tapY
+          lastDecisionKind = currentKind
+          lastActionTimeMs = lastFollowTapTimeMs
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(
+            LogLevel.INFO,
+            if (followTapAttempts > 1) "→ Nouvel essai sur « Suivre » (#$followTapAttempts)"
+            else "→ Clic sur « Suivre »",
+          )
+        }
+      }
+
+      is ScreenDecision.FollowVerified -> {
+        // Safety guard: never treat pr.social or a pre-link state as followed!
+        if ((isOnPrSocial && pkg !in AutomationConfig.INSTAGRAM_PACKAGES) ||
+          (!hasEnteredInstagramForTask && pkg !in AutomationConfig.INSTAGRAM_PACKAGES)
+        ) {
+          preFollowedConfirmStreak = 0
+          AutomationCoordinator.updateTelemetry("Attente ouverture du profil Instagram…")
+          return
+        }
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
+        val elapsedInIg = now - firstEnteredInstagramMs
+        val expectedHandle = state.activeTargetHandle?.trim()?.removePrefix("@")?.lowercase()
+        val visibleHandle = NodeCalibrator.detectVisibleInstagramHandle(captured.snapshots, screenW, screenH)
+        val expectedHandleVisible =
+          expectedHandle == null ||
+            NodeCalibrator.containsExpectedInstagramHandle(captured.snapshots, expectedHandle, screenH)
+
+        if (expectedHandle != null &&
+          !expectedHandleVisible &&
+          visibleHandle != null &&
+          visibleHandle != expectedHandle &&
+          !visibleHandle.contains(expectedHandle) &&
+          !expectedHandle.contains(visibleHandle) &&
+          followLinkReopenCount < 1
+        ) {
+          preFollowedConfirmStreak = 0
+          if (elapsedInIg >= 3_800L) {
+            followLinkReopenCount++
+            sameTaskReopenCycles++
+            hasEnteredInstagramForTask = false
+            firstEnteredInstagramMs = 0L
+            instagramProfileReadyAtMs = 0L
+            lastFollowTapTimeMs = 0L
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Profil Instagram incorrect (@$visibleHandle) — réouverture du lien…")
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            bringBrowserToFront(state.preferredBrowserPackage)
+            return
+          }
+          AutomationCoordinator.updateTelemetry("Attente redirection vers @$expectedHandle…")
+          return
+        }
+
+        // If Follow was NOT tapped by us during this task, guard against stale previous IG profile screens
+        // or premature matches before the target profile actually finishes loading.
+        if (lastFollowTapTimeMs == 0L) {
+          if (lastLinkTapTimeMs == 0L && pkg !in AutomationConfig.INSTAGRAM_PACKAGES && !isBrowserOnIg) {
+            preFollowedConfirmStreak = 0
+            AutomationCoordinator.updateTelemetry("Attente ouverture du lien Instagram…")
+            return
+          }
+          val hasProfileLoaded =
+            NodeCalibrator.hasInstagramProfileStructure(captured.snapshots, screenH) ||
+              expectedHandleVisible ||
+              isBrowserOnIg
+          if (!hasProfileLoaded && elapsedInIg < 6_000L) {
+            preFollowedConfirmStreak = 0
+            AutomationCoordinator.updateTelemetry("Chargement du profil Instagram…")
+            return
+          }
+          preFollowedConfirmStreak++
+          val elapsedSinceLink = if (lastLinkTapTimeMs > 0L) now - lastLinkTapTimeMs else elapsedInIg
+          val minIgWait = if (expectedHandle != null && !expectedHandleVisible) 4_800L else 4_200L
+          val minStreak = if (expectedHandle != null && !expectedHandleVisible) 5 else 4
+          if (preFollowedConfirmStreak < minStreak || elapsedInIg < minIgWait || elapsedSinceLink < 4_200L) {
+            val remSec = ((maxOf(minIgWait - elapsedInIg, 4_200L - elapsedSinceLink)).coerceAtLeast(0L) / 1000L) + 1L
+            AutomationCoordinator.updateTelemetry("Vérification du profil sur Instagram (${remSec}s)…")
+            return
+          }
+        }
+        waitingReasonCount = 0
+        awaitingInstagramUntilMs = 0L
+        awaitingProfileLinkAfterStart = false
+        followReturnAttempts = 0
+        AutomationCoordinator.setHasFollowedCurrentTask(true)
+        AutomationCoordinator.updatePhase(AutomationPhase.VERIFYING_FOLLOWED)
+        AutomationCoordinator.log(LogLevel.SUCCESS, "✓ Suivi confirmé (${finalDecision.matchedLabel})")
+
+        // Keep Instagram in foreground long enough after tapping Follow so the follow request completes cleanly
+        val minFollowDwell =
+          if (lastFollowTapTimeMs > 0L) {
+            val targetAt = lastFollowTapTimeMs + maxOf(1_500L, perf.postVerifyFollowDelayMs * 4L)
+            (targetAt - System.currentTimeMillis()).coerceAtLeast(perf.postVerifyFollowDelayMs)
+          } else {
+            perf.postVerifyFollowDelayMs
+          }
+        var dwellRemaining = minFollowDwell
+        while (dwellRemaining > 0L) {
+          lastTickHeartbeatMs = System.currentTimeMillis()
+          lastStageProgressMs = lastTickHeartbeatMs
+          val cur = AutomationCoordinator.state.value
+          if (!cur.isRunning || cur.isPaused) return
+          val step = minOf(250L, dwellRemaining)
+          delay(step)
+          dwellRemaining -= step
+        }
+
+        // Close Event 4 (FOLLOW_PROFILE) definitively and open Event 5 (RETURN_TO_BROWSER)
+        initialStageSynced = true
+        advanceEventStage(TaskEventStage.RETURN_TO_BROWSER)
+        triggerReturnToBrowserFromStage5(state, pkg, screenW, screenH, perf, workDispatcher)
+        lastDecisionKind = currentKind
+        lastActionTimeMs = System.currentTimeMillis()
+      }
+
+      is ScreenDecision.TapRecentsBrowserCard -> {
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          returningViaRecentsUntilMs = 0L
+          recentsSwitchAttempts = 0
+          returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(350L, perf.returnSettlementMs * 2L)
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          AutomationCoordinator.log(LogLevel.INFO, "→ Retour sur ${finalDecision.browserName}")
+        }
+      }
+
+      is ScreenDecision.TapVerifySubscription -> {
+        // Safety guard: never click Verify unless Instagram profile follow genuinely happened!
+        val actuallyVisitedIg = hasEnteredInstagramForTask &&
+          (lastLinkTapTimeMs > 0L || lastFollowTapTimeMs > 0L || state.hasFollowedCurrentTask)
+        if (!state.hasFollowedCurrentTask || awaitingProfileLinkAfterStart || !actuallyVisitedIg) {
+          tooFastDetectedAtMs = 0L
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          hasEnteredInstagramForTask = false
+          preFollowedConfirmStreak = 0
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          AutomationCoordinator.updateTelemetry(
+            if (awaitingProfileLinkAfterStart) {
+              "Attente du clic sur www.instagram.com avant vérification…"
+            } else {
+              "Suivi non effectué — ouverture du lien Instagram requise…"
+            },
+          )
+          return
+        }
+        waitingReasonCount = 0
+        followReturnAttempts = 0
+
+        if (finalDecision.isTooFastRetry) {
+          if (tooFastRetryCount >= 4 || verifyTapRetries >= 7) {
+            sameTaskReopenCycles++
+            AutomationCoordinator.log(
+              LogLevel.WARNING,
+              if (sameTaskReopenCycles >= 3) "⚠ « Revérifier » bloqué — signalement lien cassé…"
+              else "⚠ « Revérifier » épuisé — réouverture du profil Instagram…",
+            )
+            AutomationCoordinator.setHasFollowedCurrentTask(false)
+            hasEnteredInstagramForTask = false
+            hasLeftBrowserAfterLinkTap = false
+            hasClickedVerifyForTask = false
+            firstEnteredInstagramMs = 0L
+            instagramProfileReadyAtMs = 0L
+            followTapAttempts = 0
+            followReturnAttempts = 0
+            preFollowedConfirmStreak = 0
+            lastFollowTapTimeMs = 0L
+            verifyTapRetries = 0
+            tooFastDetectedAtMs = 0L
+            tooFastRetryCount = 0
+            if (sameTaskReopenCycles >= 3) {
+              brokenLinkRecoveryPending = true
+              brokenLinkRecoveryRequestedAtMs = now
+            }
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            return
+          }
+          if (tooFastDetectedAtMs == 0L) {
+            tooFastDetectedAtMs = now
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ « Un peu trop vite » détecté — pause avant « Revérifier »")
+          }
+          val requiredWaitMs = 5_500L + (tooFastRetryCount * 2_000L)
+          val waitedMs = now - tooFastDetectedAtMs
+          if (waitedMs < requiredWaitMs) {
+            val remSec = ((requiredWaitMs - waitedMs) / 1000L) + 1L
+            AutomationCoordinator.updateTelemetry("« Un peu trop vite » — « Revérifier » dans ${remSec}s…")
+            return
+          }
+        } else {
+          tooFastDetectedAtMs = 0L
+          if (verifyTapRetries == 0 && lastLinkTapTimeMs > 0L) {
+            val elapsedSinceLink = now - lastLinkTapTimeMs
+            val minTotalBeforeVerifyMs = 6_200L
+            if (elapsedSinceLink < minTotalBeforeVerifyMs) {
+              val remSec = ((minTotalBeforeVerifyMs - elapsedSinceLink) / 1000L) + 1L
+              AutomationCoordinator.updateTelemetry("Attente anti « trop vite » (${remSec}s)…")
+              return
+            }
+          }
+        }
+
+        if (verifyTapRetries >= 7) {
+          sameTaskReopenCycles++
+          AutomationCoordinator.log(
+            LogLevel.WARNING,
+            if (sameTaskReopenCycles >= 3) "⚠ Vérification bloquée — signalement lien cassé…"
+            else "⚠ Vérification bloquée — reprise du lien Instagram",
+          )
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          hasEnteredInstagramForTask = false
+          hasLeftBrowserAfterLinkTap = false
+          hasClickedVerifyForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          followTapAttempts = 0
+          followReturnAttempts = 0
+          preFollowedConfirmStreak = 0
+          lastFollowTapTimeMs = 0L
+          verifyTapRetries = 0
+          tooFastDetectedAtMs = 0L
+          tooFastRetryCount = 0
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+          }
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          return
+        }
+        if (AutomationCoordinator.state.value.pendingRewardUsd <= 0.0) {
+          AutomationCoordinator.setPendingRewardUsd(
+            NodeCalibrator.extractRewardUsd(captured.snapshots, screenH),
+            resetPrevious = false,
+          )
+        }
+        AutomationCoordinator.updatePhase(AutomationPhase.VERIFYING_SUBSCRIPTION)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          verifyTapRetries++
+          if (finalDecision.isTooFastRetry) {
+            tooFastRetryCount++
+            tooFastDetectedAtMs = 0L
+          }
+          hasClickedVerifyForTask = true
+          CalibrationCache.recordVerify(finalDecision.tapX, finalDecision.tapY)
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(
+            LogLevel.INFO,
+            if (finalDecision.isTooFastRetry) "→ Clic « Revérifier » (#$tooFastRetryCount)"
+            else "→ Clic « Vérifier mon abonnement »",
+          )
+        }
+      }
+
+      is ScreenDecision.WaitAndTapNextTask -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.updatePhase(AutomationPhase.WAITING_POST_VERIFY)
+        var remaining = AutomationConfig.POST_VERIFY_WAIT_MS
+        while (remaining > 0L) {
+          lastTickHeartbeatMs = System.currentTimeMillis()
+          lastStageProgressMs = lastTickHeartbeatMs
+          val cur = AutomationCoordinator.state.value
+          if (!cur.isRunning) return
+          if (!cur.isPaused) {
+            AutomationCoordinator.updatePostVerifyRemaining(remaining)
+            delay(250L)
+            remaining -= 250L
+          } else {
+            delay(350L)
+          }
+        }
+        AutomationCoordinator.updatePostVerifyRemaining(0L)
+
+        var nextTapX = finalDecision.tapX
+        var nextTapY = finalDecision.tapY
+        var nextNode = finalDecision.node
+        var nextRawNodes = captured.rawNodes
+
+        var freshRoot = findTargetWindowRoot()
+        if (freshRoot == null) {
+          delay(450L)
+          freshRoot = findTargetWindowRoot()
+        }
+        val freshCaptured = freshRoot?.let { captureTree(it, screenHeight = screenH, enhancedCompatibility = !state.effectiveOcrEnabled) }
+        val freshTreeDecision =
+          freshCaptured?.let {
+            NodeCalibrator.analyzeScreen(
+              packageName = freshRoot.packageName?.toString().orEmpty(),
+              nodes = it.snapshots,
+              screenWidth = screenW,
+              screenHeight = screenH,
+              hasFollowedCurrentTask = true,
+              preferInstagramLite = preferIgLite,
+              expectedStage = TaskEventStage.POST_VERIFY_AND_NEXT,
+              knownOwnCompteHandle = ownAccountHandle,
+            )
+          }
+
+        var freshOcrDecision: ScreenDecision? = null
+        if (freshTreeDecision is ScreenDecision.WaitAndTapNextTask) {
+          nextTapX = freshTreeDecision.tapX
+          nextTapY = freshTreeDecision.tapY
+          nextNode = freshTreeDecision.node
+          nextRawNodes = freshCaptured.rawNodes
+        } else if (
+          freshTreeDecision !is ScreenDecision.TapNextTaskImmediate &&
+            freshTreeDecision !is ScreenDecision.TapVerifySubscription &&
+            state.effectiveOcrEnabled &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        ) {
+          lastScreenshotTimeMs = System.currentTimeMillis()
+          val freshOcr =
+            withTimeoutOrNull(4_500L) {
+              ocrRecognizer.captureAndAnalyze(
+                service = this@TaskPilotAccessibilityService,
+                packageName = freshRoot?.packageName?.toString().orEmpty(),
+                screenWidth = screenW,
+                screenHeight = screenH,
+                hasFollowedCurrentTask = true,
+                preferInstagramLite = preferIgLite,
+                recentlyTappedFollow = false,
+                isOnPrSocialHint = true,
+                ignoreOverlayRect = overlay?.getOverlayBounds(),
+                expectedStage = TaskEventStage.POST_VERIFY_AND_NEXT,
+                knownOwnCompteHandle = ownAccountHandle,
+              )
+            }
+          freshOcrDecision = freshOcr?.decision
+          if (freshOcrDecision is ScreenDecision.WaitAndTapNextTask) {
+            nextTapX = freshOcrDecision.tapX
+            nextTapY = freshOcrDecision.tapY
+            nextNode = freshOcrDecision.node
+          }
+        }
+
+        // If verification reverted back to "Vérifier mon abonnement", reopen Event 6 and retry instead of counting or skipping
+        if (freshTreeDecision is ScreenDecision.TapVerifySubscription ||
+          freshOcrDecision is ScreenDecision.TapVerifySubscription
+        ) {
+          advanceEventStage(TaskEventStage.VERIFY_SUBSCRIPTION)
+          AutomationCoordinator.updateTelemetry("Vérification à relancer — nouvel essai…")
+          return
+        }
+
+        // If PR Social switched to failure / unavailable ("Toutes les places...", "Échoué", etc.) during the 5s wait, DO NOT credit!
+        val postWaitFailed =
+          (freshTreeDecision as? ScreenDecision.TapNextTaskImmediate)
+            ?: (freshOcrDecision as? ScreenDecision.TapNextTaskImmediate)
+        if (postWaitFailed != null) {
+          AutomationCoordinator.updatePhase(AutomationPhase.SKIPPING_FULL_TASK)
+          val skippedTapped =
+            executeActionClick(
+              postWaitFailed.node,
+              postWaitFailed.tapX,
+              postWaitFailed.tapY,
+              freshCaptured?.rawNodes ?: nextRawNodes,
+            )
+          if (skippedTapped) {
+            CalibrationCache.recordNextTask(postWaitFailed.tapX, postWaitFailed.tapY)
+            AutomationCoordinator.recordSkippedFullTask()
+            AutomationCoordinator.setHasFollowedCurrentTask(false)
+            resetPerTaskState()
+            nextTaskSettlingUntilMs = System.currentTimeMillis() + 500L
+            lastDecisionKind = "skip_next"
+            lastActionTimeMs = System.currentTimeMillis()
+            refreshNextActionJitter(state.humanModeEnabled, perf)
+            AutomationCoordinator.log(
+              LogLevel.WARNING,
+              "Vérification non créditée — passage à la tâche suivante sans compter de gain.",
+            )
+          }
+          return
+        }
+
+        if (AutomationCoordinator.state.value.pendingRewardUsd <= 0.0) {
+          val fallbackReward =
+            NodeCalibrator.extractRewardUsd(freshCaptured?.snapshots ?: captured.snapshots, screenH)
+          AutomationCoordinator.setPendingRewardUsd(fallbackReward, resetPrevious = false)
+        }
+
+        val confirmedAfterWait =
+          finalDecision.isConfirmedVerification ||
+            (freshTreeDecision as? ScreenDecision.WaitAndTapNextTask)?.isConfirmedVerification == true ||
+            (freshOcrDecision as? ScreenDecision.WaitAndTapNextTask)?.isConfirmedVerification == true ||
+            (hasClickedVerifyForTask && hasEnteredInstagramForTask)
+
+        if (!verifiedThisTask) {
+          if (confirmedAfterWait && hasEnteredInstagramForTask) {
+            verifiedThisTask = true
+            AutomationCoordinator.recordVerifiedTask()
+            val updatedState = AutomationCoordinator.state.value
+            AutomationCoordinator.log(
+              LogLevel.SUCCESS,
+              "✓ Tâche vérifiée • Gains : ${updatedState.formattedEarningsUsd} (${updatedState.currentCycleLoops}/${updatedState.maxLoopsPerCycle})",
+            )
+          } else {
+            AutomationCoordinator.clearPendingReward()
+            AutomationCoordinator.log(
+              LogLevel.WARNING,
+              "⚠ Gain non confirmé — tâche suivante",
+            )
+          }
+        }
+
+        val freshNextStillVisible =
+          freshTreeDecision is ScreenDecision.WaitAndTapNextTask ||
+            freshOcrDecision is ScreenDecision.WaitAndTapNextTask
+        val modalAlreadyClosed =
+          freshCaptured != null && !NodeCalibrator.hasPrSocialModalMarkers(freshCaptured.snapshots)
+
+        if (!freshNextStillVisible && (modalAlreadyClosed || (freshCaptured == null && freshOcrDecision == null))) {
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 300L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          checkCycleLimitReached()
+          return
+        }
+
+        AutomationCoordinator.updatePhase(AutomationPhase.CLICKING_NEXT_TASK)
+        val tappedNext = executeActionClick(nextNode, nextTapX, nextTapY, nextRawNodes)
+        if (tappedNext) {
+          CalibrationCache.recordNextTask(nextTapX, nextTapY)
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 500L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.INFO, "→ Passage à la tâche suivante")
+          checkCycleLimitReached()
+        }
+      }
+
+      is ScreenDecision.TapNextTaskImmediate -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.updatePhase(AutomationPhase.SKIPPING_FULL_TASK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          CalibrationCache.recordNextTask(finalDecision.tapX, finalDecision.tapY)
+          AutomationCoordinator.recordSkippedFullTask()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 500L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          val updatedState = AutomationCoordinator.state.value
+          AutomationCoordinator.log(
+            LogLevel.WARNING,
+            "⏭ Places prises → suivante (${updatedState.currentCycleLoops}/${updatedState.maxLoopsPerCycle})",
+          )
+        }
+      }
+
+      is ScreenDecision.TapKeepTask -> {
+        if (now < confirmingBrokenTaskCancellationUntilMs) {
+          return
+        }
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.WARNING, "→ Maintien de la tâche (évite l'annulation)")
+        }
+      }
+
+      is ScreenDecision.DismissWrongTaskModal -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.clearPendingReward()
+        AutomationCoordinator.setHasFollowedCurrentTask(false)
+        resetPerTaskState()
+        nextTaskSettlingUntilMs = System.currentTimeMillis() + 400L
+        val closeNode = finalDecision.node
+        val dismissed =
+          if (closeNode != null) {
+            executeActionClick(closeNode, finalDecision.tapX, finalDecision.tapY)
+          } else {
+            performBack3Button()
+          }
+        if (!dismissed) {
+          performBack3Button()
+        }
+        lastDecisionKind = currentKind
+        lastActionTimeMs = System.currentTimeMillis()
+        refreshNextActionJitter(state.humanModeEnabled, perf)
+        AutomationCoordinator.log(
+          LogLevel.INFO,
+          "⏭ Tâche non-Instagram ignorée (${finalDecision.detectedLabel})",
+        )
+      }
+
+      is ScreenDecision.TapCancelUnfollowModal -> {
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          lastFollowTapTimeMs = clickedAt
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          nextTaskSettlingUntilMs = clickedAt + 900L
+          AutomationCoordinator.log(LogLevel.WARNING, "🛡 Pop-up « Se désabonner » évitée (clic « Annuler »)")
+        }
+      }
+
+      is ScreenDecision.DismissInstagramPopup -> {
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          nextTaskSettlingUntilMs = clickedAt + 650L
+          AutomationCoordinator.log(LogLevel.INFO, "→ Pop-up Instagram fermée (${finalDecision.label})")
+        }
+      }
+
+      is ScreenDecision.DismissBrowserBanner -> {
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          nextTaskSettlingUntilMs = clickedAt + 550L
+          AutomationCoordinator.log(LogLevel.INFO, "→ Bannière navigateur fermée (${finalDecision.label})")
+        }
+      }
+
+      is ScreenDecision.InstagramProfileUnavailable -> {
+        waitingReasonCount = 0
+        hasEnteredInstagramForTask = true
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
+        val elapsedInIg = now - firstEnteredInstagramMs
+        if (elapsedInIg < 2_400L) {
+          AutomationCoordinator.updateTelemetry("Vérification de la disponibilité du profil…")
+          return
+        }
+        sameTaskReopenCycles++
+        if (followLinkReopenCount < 1 && sameTaskReopenCycles <= 1) {
+          followLinkReopenCount++
+          hasEnteredInstagramForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          lastFollowTapTimeMs = 0L
+          AutomationCoordinator.log(LogLevel.WARNING, "↻ Profil indisponible — réessai d'ouverture du lien…")
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          nextTaskSettlingUntilMs = now + 700L
+        } else {
+          brokenLinkRecoveryPending = true
+          brokenLinkRecoveryRequestedAtMs = now
+          hasEnteredInstagramForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          lastFollowTapTimeMs = 0L
+          AutomationCoordinator.log(LogLevel.WARNING, "⚠ ${finalDecision.reason} Retour pour signaler le lien…")
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          nextTaskSettlingUntilMs = now + 700L
+        }
+      }
+
+      is ScreenDecision.AlertInstagramBlockedOrLogin -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.pauseForAlert(finalDecision.reason)
+      }
+
+      is ScreenDecision.WaitingForScreen -> {
+        waitingReasonCount++
+        AutomationCoordinator.updateTelemetry(finalDecision.reason)
+        if (
+          finalDecision.reason.contains("recherche de « Continuer »", ignoreCase = true) &&
+            waitingReasonCount >= 2
+        ) {
+          val hudBounds = overlay?.getOverlayBounds()
+          if (hudBounds != null && hudBounds.top < (screenH * 0.48f).toInt()) {
+            overlay?.nudgeAwayFromTargetY((screenH * 0.22f).toInt(), screenH)
+          }
+        }
+        val isOnInstagramScreen =
+          pkg in AutomationConfig.INSTAGRAM_PACKAGES ||
+            isOnInstagramBrowserScreen(captured.snapshots, screenH)
+        val isOnPrSocialScreen =
+          isOnPrSocial ||
+            captured.snapshots.any {
+              val t = it.text?.lowercase().orEmpty()
+              t.contains("pr.social") || t.contains("abonnement sur instagram") || t.contains("tâches")
+            }
+        val activeBanner = NodeCalibrator.inspectActiveTaskBanner(captured.snapshots, screenH)
+        val stallElapsedMs = if (lastStageProgressMs > 0L) now - lastStageProgressMs else 0L
+
+        if (
+          currentEventStage == TaskEventStage.START_TASK &&
+            lastStartTapTimeMs == 0L &&
+            isOnPrSocialScreen &&
+            pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES &&
+            !NodeCalibrator.hasPrSocialModalMarkers(captured.snapshots) &&
+            now >= modalOpeningSettlingUntilMs &&
+            stallElapsedMs >= 2_400L
+        ) {
+          waitingReasonCount = 0
+          lastDecisionKind = null
+          lastActionTimeMs = 0L
+          advanceEventStage(TaskEventStage.SELECT_TASK)
+          AutomationCoordinator.log(LogLevel.INFO, "↻ Réouverture de la tâche…")
+          wakeSignal.trySend(Unit)
+        } else if (
+          currentEventStage == TaskEventStage.SELECT_TASK &&
+            stallElapsedMs >= 22_000L &&
+            now >= awaitingInstagramUntilMs &&
+            now - lastUrlNavigateTimeMs >= 18_000L
+        ) {
+          lastStageProgressMs = now
+          waitingReasonCount = 0
+          selectScrollSwipeCount = 0
+          AutomationCoordinator.log(LogLevel.INFO, "↻ Actualisation automatique de pr.social/tasks…")
+          launchBrowserToTasksUrl()
+          nextTaskSettlingUntilMs = now + 1_200L
+        } else if (
+          currentEventStage == TaskEventStage.FOLLOW_PROFILE &&
+            lastFollowTapTimeMs == 0L &&
+            ((followLinkReopenCount < 1 && stallElapsedMs >= 11_000L) ||
+              (followLinkReopenCount >= 1 && stallElapsedMs >= 16_000L))
+        ) {
+          followLinkReopenCount++
+          sameTaskReopenCycles++
+          lastStageProgressMs = now
+          waitingReasonCount = 0
+          hasEnteredInstagramForTask = false
+          hasLeftBrowserAfterLinkTap = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          preFollowedConfirmStreak = 0
+          followTapAttempts = 0
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ Profil Instagram injoignable — signalement lien cassé…")
+          } else {
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Profil Instagram non chargé — réouverture du lien…")
+          }
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          nextTaskSettlingUntilMs = now + 700L
+        } else if (
+          currentEventStage != TaskEventStage.SELECT_TASK &&
+            stallElapsedMs >= 28_000L &&
+            now >= awaitingInstagramUntilMs
+        ) {
+          sameTaskReopenCycles++
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+          }
+          lastStageProgressMs = now
+          waitingReasonCount = 0
+          initialStageSynced = false
+          awaitingProfileLinkAfterStart = false
+          returningViaRecentsUntilMs = 0L
+          hasEnteredInstagramForTask = false
+          hasLeftBrowserAfterLinkTap = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          preFollowedConfirmStreak = 0
+          followTapAttempts = 0
+          followReturnAttempts = 0
+          AutomationCoordinator.log(LogLevel.WARNING, "↻ Blocage détecté (${currentEventStage.name}) — resynchronisation auto…")
+          if (pkg !in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+            bringBrowserToFront(state.preferredBrowserPackage)
+          }
+          advanceEventStage(TaskEventStage.SELECT_TASK)
+          nextTaskSettlingUntilMs = now + 700L
+        } else if (
+          currentEventStage == TaskEventStage.SELECT_TASK &&
+            waitingReasonCount >= 6 &&
+            now >= awaitingInstagramUntilMs &&
+            now - lastSwipeUpTimeMs >= 2_800L &&
+            !isOnInstagramScreen &&
+            isOnPrSocialScreen &&
+            pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES &&
+            (!activeBanner.hasBanner || activeBanner.isNonInstagram) &&
+            !NodeCalibrator.hasPrSocialModalMarkers(captured.snapshots) &&
+            !finalDecision.reason.contains("Aucune tâche", ignoreCase = true) &&
+            !finalDecision.reason.contains("Session pr.social", ignoreCase = true) &&
+            !finalDecision.reason.contains("Cloudflare", ignoreCase = true)
+        ) {
+          if (selectScrollSwipeCount % 2 == 0) {
+            performSwipeUp(screenW, screenH)
+          } else {
+            performSwipeDown(screenW, screenH)
+          }
+          selectScrollSwipeCount++
+          lastSwipeUpTimeMs = System.currentTimeMillis()
+          nextTaskSettlingUntilMs = lastSwipeUpTimeMs + 500L
+          waitingReasonCount = 0
+        } else if (waitingReasonCount >= 18) {
+          waitingReasonCount = 0
+          AutomationCoordinator.log(LogLevel.INFO, finalDecision.reason)
+        }
+      }
+    }
+  }
+
+  private suspend fun triggerReturnToBrowserFromStage5(
+    state: AutomationState,
+    pkg: String,
+    screenW: Int,
+    screenH: Int,
+    perf: PerformanceProfile,
+    workDispatcher: kotlinx.coroutines.CoroutineDispatcher,
+  ) {
+    followReturnAttempts++
+    AutomationCoordinator.updatePhase(AutomationPhase.RETURNING_TO_CHROME)
+    val isInExternalIgApp = pkg in AutomationConfig.INSTAGRAM_PACKAGES
+    val useRecentsSwitch =
+      isInExternalIgApp &&
+        followReturnAttempts == 1 &&
+        (state.navigationReturnMode == NavigationReturnMode.THREE_BUTTON_RECENTS ||
+          pkg == AutomationConfig.INSTAGRAM_LITE_PACKAGE)
+
+    if (useRecentsSwitch) {
+      val openedRecents = openRecents3Button()
+      if (openedRecents) {
+        returningViaRecentsUntilMs = System.currentTimeMillis() + 2_600L
+        recentsSwitchAttempts = 0
+        val browserLabel = AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)
+        AutomationCoordinator.log(LogLevel.INFO, "→ Retour $browserLabel (Récents)")
+        delay(maxOf(220L, perf.returnSettlementMs))
+        val recentsPkg = rootInActiveWindow?.packageName?.toString().orEmpty()
+        if (recentsPkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+          returningViaRecentsUntilMs = 0L
+          returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(350L, perf.returnSettlementMs * 2L)
+        } else {
+          handleRecentsReturnTick(state, recentsPkg, screenW, screenH, perf, workDispatcher)
+        }
+      } else {
+        bringBrowserToFront(state.preferredBrowserPackage)
+        returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+      }
+    } else if (isInExternalIgApp && state.navigationReturnMode == NavigationReturnMode.THREE_BUTTON_BACK && followReturnAttempts == 1) {
+      val backed = performBack3Button()
+      delay(maxOf(220L, perf.returnSettlementMs))
+      val currentPkg = findTargetWindowRoot()?.packageName?.toString().orEmpty()
+      if (!backed || currentPkg in AutomationConfig.INSTAGRAM_PACKAGES) {
+        bringBrowserToFront(state.preferredBrowserPackage)
+        returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+      }
+    } else if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+      // Instagram opened inside a browser tab (not external IG app): Back exits IG tab back to pr.social/tasks!
+      if (followReturnAttempts <= 2) {
+        val backed = performBack3Button()
+        delay(maxOf(260L, perf.returnSettlementMs * 2L))
+        if (!backed) {
+          launchBrowserToTasksUrl()
+        } else {
+          returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+        }
+      } else {
+        launchBrowserToTasksUrl()
+      }
+    } else {
+      // NEVER send GLOBAL_ACTION_BACK once Recents/Browser transition is underway — Back inside Brave/Chrome closes the PR Social modal!
+      bringBrowserToFront(state.preferredBrowserPackage)
+      returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+    }
+    lastActionTimeMs = System.currentTimeMillis()
+  }
+
+  private suspend fun handleRecentsReturnTick(
+    state: AutomationState,
+    activePkg: String,
+    screenW: Int,
+    screenH: Int,
+    perf: PerformanceProfile,
+    workDispatcher: kotlinx.coroutines.CoroutineDispatcher,
+  ) {
+    recentsSwitchAttempts++
+    val candidateSnapshots = mutableListOf<UiNodeSnapshot>()
+    val candidateRawNodes = mutableMapOf<Int, AccessibilityNodeInfo>()
+
+    val primaryRoot = rootInActiveWindow ?: findTargetWindowRoot(includeSystemUi = true)
+    if (primaryRoot != null) {
+      val captured = captureTree(primaryRoot, enhancedCompatibility = true)
+      candidateSnapshots.addAll(captured.snapshots)
+      candidateRawNodes.putAll(captured.rawNodes)
+    }
+
+    // Also inspect all visible launcher/system windows if primary root didn't yield the browser card
+    var treeCard =
+      NodeCalibrator.findBrowserInRecents(
+        nodes = candidateSnapshots,
+        preferredBrowserPackage = state.preferredBrowserPackage,
+        screenWidth = screenW,
+        screenHeight = screenH,
+      )
+
+    if (treeCard == null) {
+      val extraRoots =
+        runCatching {
+          windows
+            ?.mapNotNull { runCatching { it.root }.getOrNull() }
+            ?.filter {
+              val p = runCatching { it.packageName?.toString() }.getOrNull()
+              it != primaryRoot && p != packageName
+            }
+            .orEmpty()
+        }.getOrDefault(emptyList())
+      for (winRoot in extraRoots) {
+        val extraCaptured = captureTree(winRoot, enhancedCompatibility = true)
+        val match =
+          NodeCalibrator.findBrowserInRecents(
+            nodes = extraCaptured.snapshots,
+            preferredBrowserPackage = state.preferredBrowserPackage,
+            screenWidth = screenW,
+            screenHeight = screenH,
+          )
+        if (match != null) {
+          treeCard = match
+          candidateRawNodes.putAll(extraCaptured.rawNodes)
+          break
+        }
+      }
+    }
+
+    val now = System.currentTimeMillis()
+    val chosenDecision =
+      if (treeCard != null) {
+        treeCard
+      } else if (
+        state.effectiveOcrEnabled &&
+          Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+          (now - lastScreenshotTimeMs >= ocrRecognizer.effectiveCooldownMs(minOf(550L, perf.ocrThrottleMs)))
+      ) {
+        lastScreenshotTimeMs = now
+        withTimeoutOrNull(3_000L) {
+          withContext(workDispatcher) {
+            ocrRecognizer.captureAndAnalyze(
+              service = this@TaskPilotAccessibilityService,
+              packageName = activePkg,
+              screenWidth = screenW,
+              screenHeight = screenH,
+              hasFollowedCurrentTask = true,
+              isReturningViaRecents = true,
+              preferredBrowserPackage = state.preferredBrowserPackage,
+              pixelScanStridePx = perf.pixelScanStridePx,
+              ignoreOverlayRect = overlay?.getOverlayBounds(),
+              expectedStage = TaskEventStage.RETURN_TO_BROWSER,
+            )?.decision as? ScreenDecision.TapRecentsBrowserCard
+          }
+        }
+      } else {
+        null
+      }
+
+    if (chosenDecision != null) {
+      performCalibratedClick(
+        rawNodes = candidateRawNodes,
+        snapshot = chosenDecision.node,
+        tapX = chosenDecision.tapX,
+        tapY = chosenDecision.tapY,
+        screenW = screenW,
+        screenH = screenH,
+      )
+      returningViaRecentsUntilMs = 0L
+      recentsSwitchAttempts = 0
+      val clickedAt = System.currentTimeMillis()
+      returnBrowserSettlingUntilMs = clickedAt + maxOf(420L, perf.returnSettlementMs * 2L)
+      lastDecisionKind = "recents"
+      lastActionTimeMs = clickedAt
+      AutomationCoordinator.log(
+        LogLevel.INFO,
+        "→ Retour sur ${chosenDecision.browserName}",
+      )
+      return
+    }
+
+    if (recentsSwitchAttempts >= 2) {
+      returningViaRecentsUntilMs = 0L
+      recentsSwitchAttempts = 0
+      val clickedAt = System.currentTimeMillis()
+      returnBrowserSettlingUntilMs = clickedAt + maxOf(420L, perf.returnSettlementMs * 2L)
+      AutomationCoordinator.log(
+        LogLevel.INFO,
+        "Bascule directe vers ${AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)}.",
+      )
+      bringBrowserToFront(state.preferredBrowserPackage)
+      lastDecisionKind = "recents"
+      lastActionTimeMs = clickedAt
+    }
+  }
+
+  private fun openRecents3Button(): Boolean {
+    if (performGlobalAction(GLOBAL_ACTION_RECENTS)) return true
+    return clickSystemNavButton(listOf("recent_apps", "recents", "récents", "aperçu"))
+  }
+
+  private fun performBack3Button(): Boolean {
+    if (performGlobalAction(GLOBAL_ACTION_BACK)) return true
+    return clickSystemNavButton(listOf("back", "retour"))
+  }
+
+  private fun clickSystemNavButton(keywords: List<String>): Boolean {
+    val sysWindow =
+      runCatching {
+        windows?.firstOrNull { win ->
+          runCatching { win.root?.packageName?.toString() == "com.android.systemui" }.getOrDefault(false)
+        }?.root
+      }.getOrNull() ?: return false
+
+    val captured = captureTree(sysWindow, enhancedCompatibility = true)
+    val navBtn =
+      captured.snapshots.firstOrNull { node ->
+        val id = node.viewIdResourceName?.lowercase().orEmpty()
+        val desc = NodeCalibrator.normalize(node.contentDescription)
+        val txt = NodeCalibrator.normalize(node.text)
+        keywords.any { kw -> id.contains(kw) || desc.contains(kw) || txt.contains(kw) } &&
+          node.isVisibleToUser &&
+          node.bounds.isValid()
+      } ?: return false
+
+    val raw = captured.rawNodes[navBtn.id]
+    if (runCatching { raw?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true }.getOrDefault(false)) {
+      return true
+    }
+    val (w, h) = getRealScreenDimensions()
+    return dispatchTap(navBtn.bounds.centerX, navBtn.bounds.centerY, w, h)
+  }
+
+  private fun isOnPrSocialBrowserPage(
+    snapshots: List<UiNodeSnapshot>,
+    screenH: Int,
+  ): Boolean {
+    if (NodeCalibrator.hasPrSocialModalMarkers(snapshots)) return true
+    val hasIgUrlBar =
+      snapshots.any {
+        val id = it.viewIdResourceName.orEmpty().lowercase()
+        val l = NodeCalibrator.normalize(it.text ?: it.contentDescription)
+        (id.endsWith("url_bar") || id.endsWith("omnibox_text_input") || id.endsWith("location_bar")) &&
+          (l.contains("instagram.com") || l.contains("ig.me"))
+      }
+    if (hasIgUrlBar) return false
+    if (NodeCalibrator.hasInstagramProfileStructure(snapshots, screenH)) return false
+    return snapshots.any {
+      val l = NodeCalibrator.normalize(it.text ?: it.contentDescription)
+      l.contains("pr.social") ||
+        l.contains(".social/tasks") ||
+        (l.contains("abonnement sur instagram") && it.bounds.top < (screenH * 0.85f).toInt()) ||
+        l.contains("j'aime sur instagram") ||
+        l.contains("j’aime sur instagram") ||
+        l.contains("les mieux payées") ||
+        l.contains("les mieux payees") ||
+        l.contains("mes tâches") ||
+        l.contains("mes taches") ||
+        l.contains("portefeuille") ||
+        l.contains("associer un compte") ||
+        l.contains("autres réseaux") ||
+        l.contains("autres reseaux") ||
+        l.contains("aucune tâche disponible") ||
+        l.contains("aucune tache disponible") ||
+        l.contains("tâche en cours") ||
+        l.contains("tache en cours")
+    }
+  }
+
+  private fun isOnInstagramBrowserScreen(
+    snapshots: List<UiNodeSnapshot>,
+    screenH: Int,
+  ): Boolean {
+    if (isOnPrSocialBrowserPage(snapshots, screenH)) return false
+    return snapshots.any {
+      (it.bounds.top < (screenH * 0.18f).toInt() || it.bounds.bottom > (screenH * 0.85f).toInt()) &&
+        (it.text?.contains("instagram.com", ignoreCase = true) == true ||
+          it.text?.contains("ig.me", ignoreCase = true) == true)
+    }
+  }
+
+  private fun findTargetWindowRoot(includeSystemUi: Boolean = false): AccessibilityNodeInfo? {
+    val candidates = mutableListOf<Pair<AccessibilityNodeInfo, Int>>()
+    val winBounds = Rect()
+
+    fun packageAllowed(root: AccessibilityNodeInfo?): String? {
+      val pkg = runCatching { root?.packageName?.toString() }.getOrNull().orEmpty()
+      if (pkg.isBlank() || pkg == packageName ||
+        pkg.contains("inputmethod", ignoreCase = true) ||
+        pkg.contains("gboard", ignoreCase = true) ||
+        (!includeSystemUi && pkg == "com.android.systemui")
+      ) return null
+      return pkg
+    }
+
+    fun scoreRoot(root: AccessibilityNodeInfo, pkg: String, active: Boolean, appWindow: Boolean): Int {
+      runCatching { root.refresh() }
+      var score = 0
+      if (active) score += 18
+      if (appWindow) score += 8
+      if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) score += 16
+      if (pkg in AutomationConfig.INSTAGRAM_PACKAGES) score += 14
+      val rootChildren = runCatching { root.childCount }.getOrDefault(0)
+      score += minOf(rootChildren, 8)
+      // Score the actual accessible content, not only the browser's active toolbar window.
+      val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+      queue.add(root to 0)
+      var visited = 0
+      var textNodes = 0
+      var webViewNodes = 0
+      var taskPageSignals = 0
+      while (queue.isNotEmpty() && visited < 420) {
+        val (node, depth) = queue.removeFirst()
+        visited++
+        runCatching {
+          val text = node.text?.toString().orEmpty()
+          val description = node.contentDescription?.toString().orEmpty()
+          if (text.isNotBlank() || description.isNotBlank()) textNodes++
+          val visibleCopy = "$text $description".lowercase()
+          if (listOf("pr.social", "commencer", "tâches", "tasks", "s'abonner", "suivre", "suivi(e)", "vérifier").any { visibleCopy.contains(it) }) {
+            taskPageSignals++
+          }
+          if (node.className?.toString()?.contains("WebView", ignoreCase = true) == true) webViewNodes++
+          if (depth < 14) {
+            for (i in 0 until node.childCount) {
+              node.getChild(i)?.let { queue.add(it to depth + 1) }
+            }
+          }
+        }
+      }
+      score += minOf(textNodes, 30) * 2
+      score += minOf(webViewNodes, 3) * 10
+      score += minOf(taskPageSignals, 8) * 18
+      return score
+    }
+
+    // rootInActiveWindow can be just the browser chrome/address bar. Keep it as a
+    // candidate, but compare it with every retrievable application window.
+    val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
+    packageAllowed(activeRoot)?.let { pkg ->
+      candidates.add(activeRoot!! to scoreRoot(activeRoot, pkg, active = true, appWindow = true))
+    }
+
+    val allWindows = runCatching { windows }.getOrNull().orEmpty()
+    for (win in allWindows) {
+      val root = runCatching { win.root }.getOrNull() ?: continue
+      val pkg = packageAllowed(root) ?: continue
+      val hasUsableBounds = runCatching {
+        win.getBoundsInScreen(winBounds)
+        !winBounds.isEmpty && winBounds.width() > 50 && winBounds.height() > 50
+      }.getOrDefault(true)
+      if (!hasUsableBounds) continue
+      val appWindow = win.type == AccessibilityWindowInfo.TYPE_APPLICATION
+      candidates.add(root to scoreRoot(root, pkg, win.isActive, appWindow))
+    }
+
+    return candidates.maxByOrNull { it.second }?.first
+  }
+
+  private fun checkCycleLimitReached() {
+    val current = AutomationCoordinator.state.value
+    if (current.currentCycleLoops >= current.maxLoopsPerCycle) {
+      AutomationCoordinator.beginCooldownCycle()
+    }
+  }
+
+  private fun launchBrowserToTasksUrl() {
+    val now = System.currentTimeMillis()
+    lastUrlNavigateTimeMs = now
+    unexpectedWindowSinceMs = 0L
+    nextTaskSettlingUntilMs = maxOf(nextTaskSettlingUntilMs, now + 1_400L)
+    AutomationCoordinator.updatePhase(AutomationPhase.OPENING_CHROME)
+    val preferred = AutomationCoordinator.state.value.preferredBrowserPackage
+    val targetPkg = resolveInstalledBrowserPackage(preferred)
+    val browserName = AutomationConfig.displayNameForPackage(targetPkg ?: preferred)
+    AutomationCoordinator.log(LogLevel.INFO, "Ouverture de $browserName → pr.social/tasks")
+
+    val intent =
+      Intent(Intent.ACTION_VIEW, Uri.parse(AutomationConfig.TARGET_TASKS_URL)).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        putExtra(Browser.EXTRA_APPLICATION_ID, packageName)
+        if (targetPkg != null) {
+          setPackage(targetPkg)
+        }
+      }
+    runCatching { startActivity(intent) }
+      .onFailure {
+        val fallback =
+          Intent(Intent.ACTION_VIEW, Uri.parse(AutomationConfig.TARGET_TASKS_URL)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(Browser.EXTRA_APPLICATION_ID, packageName)
+          }
+        runCatching { startActivity(fallback) }
+      }
+  }
+
+  private fun bringBrowserToFront(preferred: String) {
+    val targetPkg = resolveInstalledBrowserPackage(preferred) ?: return
+    val launchIntent =
+      packageManager.getLaunchIntentForPackage(targetPkg)?.apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+      }
+    if (launchIntent != null) {
+      runCatching { startActivity(launchIntent) }
+    }
+  }
+
+  private fun resolveInstalledBrowserPackage(preferred: String): String? {
+    return AutomationConfig.resolveBrowserPackage(applicationContext, preferred)
+  }
+
+  private fun performCalibratedClick(
+    rawNodes: Map<Int, AccessibilityNodeInfo>,
+    snapshot: UiNodeSnapshot,
+    tapX: Int,
+    tapY: Int,
+    screenW: Int,
+    screenH: Int,
+    allowDodgeRight: Boolean = true,
+  ): Boolean {
+    if (screenW <= 0 || screenH <= 0 || tapX <= 0 || tapX >= screenW || tapY <= 0 || tapY >= screenH) {
+      return false
+    }
+    // Safety guard: dodge HUD horizontally on wide buttons, or fall back to direct ACTION_CLICK underneath HUD
+    var safeX = tapX
+    val hudBounds = overlay?.getOverlayBounds()
+    if (hudBounds != null && hudBounds.contains(safeX, tapY)) {
+      val b = snapshot.bounds
+      val candidateLeft = (b.left + (b.width * 0.18f).toInt()).coerceIn((screenW * 0.05f).toInt(), (screenW * 0.95f).toInt())
+      val candidateRight = (b.right - (b.width * 0.18f).toInt()).coerceIn((screenW * 0.05f).toInt(), (screenW * 0.95f).toInt())
+      safeX =
+        when {
+          b.isValid() && !hudBounds.contains(candidateLeft, tapY) -> candidateLeft
+          allowDodgeRight && b.isValid() && !hudBounds.contains(candidateRight, tapY) -> candidateRight
+          else -> {
+            val rawClickWorked = performRawNodeClick(rawNodes[snapshot.id])
+            if (!rawClickWorked) {
+              overlay?.nudgeAwayFromTargetY(tapY, screenH)
+              AutomationCoordinator.log(
+                LogLevel.INFO,
+                "↺ Déplacement auto du panneau OSD hors du bouton",
+              )
+            }
+            return rawClickWorked
+          }
+        }
+    }
+
+    // Prefer the semantic accessibility click. dispatchGesture() returning true only
+    // means Android accepted the gesture for dispatch, not that the target activated.
+    if (performRawNodeClick(rawNodes[snapshot.id])) return true
+    return dispatchTap(safeX, tapY, screenW, screenH)
+  }
+
+  private fun performRawNodeClick(rawNode: AccessibilityNodeInfo?): Boolean {
+    var clickableTarget: AccessibilityNodeInfo? = rawNode ?: return false
+    var hops = 0
+    while (clickableTarget != null && !clickableTarget.isClickable && hops < 4) {
+      clickableTarget = runCatching { clickableTarget.parent }.getOrNull()
+      hops++
+    }
+    return runCatching {
+      clickableTarget?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+    }.getOrDefault(false)
+  }
+
+  private fun dispatchTap(x: Int, y: Int, screenW: Int, screenH: Int): Boolean {
+    val curState = AutomationCoordinator.state.value
+    val humanMode = curState.humanModeEnabled
+    val perf = curState.performanceProfile
+    val maxJitterX = (screenW * 0.005f).toInt().coerceIn(2, 7)
+    val maxJitterY = (screenH * 0.0022f).toInt().coerceIn(1, 4)
+    val jitterX = if (humanMode) Random.nextInt(-maxJitterX, maxJitterX + 1) else 0
+    val jitterY = if (humanMode) Random.nextInt(-maxJitterY, maxJitterY + 1) else 0
+    val clampedX = (x + jitterX).coerceIn(2, (screenW - 2).coerceAtLeast(2))
+    val maxSafeBottomY = (screenH * 0.978f).toInt().coerceAtLeast(2)
+    val clampedY = (y + jitterY).coerceIn(2, maxSafeBottomY)
+    val path = Path().apply { moveTo(clampedX.toFloat(), clampedY.toFloat()) }
+    val stroke =
+      GestureDescription.StrokeDescription(
+        path,
+        0L,
+        perf.tapGestureDurationMs,
+      )
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    val callback =
+      object : AccessibilityService.GestureResultCallback() {
+        override fun onCancelled(gestureDescription: GestureDescription?) {
+          lastActionTimeMs = 0L
+          lastDecisionKind = null
+        }
+      }
+    return runCatching { dispatchGesture(gesture, callback, null) }.getOrDefault(false)
+  }
+
+  private fun performSwipeUp(screenW: Int, screenH: Int) {
+    val path =
+      Path().apply {
+        moveTo(screenW * 0.5f, screenH * 0.68f)
+        lineTo(screenW * 0.5f, screenH * 0.34f)
+      }
+    val stroke = GestureDescription.StrokeDescription(path, 0L, 260L)
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    runCatching { dispatchGesture(gesture, null, null) }
+  }
+
+  private fun performSwipeDown(screenW: Int, screenH: Int) {
+    val path =
+      Path().apply {
+        moveTo(screenW * 0.5f, screenH * 0.34f)
+        lineTo(screenW * 0.5f, screenH * 0.70f)
+      }
+    val stroke = GestureDescription.StrokeDescription(path, 0L, 260L)
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    runCatching { dispatchGesture(gesture, null, null) }
+  }
+
+  private data class CapturedTree(
+    val snapshots: List<UiNodeSnapshot>,
+    val rawNodes: Map<Int, AccessibilityNodeInfo>,
+  )
+
+  private fun captureTree(
+    root: AccessibilityNodeInfo,
+    screenHeight: Int = 0,
+    enhancedCompatibility: Boolean = false,
+  ): CapturedTree {
+    // Always refresh the root snapshot so Chromium/Brave WebViews expose freshly rendered DOM subtrees even when native toolbars exist
+    runCatching { root.refresh() }
+    val snapshots = mutableListOf<UiNodeSnapshot>()
+    val rawMap = mutableMapOf<Int, AccessibilityNodeInfo>()
+    var counter = 0
+    val maxDepthVisibilityBypass = 48
+    val maxNodes = 5_500
+
+    fun traverse(node: AccessibilityNodeInfo, parentId: Int?, depth: Int) {
+      if (counter >= maxNodes) return
+      val rect = Rect()
+      val readOk =
+        runCatching {
+          node.getBoundsInScreen(rect)
+          val visible = node.isVisibleToUser
+          val farOffscreen =
+            screenHeight > 0 &&
+              (rect.bottom < -250 || rect.top > screenHeight + 250)
+          if (!visible && (depth > maxDepthVisibilityBypass || farOffscreen)) return@runCatching false
+
+          val clsName = node.className?.toString()
+          val initialChildCount = node.childCount
+          if (
+            initialChildCount == 0 &&
+              depth in 1..14 &&
+              (clsName?.contains("WebView", ignoreCase = true) == true ||
+                (rect.width() > 300 && rect.height() > 300))
+          ) {
+            runCatching {
+              node.refresh()
+              node.getBoundsInScreen(rect)
+            }
+          }
+
+          val primaryText = node.text?.toString()
+          val descFallback =
+            node.contentDescription?.toString()
+              ?: if (enhancedCompatibility && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                node.hintText?.toString()
+                  ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) node.paneTitle?.toString() else null
+              } else {
+                null
+              }
+
+          val id = counter++
+          snapshots.add(
+            UiNodeSnapshot(
+              id = id,
+              parentId = parentId,
+              viewIdResourceName = node.viewIdResourceName,
+              className = clsName,
+              text = primaryText,
+              contentDescription = descFallback,
+              bounds = NodeBounds(rect.left, rect.top, rect.right, rect.bottom),
+              isClickable = node.isClickable,
+              isVisibleToUser = node.isVisibleToUser,
+              isEnabled = node.isEnabled,
+              depth = depth,
+            ),
+          )
+          rawMap[id] = node
+          val childCount = node.childCount
+          for (i in 0 until childCount) {
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            traverse(child, id, depth + 1)
+          }
+          true
+        }.getOrDefault(false)
+      if (!readOk) return
+    }
+
+    traverse(root, null, 0)
+    return CapturedTree(snapshots, rawMap)
+  }
+}
+}{treeDecision.javaClass.simpleName}, ${'
+        if (lastStartTapTimeMs > 0L) {
+          val ocrShowsGreyOrStep4 =
+            ocrDecision is ScreenDecision.TapProfileLink ||
+              (ocrDecision is ScreenDecision.WaitingForScreen &&
+                (ocrDecision.reason.contains("gris", ignoreCase = true) ||
+                  ocrDecision.reason.contains("Attente du lien profil Instagram", ignoreCase = true)))
+          if (ocrShowsGreyOrStep4) {
+            hasConfirmedStartGreyOrStep4 = true
+          }
+        }
+        if (ocrDecision is ScreenDecision.TapFollowButton && !isOnPrSocial) {
+          hasEnteredInstagramForTask = true
+          if (firstEnteredInstagramMs == 0L) {
+            firstEnteredInstagramMs = System.currentTimeMillis()
+          }
+        }
+        val blockPrematureOcrFollowVerified =
+          ocrDecision is ScreenDecision.FollowVerified &&
+            (isOnPrSocial ||
+              (treeDecision is ScreenDecision.TapFollowButton && lastFollowTapTimeMs == 0L) ||
+              (lastLinkTapTimeMs == 0L && pkg !in AutomationConfig.INSTAGRAM_PACKAGES && !isBrowserOnIg))
+        val ocrBlocksStaleStart =
+          treeDecision is ScreenDecision.TapStartTask &&
+            ocrDecision is ScreenDecision.WaitingForScreen &&
+            (ocrDecision.reason.contains("gris", ignoreCase = true) ||
+              ocrDecision.reason.contains("rebours", ignoreCase = true) ||
+              ocrDecision.reason.contains("Transition", ignoreCase = true))
+        val treeBlocksStaleStart =
+          ocrDecision is ScreenDecision.TapStartTask &&
+            (treeDecision is ScreenDecision.TapProfileLink ||
+              NodeCalibrator.hasActiveStep4Markers(captured.snapshots) ||
+              (treeDecision is ScreenDecision.WaitingForScreen &&
+                (treeDecision.reason.contains("gris", ignoreCase = true) ||
+                  treeDecision.reason.contains("rebours", ignoreCase = true))))
+        val ocrBlocksStaleVerify =
+          treeDecision is ScreenDecision.TapVerifySubscription &&
+            ocrDecision is ScreenDecision.WaitingForScreen &&
+            ocrDecision.reason.contains("gris", ignoreCase = true)
+        val treeBlocksStaleVerify =
+          ocrDecision is ScreenDecision.TapVerifySubscription &&
+            treeDecision is ScreenDecision.WaitingForScreen &&
+            treeDecision.reason.contains("gris", ignoreCase = true)
+        val ocrBlocksStaleSelect =
+          treeDecision is ScreenDecision.TapSubscriptionTask &&
+            ocrDecision is ScreenDecision.WaitingForScreen &&
+            (ocrDecision.reason.contains("Tâche en cours", ignoreCase = true) ||
+              ocrDecision.reason.contains("gris", ignoreCase = true) ||
+              ocrDecision.reason.contains("rebours", ignoreCase = true) ||
+              ocrDecision.reason.contains("Transition", ignoreCase = true))
+        val treeActiveBanner =
+          NodeCalibrator.inspectActiveTaskBanner(captured.snapshots, screenH)
+        val treeBlocksStaleSelect =
+          ocrDecision is ScreenDecision.TapSubscriptionTask &&
+            ((treeActiveBanner.hasBanner && !treeActiveBanner.isNonInstagram) ||
+              treeDecision is ScreenDecision.TapResumeActiveTask ||
+              (treeDecision is ScreenDecision.WaitingForScreen &&
+                treeDecision.reason.contains("Tâche en cours", ignoreCase = true)))
+        when {
+          blockPrematureOcrFollowVerified -> {
+            finalDecision = treeDecision
+          }
+          ocrBlocksStaleStart -> {
+            finalDecision = ocrDecision
+          }
+          treeBlocksStaleStart -> {
+            finalDecision = treeDecision
+          }
+          ocrBlocksStaleVerify -> {
+            finalDecision = ocrDecision
+          }
+          treeBlocksStaleVerify -> {
+            finalDecision = treeDecision
+          }
+          ocrBlocksStaleSelect -> {
+            finalDecision = ocrDecision
+          }
+          treeBlocksStaleSelect -> {
+            finalDecision = treeDecision
+          }
+          isHighSpecificityDecision(ocrDecision) -> {
+            finalDecision =
+              when {
+                ocrDecision is ScreenDecision.TapStartTask &&
+                  treeDecision is ScreenDecision.TapStartTask ->
+                  ocrDecision.copy(
+                    targetHandle = treeDecision.targetHandle ?: ocrDecision.targetHandle,
+                    rewardUsd = treeDecision.rewardUsd ?: ocrDecision.rewardUsd,
+                  )
+                ocrDecision is ScreenDecision.TapProfileLink &&
+                  treeDecision is ScreenDecision.TapProfileLink ->
+                  ocrDecision.copy(
+                    targetHandle = treeDecision.targetHandle ?: ocrDecision.targetHandle,
+                    rewardUsd = treeDecision.rewardUsd ?: ocrDecision.rewardUsd,
+                  )
+                ocrDecision is ScreenDecision.WaitAndTapNextTask &&
+                  treeDecision is ScreenDecision.WaitAndTapNextTask ->
+                  ocrDecision.copy(
+                    isConfirmedVerification =
+                      ocrDecision.isConfirmedVerification || treeDecision.isConfirmedVerification,
+                  )
+                ocrDecision is ScreenDecision.TapVerifySubscription &&
+                  treeDecision is ScreenDecision.TapVerifySubscription ->
+                  ocrDecision.copy(
+                    isTooFastRetry = ocrDecision.isTooFastRetry || treeDecision.isTooFastRetry,
+                  )
+                else -> ocrDecision
+              }
+          }
+          isHighSpecificityDecision(treeDecision) -> {
+            finalDecision = treeDecision
+          }
+          treeDecision is ScreenDecision.WaitingForScreen &&
+            !(isBrowserOnIg && ocrDecision is ScreenDecision.NavigateToTasksUrl) -> {
+            finalDecision = ocrDecision
+          }
+          ocrDecision is ScreenDecision.TapResumeActiveTask -> {
+            finalDecision = ocrDecision
+          }
+          ocrDecision is ScreenDecision.TapSubscriptionTask -> {
+            finalDecision = ocrDecision
+          }
+        }
+      }
+    }
+
+    // Startup sync: lock onto the real on-screen event on first concrete detection after Start/Resume
+    if (!initialStageSynced) {
+      when {
+        pkg in AutomationConfig.INSTAGRAM_PACKAGES || isBrowserOnIg -> {
+          currentEventStage = TaskEventStage.FOLLOW_PROFILE
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapVerifySubscription -> {
+          currentEventStage = TaskEventStage.VERIFY_SUBSCRIPTION
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.WaitAndTapNextTask -> {
+          currentEventStage = TaskEventStage.POST_VERIFY_AND_NEXT
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapProfileLink -> {
+          currentEventStage = TaskEventStage.OPEN_PROFILE_LINK
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapStartTask ||
+          (finalDecision is ScreenDecision.WaitingForScreen &&
+            (finalDecision.reason.contains("gris", ignoreCase = true) ||
+              finalDecision.reason.contains("rebours", ignoreCase = true))) -> {
+          currentEventStage = TaskEventStage.START_TASK
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapResumeActiveTask -> {
+          currentEventStage = TaskEventStage.SELECT_TASK
+          initialStageSynced = true
+        }
+        finalDecision is ScreenDecision.TapSubscriptionTask -> {
+          currentEventStage = TaskEventStage.SELECT_TASK
+          initialStageSynced = true
+        }
+      }
+    } else {
+      // Closed-gate pre-action promotions (only forward along the pipeline)
+      when {
+        currentEventStage == TaskEventStage.SELECT_TASK &&
+          finalDecision is ScreenDecision.TapStartTask ->
+          advanceEventStage(TaskEventStage.START_TASK)
+        currentEventStage == TaskEventStage.SELECT_TASK &&
+          finalDecision is ScreenDecision.TapProfileLink ->
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+        currentEventStage == TaskEventStage.START_TASK &&
+          finalDecision is ScreenDecision.TapProfileLink ->
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+        currentEventStage == TaskEventStage.OPEN_PROFILE_LINK &&
+          (finalDecision is ScreenDecision.TapFollowButton || finalDecision is ScreenDecision.FollowVerified) ->
+          advanceEventStage(TaskEventStage.FOLLOW_PROFILE)
+        currentEventStage == TaskEventStage.VERIFY_SUBSCRIPTION &&
+          finalDecision is ScreenDecision.WaitAndTapNextTask ->
+          advanceEventStage(TaskEventStage.POST_VERIFY_AND_NEXT)
+        currentEventStage == TaskEventStage.POST_VERIFY_AND_NEXT &&
+          finalDecision is ScreenDecision.TapVerifySubscription ->
+          advanceEventStage(TaskEventStage.VERIFY_SUBSCRIPTION)
+      }
+    }
+
+    val decisionReadyNs = System.nanoTime()
+    val currentKind = decisionKindKey(finalDecision)
+    val isActionable = finalDecision !is ScreenDecision.WaitingForScreen
+    if (isActionable && currentKind == lastDecisionKind) {
+      val baseSameCooldown =
+        when (currentKind) {
+          "start" -> maxOf(1_500L, perf.sameActionDebounceMs)
+          "verify" -> maxOf(2_600L, perf.sameActionDebounceMs)
+          "sub", "resume", "wait_next", "skip_next" -> maxOf(1_400L, perf.sameActionDebounceMs)
+          "keep", "dismiss", "cancel_unfollow", "dismiss_ig_popup", "dismiss_browser_banner", "ig_unavailable" -> maxOf(1_200L, perf.sameActionDebounceMs)
+          else -> perf.sameActionDebounceMs
+        }
+      val sameCooldown =
+        baseSameCooldown +
+          if (state.humanModeEnabled) nextActionJitterMs else 0L
+      if (System.currentTimeMillis() - lastActionTimeMs < sameCooldown) {
+        return
+      }
+    }
+
+    fun executeActionClick(
+      snapshot: UiNodeSnapshot,
+      tapX: Int,
+      tapY: Int,
+      rawNodes: Map<Int, AccessibilityNodeInfo> = captured.rawNodes,
+      allowDodgeRight: Boolean = true,
+    ): Boolean {
+      val tapped =
+        performCalibratedClick(
+          rawNodes = rawNodes,
+          snapshot = snapshot,
+          tapX = tapX,
+          tapY = tapY,
+          screenW = screenW,
+          screenH = screenH,
+          allowDodgeRight = allowDodgeRight,
+        )
+      if (tapped) {
+        lastStageProgressMs = System.currentTimeMillis()
+        val latencyMs = ((System.nanoTime() - decisionReadyNs) / 1_000_000L).coerceAtLeast(1L)
+        AutomationCoordinator.updateReactionLatency(latencyMs)
+      }
+      return tapped
+    }
+
+    if (now < confirmingBrokenTaskCancellationUntilMs && isOnPrSocial && pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+      val confirmCancelBtn = NodeCalibrator.findConfirmCancelTaskButton(captured.snapshots, screenW, screenH)
+      if (confirmCancelBtn != null) {
+        val confirmed = executeActionClick(confirmCancelBtn, confirmCancelBtn.bounds.centerX, confirmCancelBtn.bounds.centerY)
+        if (confirmed) {
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 900L
+          lastDecisionKind = "skip_next"
+          lastActionTimeMs = System.currentTimeMillis()
+          AutomationCoordinator.log(LogLevel.INFO, "✓ Annulation de la tâche bloquée confirmée")
+          return
+        }
+      }
+      if (!NodeCalibrator.hasCancelConfirmationMarkers(captured.snapshots) &&
+        (confirmingBrokenTaskCancellationUntilMs - now) < 5_500L
+      ) {
+        confirmingBrokenTaskCancellationUntilMs = 0L
+      }
+    }
+
+    if (brokenLinkRecoveryPending && isOnPrSocial && pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+      val brokenBtn = NodeCalibrator.findBrokenLinkButton(captured.snapshots, screenW, screenH)
+      if (brokenBtn != null) {
+        val clickedBroken = executeActionClick(brokenBtn, brokenBtn.bounds.centerX, brokenBtn.bounds.centerY)
+        if (clickedBroken) {
+          AutomationCoordinator.recordSkippedFullTask()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 900L
+          lastDecisionKind = "skip_next"
+          lastActionTimeMs = System.currentTimeMillis()
+          AutomationCoordinator.log(LogLevel.WARNING, "⏭ Lien Instagram invalide/bloqué — signalement automatique")
+          return
+        }
+      }
+      if (sameTaskReopenCycles >= 3) {
+        val cancelBtn = NodeCalibrator.findCancelTaskButton(captured.snapshots, screenW, screenH)
+        if (cancelBtn != null) {
+          val clickedCancel = executeActionClick(cancelBtn, cancelBtn.bounds.centerX, cancelBtn.bounds.centerY)
+          if (clickedCancel) {
+            val clickedAt = System.currentTimeMillis()
+            AutomationCoordinator.recordSkippedFullTask()
+            AutomationCoordinator.setHasFollowedCurrentTask(false)
+            resetPerTaskState()
+            confirmingBrokenTaskCancellationUntilMs = clickedAt + 7_500L
+            nextTaskSettlingUntilMs = clickedAt + 700L
+            lastDecisionKind = "skip_next"
+            lastActionTimeMs = clickedAt
+            AutomationCoordinator.log(LogLevel.WARNING, "⏭ Tâche bloquée annulée — passage à la suivante")
+            return
+          }
+        }
+      }
+      val elapsedSinceRequest = now - brokenLinkRecoveryRequestedAtMs
+      if (!NodeCalibrator.hasActiveStep4Markers(captured.snapshots) && elapsedSinceRequest > 5_500L) {
+        brokenLinkRecoveryPending = false
+      }
+    }
+
+    when (finalDecision) {
+      is ScreenDecision.NavigateToTasksUrl -> {
+        if (now < awaitingInstagramUntilMs || isOnPrSocial) {
+          return
+        }
+        waitingReasonCount = 0
+        if (now - lastUrlNavigateTimeMs < 9_000L) return
+        AutomationCoordinator.updatePhase(AutomationPhase.OPENING_CHROME)
+        launchBrowserToTasksUrl()
+        lastDecisionKind = currentKind
+        lastActionTimeMs = System.currentTimeMillis()
+      }
+
+      is ScreenDecision.TapSubscriptionTask -> {
+        AutomationCoordinator.updatePhase(AutomationPhase.SELECTING_TASK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          resetPerTaskState()
+          AutomationCoordinator.clearPendingReward()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          advanceEventStage(TaskEventStage.START_TASK)
+          modalOpeningSettlingUntilMs = clickedAt + 420L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.INFO, "→ Tâche IG sélectionnée")
+        }
+      }
+
+      is ScreenDecision.TapResumeActiveTask -> {
+        AutomationCoordinator.updatePhase(AutomationPhase.SELECTING_TASK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          modalOpeningSettlingUntilMs = clickedAt + 420L
+          if (state.hasFollowedCurrentTask && hasEnteredInstagramForTask) {
+            initialStageSynced = true
+            advanceEventStage(TaskEventStage.VERIFY_SUBSCRIPTION)
+          } else {
+            // Resumed modal may open at Step 3 (Commencer) or Step 4 (Link) — sync dynamically on next frame
+            initialStageSynced = false
+            advanceEventStage(TaskEventStage.SELECT_TASK)
+          }
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.INFO, "→ Reprise « Tâche en cours » (Continuer)")
+        }
+      }
+
+      is ScreenDecision.TapStartTask -> {
+        if (lastStartTapTimeMs > 0L) {
+          val sinceStartMs = now - lastStartTapTimeMs
+          if (NodeCalibrator.hasActiveStep4Markers(captured.snapshots)) {
+            hasConfirmedStartGreyOrStep4 = true
+            AutomationCoordinator.updateTelemetry("Tâche en cours — attente du lien www.instagram.com…")
+            return
+          }
+          if (hasConfirmedStartGreyOrStep4 && sinceStartMs < 15_000L) {
+            AutomationCoordinator.updateTelemetry("« Commencer » cliqué/gris — attente du lien www.instagram.com…")
+            return
+          }
+          if (sinceStartMs < 6_500L) {
+            AutomationCoordinator.updateTelemetry("Attente validation « Commencer » (${(sinceStartMs / 1_000L) + 1}s)…")
+            return
+          }
+        }
+        AutomationCoordinator.updatePhase(AutomationPhase.STARTING_TASK, finalDecision.targetHandle)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          resetPerTaskState()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          AutomationCoordinator.setPendingRewardUsd(finalDecision.rewardUsd, resetPrevious = true)
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          advanceEventStage(TaskEventStage.START_TASK)
+          lastStartTapTimeMs = clickedAt
+          awaitingProfileLinkAfterStart = true
+          hasConfirmedStartGreyOrStep4 = false
+          CalibrationCache.recordStart(finalDecision.tapX, finalDecision.tapY)
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          val handleInfo = finalDecision.targetHandle?.let { " $it" }.orEmpty()
+          val rewardInfo = finalDecision.rewardUsd?.let { String.format(java.util.Locale.US, " ($%.4f)", it) }.orEmpty()
+          AutomationCoordinator.log(LogLevel.INFO, "→ Clic « Commencer »$handleInfo$rewardInfo")
+        }
+      }
+
+      is ScreenDecision.TapProfileLink -> {
+        waitingReasonCount = 0
+        followReturnAttempts = 0
+        val minLinkWait =
+          if (!hasLeftBrowserAfterLinkTap && lastLinkTapTimeMs > 0L) {
+            maxOf(4_500L, perf.sameActionDebounceMs * 6L)
+          } else {
+            maxOf(2_400L, perf.sameActionDebounceMs * 4L)
+          }
+        if (now - lastLinkTapTimeMs < minLinkWait) return
+        val taskKey = finalDecision.targetHandle ?: state.activeTargetHandle ?: "${finalDecision.tapY}"
+        if (lastTargetTaskKey != taskKey) {
+          sameTaskReopenCycles = 0
+          lastTargetTaskKey = taskKey
+        }
+        AutomationCoordinator.setPendingRewardUsd(finalDecision.rewardUsd, resetPrevious = false)
+        AutomationCoordinator.updatePhase(
+          AutomationPhase.OPENING_PROFILE_LINK,
+          finalDecision.targetHandle ?: state.activeTargetHandle,
+        )
+        val tapped =
+          executeActionClick(
+            snapshot = finalDecision.node,
+            tapX = finalDecision.tapX,
+            tapY = finalDecision.tapY,
+            allowDodgeRight = false,
+          )
+        if (tapped) {
+          CalibrationCache.recordProfileLink(finalDecision.tapX, finalDecision.tapY)
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          hasLeftBrowserAfterLinkTap = false
+          awaitingProfileLinkAfterStart = false
+          hasConfirmedStartGreyOrStep4 = true
+          lastLinkTapTimeMs = clickedAt
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          awaitingInstagramUntilMs = clickedAt + 12_000L
+          val handleInfo = (finalDecision.targetHandle ?: state.activeTargetHandle)?.let { " $it" }.orEmpty()
+          AutomationCoordinator.log(LogLevel.INFO, "→ Ouverture du profil$handleInfo")
+        }
+      }
+
+      is ScreenDecision.TapOpenInInstagramPrompt -> {
+        waitingReasonCount = 0
+        val minPromptWait = maxOf(900L, perf.sameActionDebounceMs * 2L)
+        if (now - lastPromptTapTimeMs < minPromptWait) return
+        AutomationCoordinator.updatePhase(AutomationPhase.OPENING_PROFILE_LINK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          initialStageSynced = true
+          lastPromptTapTimeMs = clickedAt
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          awaitingInstagramUntilMs = clickedAt + 12_000L
+          AutomationCoordinator.log(LogLevel.INFO, "→ Ouverture dans ${finalDecision.promptLabel}")
+        }
+      }
+
+      is ScreenDecision.TapFollowButton -> {
+        waitingReasonCount = 0
+        awaitingInstagramUntilMs = 0L
+        hasLeftBrowserAfterLinkTap = true
+        hasEnteredInstagramForTask = true
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
+        awaitingProfileLinkAfterStart = false
+        preFollowedConfirmStreak = 0
+
+        val elapsedInIg = now - firstEnteredInstagramMs
+        val expectedHandle = state.activeTargetHandle?.trim()?.removePrefix("@")?.lowercase()
+        val visibleHandle = NodeCalibrator.detectVisibleInstagramHandle(captured.snapshots, screenW, screenH)
+        val expectedHandleVisible =
+          expectedHandle == null ||
+            NodeCalibrator.containsExpectedInstagramHandle(captured.snapshots, expectedHandle, screenH)
+
+        // Reopen at most ONCE if an obviously stale previous profile stayed on screen; never loop endlessly (handles may have been renamed).
+        if (expectedHandle != null &&
+          !expectedHandleVisible &&
+          visibleHandle != null &&
+          visibleHandle != expectedHandle &&
+          !visibleHandle.contains(expectedHandle) &&
+          !expectedHandle.contains(visibleHandle) &&
+          followLinkReopenCount < 1
+        ) {
+          instagramProfileReadyAtMs = 0L
+          if (elapsedInIg >= 3_500L) {
+            followLinkReopenCount++
+            sameTaskReopenCycles++
+            hasEnteredInstagramForTask = false
+            firstEnteredInstagramMs = 0L
+            lastFollowTapTimeMs = 0L
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Ancien profil affiché (@$visibleHandle) — réouverture du lien…")
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            bringBrowserToFront(state.preferredBrowserPackage)
+            return
+          }
+          AutomationCoordinator.updateTelemetry("Redirection vers @$expectedHandle en cours…")
+          return
+        }
+
+        val hasProfileStructure =
+          finalDecision.node.className == "color.InstagramFollow" ||
+            NodeCalibrator.hasInstagramProfileStructure(captured.snapshots, screenH) ||
+            expectedHandleVisible ||
+            isBrowserOnIg
+
+        val looksLikeFeedScreen =
+          expectedHandle != null &&
+            !expectedHandleVisible &&
+            NodeCalibrator.looksLikeInstagramFeedScreen(captured.snapshots, screenH)
+
+        if (looksLikeFeedScreen || (!hasProfileStructure && elapsedInIg >= 5_500L)) {
+          if (followLinkReopenCount < 1) {
+            followLinkReopenCount++
+            sameTaskReopenCycles++
+            hasEnteredInstagramForTask = false
+            firstEnteredInstagramMs = 0L
+            instagramProfileReadyAtMs = 0L
+            lastFollowTapTimeMs = 0L
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Fil d'actualité / hors profil détecté — réouverture du lien…")
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            bringBrowserToFront(state.preferredBrowserPackage)
+            return
+          }
+          AutomationCoordinator.updateTelemetry("Attente du profil @$expectedHandle…")
+          return
+        }
+
+        if (!hasProfileStructure && elapsedInIg < 4_500L) {
+          instagramProfileReadyAtMs = 0L
+          AutomationCoordinator.updateTelemetry("Chargement du profil Instagram…")
+          return
+        }
+
+        if (expectedHandle != null && !expectedHandleVisible && elapsedInIg < 2_200L) {
+          AutomationCoordinator.updateTelemetry("Attente affichage de @$expectedHandle…")
+          return
+        }
+
+        if (instagramProfileReadyAtMs == 0L) {
+          instagramProfileReadyAtMs = now
+        }
+        val settleSinceReady = now - instagramProfileReadyAtMs
+        if (settleSinceReady < 480L) {
+          AutomationCoordinator.updateTelemetry("Stabilisation du profil Instagram…")
+          return
+        }
+
+        if (followTapAttempts >= 4) {
+          sameTaskReopenCycles++
+          followTapAttempts = 0
+          hasEnteredInstagramForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          lastFollowTapTimeMs = 0L
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ « Suivre » bloqué 3× — signalement lien cassé…")
+          } else {
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ « Suivre » sans réaction — réouverture du profil…")
+          }
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          return
+        }
+
+        val minFollowWait = maxOf(3_200L, perf.sameActionDebounceMs * 4L)
+        if (lastFollowTapTimeMs > 0L && now - lastFollowTapTimeMs < minFollowWait) return
+        AutomationCoordinator.updatePhase(AutomationPhase.FOLLOWING_PROFILE)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          followTapAttempts++
+          CalibrationCache.recordFollow(finalDecision.tapX, finalDecision.tapY)
+          lastFollowTapTimeMs = System.currentTimeMillis()
+          lastFollowTapY = finalDecision.tapY
+          lastDecisionKind = currentKind
+          lastActionTimeMs = lastFollowTapTimeMs
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(
+            LogLevel.INFO,
+            if (followTapAttempts > 1) "→ Nouvel essai sur « Suivre » (#$followTapAttempts)"
+            else "→ Clic sur « Suivre »",
+          )
+        }
+      }
+
+      is ScreenDecision.FollowVerified -> {
+        // Safety guard: never treat pr.social or a pre-link state as followed!
+        if ((isOnPrSocial && pkg !in AutomationConfig.INSTAGRAM_PACKAGES) ||
+          (!hasEnteredInstagramForTask && pkg !in AutomationConfig.INSTAGRAM_PACKAGES)
+        ) {
+          preFollowedConfirmStreak = 0
+          AutomationCoordinator.updateTelemetry("Attente ouverture du profil Instagram…")
+          return
+        }
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
+        val elapsedInIg = now - firstEnteredInstagramMs
+        val expectedHandle = state.activeTargetHandle?.trim()?.removePrefix("@")?.lowercase()
+        val visibleHandle = NodeCalibrator.detectVisibleInstagramHandle(captured.snapshots, screenW, screenH)
+        val expectedHandleVisible =
+          expectedHandle == null ||
+            NodeCalibrator.containsExpectedInstagramHandle(captured.snapshots, expectedHandle, screenH)
+
+        if (expectedHandle != null &&
+          !expectedHandleVisible &&
+          visibleHandle != null &&
+          visibleHandle != expectedHandle &&
+          !visibleHandle.contains(expectedHandle) &&
+          !expectedHandle.contains(visibleHandle) &&
+          followLinkReopenCount < 1
+        ) {
+          preFollowedConfirmStreak = 0
+          if (elapsedInIg >= 3_800L) {
+            followLinkReopenCount++
+            sameTaskReopenCycles++
+            hasEnteredInstagramForTask = false
+            firstEnteredInstagramMs = 0L
+            instagramProfileReadyAtMs = 0L
+            lastFollowTapTimeMs = 0L
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Profil Instagram incorrect (@$visibleHandle) — réouverture du lien…")
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            bringBrowserToFront(state.preferredBrowserPackage)
+            return
+          }
+          AutomationCoordinator.updateTelemetry("Attente redirection vers @$expectedHandle…")
+          return
+        }
+
+        // If Follow was NOT tapped by us during this task, guard against stale previous IG profile screens
+        // or premature matches before the target profile actually finishes loading.
+        if (lastFollowTapTimeMs == 0L) {
+          if (lastLinkTapTimeMs == 0L && pkg !in AutomationConfig.INSTAGRAM_PACKAGES && !isBrowserOnIg) {
+            preFollowedConfirmStreak = 0
+            AutomationCoordinator.updateTelemetry("Attente ouverture du lien Instagram…")
+            return
+          }
+          val hasProfileLoaded =
+            NodeCalibrator.hasInstagramProfileStructure(captured.snapshots, screenH) ||
+              expectedHandleVisible ||
+              isBrowserOnIg
+          if (!hasProfileLoaded && elapsedInIg < 6_000L) {
+            preFollowedConfirmStreak = 0
+            AutomationCoordinator.updateTelemetry("Chargement du profil Instagram…")
+            return
+          }
+          preFollowedConfirmStreak++
+          val elapsedSinceLink = if (lastLinkTapTimeMs > 0L) now - lastLinkTapTimeMs else elapsedInIg
+          val minIgWait = if (expectedHandle != null && !expectedHandleVisible) 4_800L else 4_200L
+          val minStreak = if (expectedHandle != null && !expectedHandleVisible) 5 else 4
+          if (preFollowedConfirmStreak < minStreak || elapsedInIg < minIgWait || elapsedSinceLink < 4_200L) {
+            val remSec = ((maxOf(minIgWait - elapsedInIg, 4_200L - elapsedSinceLink)).coerceAtLeast(0L) / 1000L) + 1L
+            AutomationCoordinator.updateTelemetry("Vérification du profil sur Instagram (${remSec}s)…")
+            return
+          }
+        }
+        waitingReasonCount = 0
+        awaitingInstagramUntilMs = 0L
+        awaitingProfileLinkAfterStart = false
+        followReturnAttempts = 0
+        AutomationCoordinator.setHasFollowedCurrentTask(true)
+        AutomationCoordinator.updatePhase(AutomationPhase.VERIFYING_FOLLOWED)
+        AutomationCoordinator.log(LogLevel.SUCCESS, "✓ Suivi confirmé (${finalDecision.matchedLabel})")
+
+        // Keep Instagram in foreground long enough after tapping Follow so the follow request completes cleanly
+        val minFollowDwell =
+          if (lastFollowTapTimeMs > 0L) {
+            val targetAt = lastFollowTapTimeMs + maxOf(1_500L, perf.postVerifyFollowDelayMs * 4L)
+            (targetAt - System.currentTimeMillis()).coerceAtLeast(perf.postVerifyFollowDelayMs)
+          } else {
+            perf.postVerifyFollowDelayMs
+          }
+        var dwellRemaining = minFollowDwell
+        while (dwellRemaining > 0L) {
+          lastTickHeartbeatMs = System.currentTimeMillis()
+          lastStageProgressMs = lastTickHeartbeatMs
+          val cur = AutomationCoordinator.state.value
+          if (!cur.isRunning || cur.isPaused) return
+          val step = minOf(250L, dwellRemaining)
+          delay(step)
+          dwellRemaining -= step
+        }
+
+        // Close Event 4 (FOLLOW_PROFILE) definitively and open Event 5 (RETURN_TO_BROWSER)
+        initialStageSynced = true
+        advanceEventStage(TaskEventStage.RETURN_TO_BROWSER)
+        triggerReturnToBrowserFromStage5(state, pkg, screenW, screenH, perf, workDispatcher)
+        lastDecisionKind = currentKind
+        lastActionTimeMs = System.currentTimeMillis()
+      }
+
+      is ScreenDecision.TapRecentsBrowserCard -> {
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          returningViaRecentsUntilMs = 0L
+          recentsSwitchAttempts = 0
+          returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(350L, perf.returnSettlementMs * 2L)
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          AutomationCoordinator.log(LogLevel.INFO, "→ Retour sur ${finalDecision.browserName}")
+        }
+      }
+
+      is ScreenDecision.TapVerifySubscription -> {
+        // Safety guard: never click Verify unless Instagram profile follow genuinely happened!
+        val actuallyVisitedIg = hasEnteredInstagramForTask &&
+          (lastLinkTapTimeMs > 0L || lastFollowTapTimeMs > 0L || state.hasFollowedCurrentTask)
+        if (!state.hasFollowedCurrentTask || awaitingProfileLinkAfterStart || !actuallyVisitedIg) {
+          tooFastDetectedAtMs = 0L
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          hasEnteredInstagramForTask = false
+          preFollowedConfirmStreak = 0
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          AutomationCoordinator.updateTelemetry(
+            if (awaitingProfileLinkAfterStart) {
+              "Attente du clic sur www.instagram.com avant vérification…"
+            } else {
+              "Suivi non effectué — ouverture du lien Instagram requise…"
+            },
+          )
+          return
+        }
+        waitingReasonCount = 0
+        followReturnAttempts = 0
+
+        if (finalDecision.isTooFastRetry) {
+          if (tooFastRetryCount >= 4 || verifyTapRetries >= 7) {
+            sameTaskReopenCycles++
+            AutomationCoordinator.log(
+              LogLevel.WARNING,
+              if (sameTaskReopenCycles >= 3) "⚠ « Revérifier » bloqué — signalement lien cassé…"
+              else "⚠ « Revérifier » épuisé — réouverture du profil Instagram…",
+            )
+            AutomationCoordinator.setHasFollowedCurrentTask(false)
+            hasEnteredInstagramForTask = false
+            hasLeftBrowserAfterLinkTap = false
+            hasClickedVerifyForTask = false
+            firstEnteredInstagramMs = 0L
+            instagramProfileReadyAtMs = 0L
+            followTapAttempts = 0
+            followReturnAttempts = 0
+            preFollowedConfirmStreak = 0
+            lastFollowTapTimeMs = 0L
+            verifyTapRetries = 0
+            tooFastDetectedAtMs = 0L
+            tooFastRetryCount = 0
+            if (sameTaskReopenCycles >= 3) {
+              brokenLinkRecoveryPending = true
+              brokenLinkRecoveryRequestedAtMs = now
+            }
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            return
+          }
+          if (tooFastDetectedAtMs == 0L) {
+            tooFastDetectedAtMs = now
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ « Un peu trop vite » détecté — pause avant « Revérifier »")
+          }
+          val requiredWaitMs = 5_500L + (tooFastRetryCount * 2_000L)
+          val waitedMs = now - tooFastDetectedAtMs
+          if (waitedMs < requiredWaitMs) {
+            val remSec = ((requiredWaitMs - waitedMs) / 1000L) + 1L
+            AutomationCoordinator.updateTelemetry("« Un peu trop vite » — « Revérifier » dans ${remSec}s…")
+            return
+          }
+        } else {
+          tooFastDetectedAtMs = 0L
+          if (verifyTapRetries == 0 && lastLinkTapTimeMs > 0L) {
+            val elapsedSinceLink = now - lastLinkTapTimeMs
+            val minTotalBeforeVerifyMs = 6_200L
+            if (elapsedSinceLink < minTotalBeforeVerifyMs) {
+              val remSec = ((minTotalBeforeVerifyMs - elapsedSinceLink) / 1000L) + 1L
+              AutomationCoordinator.updateTelemetry("Attente anti « trop vite » (${remSec}s)…")
+              return
+            }
+          }
+        }
+
+        if (verifyTapRetries >= 7) {
+          sameTaskReopenCycles++
+          AutomationCoordinator.log(
+            LogLevel.WARNING,
+            if (sameTaskReopenCycles >= 3) "⚠ Vérification bloquée — signalement lien cassé…"
+            else "⚠ Vérification bloquée — reprise du lien Instagram",
+          )
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          hasEnteredInstagramForTask = false
+          hasLeftBrowserAfterLinkTap = false
+          hasClickedVerifyForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          followTapAttempts = 0
+          followReturnAttempts = 0
+          preFollowedConfirmStreak = 0
+          lastFollowTapTimeMs = 0L
+          verifyTapRetries = 0
+          tooFastDetectedAtMs = 0L
+          tooFastRetryCount = 0
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+          }
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          return
+        }
+        if (AutomationCoordinator.state.value.pendingRewardUsd <= 0.0) {
+          AutomationCoordinator.setPendingRewardUsd(
+            NodeCalibrator.extractRewardUsd(captured.snapshots, screenH),
+            resetPrevious = false,
+          )
+        }
+        AutomationCoordinator.updatePhase(AutomationPhase.VERIFYING_SUBSCRIPTION)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          verifyTapRetries++
+          if (finalDecision.isTooFastRetry) {
+            tooFastRetryCount++
+            tooFastDetectedAtMs = 0L
+          }
+          hasClickedVerifyForTask = true
+          CalibrationCache.recordVerify(finalDecision.tapX, finalDecision.tapY)
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(
+            LogLevel.INFO,
+            if (finalDecision.isTooFastRetry) "→ Clic « Revérifier » (#$tooFastRetryCount)"
+            else "→ Clic « Vérifier mon abonnement »",
+          )
+        }
+      }
+
+      is ScreenDecision.WaitAndTapNextTask -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.updatePhase(AutomationPhase.WAITING_POST_VERIFY)
+        var remaining = AutomationConfig.POST_VERIFY_WAIT_MS
+        while (remaining > 0L) {
+          lastTickHeartbeatMs = System.currentTimeMillis()
+          lastStageProgressMs = lastTickHeartbeatMs
+          val cur = AutomationCoordinator.state.value
+          if (!cur.isRunning) return
+          if (!cur.isPaused) {
+            AutomationCoordinator.updatePostVerifyRemaining(remaining)
+            delay(250L)
+            remaining -= 250L
+          } else {
+            delay(350L)
+          }
+        }
+        AutomationCoordinator.updatePostVerifyRemaining(0L)
+
+        var nextTapX = finalDecision.tapX
+        var nextTapY = finalDecision.tapY
+        var nextNode = finalDecision.node
+        var nextRawNodes = captured.rawNodes
+
+        var freshRoot = findTargetWindowRoot()
+        if (freshRoot == null) {
+          delay(450L)
+          freshRoot = findTargetWindowRoot()
+        }
+        val freshCaptured = freshRoot?.let { captureTree(it, screenHeight = screenH, enhancedCompatibility = !state.effectiveOcrEnabled) }
+        val freshTreeDecision =
+          freshCaptured?.let {
+            NodeCalibrator.analyzeScreen(
+              packageName = freshRoot.packageName?.toString().orEmpty(),
+              nodes = it.snapshots,
+              screenWidth = screenW,
+              screenHeight = screenH,
+              hasFollowedCurrentTask = true,
+              preferInstagramLite = preferIgLite,
+              expectedStage = TaskEventStage.POST_VERIFY_AND_NEXT,
+              knownOwnCompteHandle = ownAccountHandle,
+            )
+          }
+
+        var freshOcrDecision: ScreenDecision? = null
+        if (freshTreeDecision is ScreenDecision.WaitAndTapNextTask) {
+          nextTapX = freshTreeDecision.tapX
+          nextTapY = freshTreeDecision.tapY
+          nextNode = freshTreeDecision.node
+          nextRawNodes = freshCaptured.rawNodes
+        } else if (
+          freshTreeDecision !is ScreenDecision.TapNextTaskImmediate &&
+            freshTreeDecision !is ScreenDecision.TapVerifySubscription &&
+            state.effectiveOcrEnabled &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        ) {
+          lastScreenshotTimeMs = System.currentTimeMillis()
+          val freshOcr =
+            withTimeoutOrNull(4_500L) {
+              ocrRecognizer.captureAndAnalyze(
+                service = this@TaskPilotAccessibilityService,
+                packageName = freshRoot?.packageName?.toString().orEmpty(),
+                screenWidth = screenW,
+                screenHeight = screenH,
+                hasFollowedCurrentTask = true,
+                preferInstagramLite = preferIgLite,
+                recentlyTappedFollow = false,
+                isOnPrSocialHint = true,
+                ignoreOverlayRect = overlay?.getOverlayBounds(),
+                expectedStage = TaskEventStage.POST_VERIFY_AND_NEXT,
+                knownOwnCompteHandle = ownAccountHandle,
+              )
+            }
+          freshOcrDecision = freshOcr?.decision
+          if (freshOcrDecision is ScreenDecision.WaitAndTapNextTask) {
+            nextTapX = freshOcrDecision.tapX
+            nextTapY = freshOcrDecision.tapY
+            nextNode = freshOcrDecision.node
+          }
+        }
+
+        // If verification reverted back to "Vérifier mon abonnement", reopen Event 6 and retry instead of counting or skipping
+        if (freshTreeDecision is ScreenDecision.TapVerifySubscription ||
+          freshOcrDecision is ScreenDecision.TapVerifySubscription
+        ) {
+          advanceEventStage(TaskEventStage.VERIFY_SUBSCRIPTION)
+          AutomationCoordinator.updateTelemetry("Vérification à relancer — nouvel essai…")
+          return
+        }
+
+        // If PR Social switched to failure / unavailable ("Toutes les places...", "Échoué", etc.) during the 5s wait, DO NOT credit!
+        val postWaitFailed =
+          (freshTreeDecision as? ScreenDecision.TapNextTaskImmediate)
+            ?: (freshOcrDecision as? ScreenDecision.TapNextTaskImmediate)
+        if (postWaitFailed != null) {
+          AutomationCoordinator.updatePhase(AutomationPhase.SKIPPING_FULL_TASK)
+          val skippedTapped =
+            executeActionClick(
+              postWaitFailed.node,
+              postWaitFailed.tapX,
+              postWaitFailed.tapY,
+              freshCaptured?.rawNodes ?: nextRawNodes,
+            )
+          if (skippedTapped) {
+            CalibrationCache.recordNextTask(postWaitFailed.tapX, postWaitFailed.tapY)
+            AutomationCoordinator.recordSkippedFullTask()
+            AutomationCoordinator.setHasFollowedCurrentTask(false)
+            resetPerTaskState()
+            nextTaskSettlingUntilMs = System.currentTimeMillis() + 500L
+            lastDecisionKind = "skip_next"
+            lastActionTimeMs = System.currentTimeMillis()
+            refreshNextActionJitter(state.humanModeEnabled, perf)
+            AutomationCoordinator.log(
+              LogLevel.WARNING,
+              "Vérification non créditée — passage à la tâche suivante sans compter de gain.",
+            )
+          }
+          return
+        }
+
+        if (AutomationCoordinator.state.value.pendingRewardUsd <= 0.0) {
+          val fallbackReward =
+            NodeCalibrator.extractRewardUsd(freshCaptured?.snapshots ?: captured.snapshots, screenH)
+          AutomationCoordinator.setPendingRewardUsd(fallbackReward, resetPrevious = false)
+        }
+
+        val confirmedAfterWait =
+          finalDecision.isConfirmedVerification ||
+            (freshTreeDecision as? ScreenDecision.WaitAndTapNextTask)?.isConfirmedVerification == true ||
+            (freshOcrDecision as? ScreenDecision.WaitAndTapNextTask)?.isConfirmedVerification == true ||
+            (hasClickedVerifyForTask && hasEnteredInstagramForTask)
+
+        if (!verifiedThisTask) {
+          if (confirmedAfterWait && hasEnteredInstagramForTask) {
+            verifiedThisTask = true
+            AutomationCoordinator.recordVerifiedTask()
+            val updatedState = AutomationCoordinator.state.value
+            AutomationCoordinator.log(
+              LogLevel.SUCCESS,
+              "✓ Tâche vérifiée • Gains : ${updatedState.formattedEarningsUsd} (${updatedState.currentCycleLoops}/${updatedState.maxLoopsPerCycle})",
+            )
+          } else {
+            AutomationCoordinator.clearPendingReward()
+            AutomationCoordinator.log(
+              LogLevel.WARNING,
+              "⚠ Gain non confirmé — tâche suivante",
+            )
+          }
+        }
+
+        val freshNextStillVisible =
+          freshTreeDecision is ScreenDecision.WaitAndTapNextTask ||
+            freshOcrDecision is ScreenDecision.WaitAndTapNextTask
+        val modalAlreadyClosed =
+          freshCaptured != null && !NodeCalibrator.hasPrSocialModalMarkers(freshCaptured.snapshots)
+
+        if (!freshNextStillVisible && (modalAlreadyClosed || (freshCaptured == null && freshOcrDecision == null))) {
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 300L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          checkCycleLimitReached()
+          return
+        }
+
+        AutomationCoordinator.updatePhase(AutomationPhase.CLICKING_NEXT_TASK)
+        val tappedNext = executeActionClick(nextNode, nextTapX, nextTapY, nextRawNodes)
+        if (tappedNext) {
+          CalibrationCache.recordNextTask(nextTapX, nextTapY)
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 500L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.INFO, "→ Passage à la tâche suivante")
+          checkCycleLimitReached()
+        }
+      }
+
+      is ScreenDecision.TapNextTaskImmediate -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.updatePhase(AutomationPhase.SKIPPING_FULL_TASK)
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          CalibrationCache.recordNextTask(finalDecision.tapX, finalDecision.tapY)
+          AutomationCoordinator.recordSkippedFullTask()
+          AutomationCoordinator.setHasFollowedCurrentTask(false)
+          resetPerTaskState()
+          nextTaskSettlingUntilMs = System.currentTimeMillis() + 500L
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          val updatedState = AutomationCoordinator.state.value
+          AutomationCoordinator.log(
+            LogLevel.WARNING,
+            "⏭ Places prises → suivante (${updatedState.currentCycleLoops}/${updatedState.maxLoopsPerCycle})",
+          )
+        }
+      }
+
+      is ScreenDecision.TapKeepTask -> {
+        if (now < confirmingBrokenTaskCancellationUntilMs) {
+          return
+        }
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.WARNING, "→ Maintien de la tâche (évite l'annulation)")
+        }
+      }
+
+      is ScreenDecision.DismissWrongTaskModal -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.clearPendingReward()
+        AutomationCoordinator.setHasFollowedCurrentTask(false)
+        resetPerTaskState()
+        nextTaskSettlingUntilMs = System.currentTimeMillis() + 400L
+        val closeNode = finalDecision.node
+        val dismissed =
+          if (closeNode != null) {
+            executeActionClick(closeNode, finalDecision.tapX, finalDecision.tapY)
+          } else {
+            performBack3Button()
+          }
+        if (!dismissed) {
+          performBack3Button()
+        }
+        lastDecisionKind = currentKind
+        lastActionTimeMs = System.currentTimeMillis()
+        refreshNextActionJitter(state.humanModeEnabled, perf)
+        AutomationCoordinator.log(
+          LogLevel.INFO,
+          "⏭ Tâche non-Instagram ignorée (${finalDecision.detectedLabel})",
+        )
+      }
+
+      is ScreenDecision.TapCancelUnfollowModal -> {
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          lastFollowTapTimeMs = clickedAt
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          nextTaskSettlingUntilMs = clickedAt + 900L
+          AutomationCoordinator.log(LogLevel.WARNING, "🛡 Pop-up « Se désabonner » évitée (clic « Annuler »)")
+        }
+      }
+
+      is ScreenDecision.DismissInstagramPopup -> {
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          nextTaskSettlingUntilMs = clickedAt + 650L
+          AutomationCoordinator.log(LogLevel.INFO, "→ Pop-up Instagram fermée (${finalDecision.label})")
+        }
+      }
+
+      is ScreenDecision.DismissBrowserBanner -> {
+        waitingReasonCount = 0
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          val clickedAt = System.currentTimeMillis()
+          lastDecisionKind = currentKind
+          lastActionTimeMs = clickedAt
+          nextTaskSettlingUntilMs = clickedAt + 550L
+          AutomationCoordinator.log(LogLevel.INFO, "→ Bannière navigateur fermée (${finalDecision.label})")
+        }
+      }
+
+      is ScreenDecision.InstagramProfileUnavailable -> {
+        waitingReasonCount = 0
+        hasEnteredInstagramForTask = true
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
+        val elapsedInIg = now - firstEnteredInstagramMs
+        if (elapsedInIg < 2_400L) {
+          AutomationCoordinator.updateTelemetry("Vérification de la disponibilité du profil…")
+          return
+        }
+        sameTaskReopenCycles++
+        if (followLinkReopenCount < 1 && sameTaskReopenCycles <= 1) {
+          followLinkReopenCount++
+          hasEnteredInstagramForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          lastFollowTapTimeMs = 0L
+          AutomationCoordinator.log(LogLevel.WARNING, "↻ Profil indisponible — réessai d'ouverture du lien…")
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          nextTaskSettlingUntilMs = now + 700L
+        } else {
+          brokenLinkRecoveryPending = true
+          brokenLinkRecoveryRequestedAtMs = now
+          hasEnteredInstagramForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          lastFollowTapTimeMs = 0L
+          AutomationCoordinator.log(LogLevel.WARNING, "⚠ ${finalDecision.reason} Retour pour signaler le lien…")
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          nextTaskSettlingUntilMs = now + 700L
+        }
+      }
+
+      is ScreenDecision.AlertInstagramBlockedOrLogin -> {
+        waitingReasonCount = 0
+        AutomationCoordinator.pauseForAlert(finalDecision.reason)
+      }
+
+      is ScreenDecision.WaitingForScreen -> {
+        waitingReasonCount++
+        AutomationCoordinator.updateTelemetry(finalDecision.reason)
+        if (
+          finalDecision.reason.contains("recherche de « Continuer »", ignoreCase = true) &&
+            waitingReasonCount >= 2
+        ) {
+          val hudBounds = overlay?.getOverlayBounds()
+          if (hudBounds != null && hudBounds.top < (screenH * 0.48f).toInt()) {
+            overlay?.nudgeAwayFromTargetY((screenH * 0.22f).toInt(), screenH)
+          }
+        }
+        val isOnInstagramScreen =
+          pkg in AutomationConfig.INSTAGRAM_PACKAGES ||
+            isOnInstagramBrowserScreen(captured.snapshots, screenH)
+        val isOnPrSocialScreen =
+          isOnPrSocial ||
+            captured.snapshots.any {
+              val t = it.text?.lowercase().orEmpty()
+              t.contains("pr.social") || t.contains("abonnement sur instagram") || t.contains("tâches")
+            }
+        val activeBanner = NodeCalibrator.inspectActiveTaskBanner(captured.snapshots, screenH)
+        val stallElapsedMs = if (lastStageProgressMs > 0L) now - lastStageProgressMs else 0L
+
+        if (
+          currentEventStage == TaskEventStage.START_TASK &&
+            lastStartTapTimeMs == 0L &&
+            isOnPrSocialScreen &&
+            pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES &&
+            !NodeCalibrator.hasPrSocialModalMarkers(captured.snapshots) &&
+            now >= modalOpeningSettlingUntilMs &&
+            stallElapsedMs >= 2_400L
+        ) {
+          waitingReasonCount = 0
+          lastDecisionKind = null
+          lastActionTimeMs = 0L
+          advanceEventStage(TaskEventStage.SELECT_TASK)
+          AutomationCoordinator.log(LogLevel.INFO, "↻ Réouverture de la tâche…")
+          wakeSignal.trySend(Unit)
+        } else if (
+          currentEventStage == TaskEventStage.SELECT_TASK &&
+            stallElapsedMs >= 22_000L &&
+            now >= awaitingInstagramUntilMs &&
+            now - lastUrlNavigateTimeMs >= 18_000L
+        ) {
+          lastStageProgressMs = now
+          waitingReasonCount = 0
+          selectScrollSwipeCount = 0
+          AutomationCoordinator.log(LogLevel.INFO, "↻ Actualisation automatique de pr.social/tasks…")
+          launchBrowserToTasksUrl()
+          nextTaskSettlingUntilMs = now + 1_200L
+        } else if (
+          currentEventStage == TaskEventStage.FOLLOW_PROFILE &&
+            lastFollowTapTimeMs == 0L &&
+            ((followLinkReopenCount < 1 && stallElapsedMs >= 11_000L) ||
+              (followLinkReopenCount >= 1 && stallElapsedMs >= 16_000L))
+        ) {
+          followLinkReopenCount++
+          sameTaskReopenCycles++
+          lastStageProgressMs = now
+          waitingReasonCount = 0
+          hasEnteredInstagramForTask = false
+          hasLeftBrowserAfterLinkTap = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          preFollowedConfirmStreak = 0
+          followTapAttempts = 0
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ Profil Instagram injoignable — signalement lien cassé…")
+          } else {
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Profil Instagram non chargé — réouverture du lien…")
+          }
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          nextTaskSettlingUntilMs = now + 700L
+        } else if (
+          currentEventStage != TaskEventStage.SELECT_TASK &&
+            stallElapsedMs >= 28_000L &&
+            now >= awaitingInstagramUntilMs
+        ) {
+          sameTaskReopenCycles++
+          if (sameTaskReopenCycles >= 3) {
+            brokenLinkRecoveryPending = true
+            brokenLinkRecoveryRequestedAtMs = now
+          }
+          lastStageProgressMs = now
+          waitingReasonCount = 0
+          initialStageSynced = false
+          awaitingProfileLinkAfterStart = false
+          returningViaRecentsUntilMs = 0L
+          hasEnteredInstagramForTask = false
+          hasLeftBrowserAfterLinkTap = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          preFollowedConfirmStreak = 0
+          followTapAttempts = 0
+          followReturnAttempts = 0
+          AutomationCoordinator.log(LogLevel.WARNING, "↻ Blocage détecté (${currentEventStage.name}) — resynchronisation auto…")
+          if (pkg !in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+            bringBrowserToFront(state.preferredBrowserPackage)
+          }
+          advanceEventStage(TaskEventStage.SELECT_TASK)
+          nextTaskSettlingUntilMs = now + 700L
+        } else if (
+          currentEventStage == TaskEventStage.SELECT_TASK &&
+            waitingReasonCount >= 6 &&
+            now >= awaitingInstagramUntilMs &&
+            now - lastSwipeUpTimeMs >= 2_800L &&
+            !isOnInstagramScreen &&
+            isOnPrSocialScreen &&
+            pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES &&
+            (!activeBanner.hasBanner || activeBanner.isNonInstagram) &&
+            !NodeCalibrator.hasPrSocialModalMarkers(captured.snapshots) &&
+            !finalDecision.reason.contains("Aucune tâche", ignoreCase = true) &&
+            !finalDecision.reason.contains("Session pr.social", ignoreCase = true) &&
+            !finalDecision.reason.contains("Cloudflare", ignoreCase = true)
+        ) {
+          if (selectScrollSwipeCount % 2 == 0) {
+            performSwipeUp(screenW, screenH)
+          } else {
+            performSwipeDown(screenW, screenH)
+          }
+          selectScrollSwipeCount++
+          lastSwipeUpTimeMs = System.currentTimeMillis()
+          nextTaskSettlingUntilMs = lastSwipeUpTimeMs + 500L
+          waitingReasonCount = 0
+        } else if (waitingReasonCount >= 18) {
+          waitingReasonCount = 0
+          AutomationCoordinator.log(LogLevel.INFO, finalDecision.reason)
+        }
+      }
+    }
+  }
+
+  private suspend fun triggerReturnToBrowserFromStage5(
+    state: AutomationState,
+    pkg: String,
+    screenW: Int,
+    screenH: Int,
+    perf: PerformanceProfile,
+    workDispatcher: kotlinx.coroutines.CoroutineDispatcher,
+  ) {
+    followReturnAttempts++
+    AutomationCoordinator.updatePhase(AutomationPhase.RETURNING_TO_CHROME)
+    val isInExternalIgApp = pkg in AutomationConfig.INSTAGRAM_PACKAGES
+    val useRecentsSwitch =
+      isInExternalIgApp &&
+        followReturnAttempts == 1 &&
+        (state.navigationReturnMode == NavigationReturnMode.THREE_BUTTON_RECENTS ||
+          pkg == AutomationConfig.INSTAGRAM_LITE_PACKAGE)
+
+    if (useRecentsSwitch) {
+      val openedRecents = openRecents3Button()
+      if (openedRecents) {
+        returningViaRecentsUntilMs = System.currentTimeMillis() + 2_600L
+        recentsSwitchAttempts = 0
+        val browserLabel = AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)
+        AutomationCoordinator.log(LogLevel.INFO, "→ Retour $browserLabel (Récents)")
+        delay(maxOf(220L, perf.returnSettlementMs))
+        val recentsPkg = rootInActiveWindow?.packageName?.toString().orEmpty()
+        if (recentsPkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+          returningViaRecentsUntilMs = 0L
+          returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(350L, perf.returnSettlementMs * 2L)
+        } else {
+          handleRecentsReturnTick(state, recentsPkg, screenW, screenH, perf, workDispatcher)
+        }
+      } else {
+        bringBrowserToFront(state.preferredBrowserPackage)
+        returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+      }
+    } else if (isInExternalIgApp && state.navigationReturnMode == NavigationReturnMode.THREE_BUTTON_BACK && followReturnAttempts == 1) {
+      val backed = performBack3Button()
+      delay(maxOf(220L, perf.returnSettlementMs))
+      val currentPkg = findTargetWindowRoot()?.packageName?.toString().orEmpty()
+      if (!backed || currentPkg in AutomationConfig.INSTAGRAM_PACKAGES) {
+        bringBrowserToFront(state.preferredBrowserPackage)
+        returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+      }
+    } else if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+      // Instagram opened inside a browser tab (not external IG app): Back exits IG tab back to pr.social/tasks!
+      if (followReturnAttempts <= 2) {
+        val backed = performBack3Button()
+        delay(maxOf(260L, perf.returnSettlementMs * 2L))
+        if (!backed) {
+          launchBrowserToTasksUrl()
+        } else {
+          returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+        }
+      } else {
+        launchBrowserToTasksUrl()
+      }
+    } else {
+      // NEVER send GLOBAL_ACTION_BACK once Recents/Browser transition is underway — Back inside Brave/Chrome closes the PR Social modal!
+      bringBrowserToFront(state.preferredBrowserPackage)
+      returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+    }
+    lastActionTimeMs = System.currentTimeMillis()
+  }
+
+  private suspend fun handleRecentsReturnTick(
+    state: AutomationState,
+    activePkg: String,
+    screenW: Int,
+    screenH: Int,
+    perf: PerformanceProfile,
+    workDispatcher: kotlinx.coroutines.CoroutineDispatcher,
+  ) {
+    recentsSwitchAttempts++
+    val candidateSnapshots = mutableListOf<UiNodeSnapshot>()
+    val candidateRawNodes = mutableMapOf<Int, AccessibilityNodeInfo>()
+
+    val primaryRoot = rootInActiveWindow ?: findTargetWindowRoot(includeSystemUi = true)
+    if (primaryRoot != null) {
+      val captured = captureTree(primaryRoot, enhancedCompatibility = true)
+      candidateSnapshots.addAll(captured.snapshots)
+      candidateRawNodes.putAll(captured.rawNodes)
+    }
+
+    // Also inspect all visible launcher/system windows if primary root didn't yield the browser card
+    var treeCard =
+      NodeCalibrator.findBrowserInRecents(
+        nodes = candidateSnapshots,
+        preferredBrowserPackage = state.preferredBrowserPackage,
+        screenWidth = screenW,
+        screenHeight = screenH,
+      )
+
+    if (treeCard == null) {
+      val extraRoots =
+        runCatching {
+          windows
+            ?.mapNotNull { runCatching { it.root }.getOrNull() }
+            ?.filter {
+              val p = runCatching { it.packageName?.toString() }.getOrNull()
+              it != primaryRoot && p != packageName
+            }
+            .orEmpty()
+        }.getOrDefault(emptyList())
+      for (winRoot in extraRoots) {
+        val extraCaptured = captureTree(winRoot, enhancedCompatibility = true)
+        val match =
+          NodeCalibrator.findBrowserInRecents(
+            nodes = extraCaptured.snapshots,
+            preferredBrowserPackage = state.preferredBrowserPackage,
+            screenWidth = screenW,
+            screenHeight = screenH,
+          )
+        if (match != null) {
+          treeCard = match
+          candidateRawNodes.putAll(extraCaptured.rawNodes)
+          break
+        }
+      }
+    }
+
+    val now = System.currentTimeMillis()
+    val chosenDecision =
+      if (treeCard != null) {
+        treeCard
+      } else if (
+        state.effectiveOcrEnabled &&
+          Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+          (now - lastScreenshotTimeMs >= ocrRecognizer.effectiveCooldownMs(minOf(550L, perf.ocrThrottleMs)))
+      ) {
+        lastScreenshotTimeMs = now
+        withTimeoutOrNull(3_000L) {
+          withContext(workDispatcher) {
+            ocrRecognizer.captureAndAnalyze(
+              service = this@TaskPilotAccessibilityService,
+              packageName = activePkg,
+              screenWidth = screenW,
+              screenHeight = screenH,
+              hasFollowedCurrentTask = true,
+              isReturningViaRecents = true,
+              preferredBrowserPackage = state.preferredBrowserPackage,
+              pixelScanStridePx = perf.pixelScanStridePx,
+              ignoreOverlayRect = overlay?.getOverlayBounds(),
+              expectedStage = TaskEventStage.RETURN_TO_BROWSER,
+            )?.decision as? ScreenDecision.TapRecentsBrowserCard
+          }
+        }
+      } else {
+        null
+      }
+
+    if (chosenDecision != null) {
+      performCalibratedClick(
+        rawNodes = candidateRawNodes,
+        snapshot = chosenDecision.node,
+        tapX = chosenDecision.tapX,
+        tapY = chosenDecision.tapY,
+        screenW = screenW,
+        screenH = screenH,
+      )
+      returningViaRecentsUntilMs = 0L
+      recentsSwitchAttempts = 0
+      val clickedAt = System.currentTimeMillis()
+      returnBrowserSettlingUntilMs = clickedAt + maxOf(420L, perf.returnSettlementMs * 2L)
+      lastDecisionKind = "recents"
+      lastActionTimeMs = clickedAt
+      AutomationCoordinator.log(
+        LogLevel.INFO,
+        "→ Retour sur ${chosenDecision.browserName}",
+      )
+      return
+    }
+
+    if (recentsSwitchAttempts >= 2) {
+      returningViaRecentsUntilMs = 0L
+      recentsSwitchAttempts = 0
+      val clickedAt = System.currentTimeMillis()
+      returnBrowserSettlingUntilMs = clickedAt + maxOf(420L, perf.returnSettlementMs * 2L)
+      AutomationCoordinator.log(
+        LogLevel.INFO,
+        "Bascule directe vers ${AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)}.",
+      )
+      bringBrowserToFront(state.preferredBrowserPackage)
+      lastDecisionKind = "recents"
+      lastActionTimeMs = clickedAt
+    }
+  }
+
+  private fun openRecents3Button(): Boolean {
+    if (performGlobalAction(GLOBAL_ACTION_RECENTS)) return true
+    return clickSystemNavButton(listOf("recent_apps", "recents", "récents", "aperçu"))
+  }
+
+  private fun performBack3Button(): Boolean {
+    if (performGlobalAction(GLOBAL_ACTION_BACK)) return true
+    return clickSystemNavButton(listOf("back", "retour"))
+  }
+
+  private fun clickSystemNavButton(keywords: List<String>): Boolean {
+    val sysWindow =
+      runCatching {
+        windows?.firstOrNull { win ->
+          runCatching { win.root?.packageName?.toString() == "com.android.systemui" }.getOrDefault(false)
+        }?.root
+      }.getOrNull() ?: return false
+
+    val captured = captureTree(sysWindow, enhancedCompatibility = true)
+    val navBtn =
+      captured.snapshots.firstOrNull { node ->
+        val id = node.viewIdResourceName?.lowercase().orEmpty()
+        val desc = NodeCalibrator.normalize(node.contentDescription)
+        val txt = NodeCalibrator.normalize(node.text)
+        keywords.any { kw -> id.contains(kw) || desc.contains(kw) || txt.contains(kw) } &&
+          node.isVisibleToUser &&
+          node.bounds.isValid()
+      } ?: return false
+
+    val raw = captured.rawNodes[navBtn.id]
+    if (runCatching { raw?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true }.getOrDefault(false)) {
+      return true
+    }
+    val (w, h) = getRealScreenDimensions()
+    return dispatchTap(navBtn.bounds.centerX, navBtn.bounds.centerY, w, h)
+  }
+
+  private fun isOnPrSocialBrowserPage(
+    snapshots: List<UiNodeSnapshot>,
+    screenH: Int,
+  ): Boolean {
+    if (NodeCalibrator.hasPrSocialModalMarkers(snapshots)) return true
+    val hasIgUrlBar =
+      snapshots.any {
+        val id = it.viewIdResourceName.orEmpty().lowercase()
+        val l = NodeCalibrator.normalize(it.text ?: it.contentDescription)
+        (id.endsWith("url_bar") || id.endsWith("omnibox_text_input") || id.endsWith("location_bar")) &&
+          (l.contains("instagram.com") || l.contains("ig.me"))
+      }
+    if (hasIgUrlBar) return false
+    if (NodeCalibrator.hasInstagramProfileStructure(snapshots, screenH)) return false
+    return snapshots.any {
+      val l = NodeCalibrator.normalize(it.text ?: it.contentDescription)
+      l.contains("pr.social") ||
+        l.contains(".social/tasks") ||
+        (l.contains("abonnement sur instagram") && it.bounds.top < (screenH * 0.85f).toInt()) ||
+        l.contains("j'aime sur instagram") ||
+        l.contains("j’aime sur instagram") ||
+        l.contains("les mieux payées") ||
+        l.contains("les mieux payees") ||
+        l.contains("mes tâches") ||
+        l.contains("mes taches") ||
+        l.contains("portefeuille") ||
+        l.contains("associer un compte") ||
+        l.contains("autres réseaux") ||
+        l.contains("autres reseaux") ||
+        l.contains("aucune tâche disponible") ||
+        l.contains("aucune tache disponible") ||
+        l.contains("tâche en cours") ||
+        l.contains("tache en cours")
+    }
+  }
+
+  private fun isOnInstagramBrowserScreen(
+    snapshots: List<UiNodeSnapshot>,
+    screenH: Int,
+  ): Boolean {
+    if (isOnPrSocialBrowserPage(snapshots, screenH)) return false
+    return snapshots.any {
+      (it.bounds.top < (screenH * 0.18f).toInt() || it.bounds.bottom > (screenH * 0.85f).toInt()) &&
+        (it.text?.contains("instagram.com", ignoreCase = true) == true ||
+          it.text?.contains("ig.me", ignoreCase = true) == true)
+    }
+  }
+
+  private fun findTargetWindowRoot(includeSystemUi: Boolean = false): AccessibilityNodeInfo? {
+    val candidates = mutableListOf<Pair<AccessibilityNodeInfo, Int>>()
+    val winBounds = Rect()
+
+    fun packageAllowed(root: AccessibilityNodeInfo?): String? {
+      val pkg = runCatching { root?.packageName?.toString() }.getOrNull().orEmpty()
+      if (pkg.isBlank() || pkg == packageName ||
+        pkg.contains("inputmethod", ignoreCase = true) ||
+        pkg.contains("gboard", ignoreCase = true) ||
+        (!includeSystemUi && pkg == "com.android.systemui")
+      ) return null
+      return pkg
+    }
+
+    fun scoreRoot(root: AccessibilityNodeInfo, pkg: String, active: Boolean, appWindow: Boolean): Int {
+      runCatching { root.refresh() }
+      var score = 0
+      if (active) score += 18
+      if (appWindow) score += 8
+      if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) score += 16
+      if (pkg in AutomationConfig.INSTAGRAM_PACKAGES) score += 14
+      val rootChildren = runCatching { root.childCount }.getOrDefault(0)
+      score += minOf(rootChildren, 8)
+      // Score the actual accessible content, not only the browser's active toolbar window.
+      val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+      queue.add(root to 0)
+      var visited = 0
+      var textNodes = 0
+      var webViewNodes = 0
+      var taskPageSignals = 0
+      while (queue.isNotEmpty() && visited < 420) {
+        val (node, depth) = queue.removeFirst()
+        visited++
+        runCatching {
+          val text = node.text?.toString().orEmpty()
+          val description = node.contentDescription?.toString().orEmpty()
+          if (text.isNotBlank() || description.isNotBlank()) textNodes++
+          val visibleCopy = "$text $description".lowercase()
+          if (listOf("pr.social", "commencer", "tâches", "tasks", "s'abonner", "suivre", "suivi(e)", "vérifier").any { visibleCopy.contains(it) }) {
+            taskPageSignals++
+          }
+          if (node.className?.toString()?.contains("WebView", ignoreCase = true) == true) webViewNodes++
+          if (depth < 14) {
+            for (i in 0 until node.childCount) {
+              node.getChild(i)?.let { queue.add(it to depth + 1) }
+            }
+          }
+        }
+      }
+      score += minOf(textNodes, 30) * 2
+      score += minOf(webViewNodes, 3) * 10
+      score += minOf(taskPageSignals, 8) * 18
+      return score
+    }
+
+    // rootInActiveWindow can be just the browser chrome/address bar. Keep it as a
+    // candidate, but compare it with every retrievable application window.
+    val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
+    packageAllowed(activeRoot)?.let { pkg ->
+      candidates.add(activeRoot!! to scoreRoot(activeRoot, pkg, active = true, appWindow = true))
+    }
+
+    val allWindows = runCatching { windows }.getOrNull().orEmpty()
+    for (win in allWindows) {
+      val root = runCatching { win.root }.getOrNull() ?: continue
+      val pkg = packageAllowed(root) ?: continue
+      val hasUsableBounds = runCatching {
+        win.getBoundsInScreen(winBounds)
+        !winBounds.isEmpty && winBounds.width() > 50 && winBounds.height() > 50
+      }.getOrDefault(true)
+      if (!hasUsableBounds) continue
+      val appWindow = win.type == AccessibilityWindowInfo.TYPE_APPLICATION
+      candidates.add(root to scoreRoot(root, pkg, win.isActive, appWindow))
+    }
+
+    return candidates.maxByOrNull { it.second }?.first
+  }
+
+  private fun checkCycleLimitReached() {
+    val current = AutomationCoordinator.state.value
+    if (current.currentCycleLoops >= current.maxLoopsPerCycle) {
+      AutomationCoordinator.beginCooldownCycle()
+    }
+  }
+
+  private fun launchBrowserToTasksUrl() {
+    val now = System.currentTimeMillis()
+    lastUrlNavigateTimeMs = now
+    unexpectedWindowSinceMs = 0L
+    nextTaskSettlingUntilMs = maxOf(nextTaskSettlingUntilMs, now + 1_400L)
+    AutomationCoordinator.updatePhase(AutomationPhase.OPENING_CHROME)
+    val preferred = AutomationCoordinator.state.value.preferredBrowserPackage
+    val targetPkg = resolveInstalledBrowserPackage(preferred)
+    val browserName = AutomationConfig.displayNameForPackage(targetPkg ?: preferred)
+    AutomationCoordinator.log(LogLevel.INFO, "Ouverture de $browserName → pr.social/tasks")
+
+    val intent =
+      Intent(Intent.ACTION_VIEW, Uri.parse(AutomationConfig.TARGET_TASKS_URL)).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        putExtra(Browser.EXTRA_APPLICATION_ID, packageName)
+        if (targetPkg != null) {
+          setPackage(targetPkg)
+        }
+      }
+    runCatching { startActivity(intent) }
+      .onFailure {
+        val fallback =
+          Intent(Intent.ACTION_VIEW, Uri.parse(AutomationConfig.TARGET_TASKS_URL)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(Browser.EXTRA_APPLICATION_ID, packageName)
+          }
+        runCatching { startActivity(fallback) }
+      }
+  }
+
+  private fun bringBrowserToFront(preferred: String) {
+    val targetPkg = resolveInstalledBrowserPackage(preferred) ?: return
+    val launchIntent =
+      packageManager.getLaunchIntentForPackage(targetPkg)?.apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+      }
+    if (launchIntent != null) {
+      runCatching { startActivity(launchIntent) }
+    }
+  }
+
+  private fun resolveInstalledBrowserPackage(preferred: String): String? {
+    return AutomationConfig.resolveBrowserPackage(applicationContext, preferred)
+  }
+
+  private fun performCalibratedClick(
+    rawNodes: Map<Int, AccessibilityNodeInfo>,
+    snapshot: UiNodeSnapshot,
+    tapX: Int,
+    tapY: Int,
+    screenW: Int,
+    screenH: Int,
+    allowDodgeRight: Boolean = true,
+  ): Boolean {
+    if (screenW <= 0 || screenH <= 0 || tapX <= 0 || tapX >= screenW || tapY <= 0 || tapY >= screenH) {
+      return false
+    }
+    // Safety guard: dodge HUD horizontally on wide buttons, or fall back to direct ACTION_CLICK underneath HUD
+    var safeX = tapX
+    val hudBounds = overlay?.getOverlayBounds()
+    if (hudBounds != null && hudBounds.contains(safeX, tapY)) {
+      val b = snapshot.bounds
+      val candidateLeft = (b.left + (b.width * 0.18f).toInt()).coerceIn((screenW * 0.05f).toInt(), (screenW * 0.95f).toInt())
+      val candidateRight = (b.right - (b.width * 0.18f).toInt()).coerceIn((screenW * 0.05f).toInt(), (screenW * 0.95f).toInt())
+      safeX =
+        when {
+          b.isValid() && !hudBounds.contains(candidateLeft, tapY) -> candidateLeft
+          allowDodgeRight && b.isValid() && !hudBounds.contains(candidateRight, tapY) -> candidateRight
+          else -> {
+            val rawClickWorked = performRawNodeClick(rawNodes[snapshot.id])
+            if (!rawClickWorked) {
+              overlay?.nudgeAwayFromTargetY(tapY, screenH)
+              AutomationCoordinator.log(
+                LogLevel.INFO,
+                "↺ Déplacement auto du panneau OSD hors du bouton",
+              )
+            }
+            return rawClickWorked
+          }
+        }
+    }
+
+    // Prefer the semantic accessibility click. dispatchGesture() returning true only
+    // means Android accepted the gesture for dispatch, not that the target activated.
+    if (performRawNodeClick(rawNodes[snapshot.id])) return true
+    return dispatchTap(safeX, tapY, screenW, screenH)
+  }
+
+  private fun performRawNodeClick(rawNode: AccessibilityNodeInfo?): Boolean {
+    var clickableTarget: AccessibilityNodeInfo? = rawNode ?: return false
+    var hops = 0
+    while (clickableTarget != null && !clickableTarget.isClickable && hops < 4) {
+      clickableTarget = runCatching { clickableTarget.parent }.getOrNull()
+      hops++
+    }
+    return runCatching {
+      clickableTarget?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+    }.getOrDefault(false)
+  }
+
+  private fun dispatchTap(x: Int, y: Int, screenW: Int, screenH: Int): Boolean {
+    val curState = AutomationCoordinator.state.value
+    val humanMode = curState.humanModeEnabled
+    val perf = curState.performanceProfile
+    val maxJitterX = (screenW * 0.005f).toInt().coerceIn(2, 7)
+    val maxJitterY = (screenH * 0.0022f).toInt().coerceIn(1, 4)
+    val jitterX = if (humanMode) Random.nextInt(-maxJitterX, maxJitterX + 1) else 0
+    val jitterY = if (humanMode) Random.nextInt(-maxJitterY, maxJitterY + 1) else 0
+    val clampedX = (x + jitterX).coerceIn(2, (screenW - 2).coerceAtLeast(2))
+    val maxSafeBottomY = (screenH * 0.978f).toInt().coerceAtLeast(2)
+    val clampedY = (y + jitterY).coerceIn(2, maxSafeBottomY)
+    val path = Path().apply { moveTo(clampedX.toFloat(), clampedY.toFloat()) }
+    val stroke =
+      GestureDescription.StrokeDescription(
+        path,
+        0L,
+        perf.tapGestureDurationMs,
+      )
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    val callback =
+      object : AccessibilityService.GestureResultCallback() {
+        override fun onCancelled(gestureDescription: GestureDescription?) {
+          lastActionTimeMs = 0L
+          lastDecisionKind = null
+        }
+      }
+    return runCatching { dispatchGesture(gesture, callback, null) }.getOrDefault(false)
+  }
+
+  private fun performSwipeUp(screenW: Int, screenH: Int) {
+    val path =
+      Path().apply {
+        moveTo(screenW * 0.5f, screenH * 0.68f)
+        lineTo(screenW * 0.5f, screenH * 0.34f)
+      }
+    val stroke = GestureDescription.StrokeDescription(path, 0L, 260L)
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    runCatching { dispatchGesture(gesture, null, null) }
+  }
+
+  private fun performSwipeDown(screenW: Int, screenH: Int) {
+    val path =
+      Path().apply {
+        moveTo(screenW * 0.5f, screenH * 0.34f)
+        lineTo(screenW * 0.5f, screenH * 0.70f)
+      }
+    val stroke = GestureDescription.StrokeDescription(path, 0L, 260L)
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    runCatching { dispatchGesture(gesture, null, null) }
+  }
+
+  private data class CapturedTree(
+    val snapshots: List<UiNodeSnapshot>,
+    val rawNodes: Map<Int, AccessibilityNodeInfo>,
+  )
+
+  private fun captureTree(
+    root: AccessibilityNodeInfo,
+    screenHeight: Int = 0,
+    enhancedCompatibility: Boolean = false,
+  ): CapturedTree {
+    // Always refresh the root snapshot so Chromium/Brave WebViews expose freshly rendered DOM subtrees even when native toolbars exist
+    runCatching { root.refresh() }
+    val snapshots = mutableListOf<UiNodeSnapshot>()
+    val rawMap = mutableMapOf<Int, AccessibilityNodeInfo>()
+    var counter = 0
+    val maxDepthVisibilityBypass = 48
+    val maxNodes = 5_500
+
+    fun traverse(node: AccessibilityNodeInfo, parentId: Int?, depth: Int) {
+      if (counter >= maxNodes) return
+      val rect = Rect()
+      val readOk =
+        runCatching {
+          node.getBoundsInScreen(rect)
+          val visible = node.isVisibleToUser
+          val farOffscreen =
+            screenHeight > 0 &&
+              (rect.bottom < -250 || rect.top > screenHeight + 250)
+          if (!visible && (depth > maxDepthVisibilityBypass || farOffscreen)) return@runCatching false
+
+          val clsName = node.className?.toString()
+          val initialChildCount = node.childCount
+          if (
+            initialChildCount == 0 &&
+              depth in 1..14 &&
+              (clsName?.contains("WebView", ignoreCase = true) == true ||
+                (rect.width() > 300 && rect.height() > 300))
+          ) {
+            runCatching {
+              node.refresh()
+              node.getBoundsInScreen(rect)
+            }
+          }
+
+          val primaryText = node.text?.toString()
+          val descFallback =
+            node.contentDescription?.toString()
+              ?: if (enhancedCompatibility && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                node.hintText?.toString()
+                  ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) node.paneTitle?.toString() else null
+              } else {
+                null
+              }
+
+          val id = counter++
+          snapshots.add(
+            UiNodeSnapshot(
+              id = id,
+              parentId = parentId,
+              viewIdResourceName = node.viewIdResourceName,
+              className = clsName,
+              text = primaryText,
+              contentDescription = descFallback,
+              bounds = NodeBounds(rect.left, rect.top, rect.right, rect.bottom),
+              isClickable = node.isClickable,
+              isVisibleToUser = node.isVisibleToUser,
+              isEnabled = node.isEnabled,
+              depth = depth,
+            ),
+          )
+          rawMap[id] = node
+          val childCount = node.childCount
+          for (i in 0 until childCount) {
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            traverse(child, id, depth + 1)
+          }
+          true
+        }.getOrDefault(false)
+      if (!readOk) return
+    }
+
+    traverse(root, null, 0)
+    return CapturedTree(snapshots, rawMap)
+  }
+}
+}ocrSummary",
+        )
+      }
 
       if (ocrResult != null) {
         val ocrDecision = ocrResult.decision
