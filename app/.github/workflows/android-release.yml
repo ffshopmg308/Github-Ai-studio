@@ -1,4 +1,4 @@
-name: Build and Release Test APK
+name: Build and Release Beta APK
 
 on:
   push:
@@ -7,6 +7,9 @@ on:
 jobs:
   build-and-release:
     runs-on: ubuntu-latest
+
+    permissions:
+      contents: write
 
     steps:
     - name: Checkout repository
@@ -25,14 +28,25 @@ jobs:
     - name: Build Debug APK
       run: ./gradlew assembleDebug
 
-    - name: Create or Update Test Release Automatically
+    - name: Create or Update Beta Release with APK
       uses: softprops/action-gh-release@v1
       with:
-        tag_name: "v0.1.3-test"
+        tag_name: "v0.1.3-beta"
         files: app/build/outputs/apk/debug/app-debug.apk
         prerelease: true
         overwrite: true
-        name: "PR BOT - Test Release"
-        body: "Version test générée et mise à jour automatiquement par GitHub Actions à chaque push."
+        name: "PR BOT v0.1.3 (Bêta - APK Officiel)"
+        body: |
+          ### 🤖 PR BOT v0.1.3 - Version Bêta Officielle
+          
+          L'application Android compilée et prête à être téléchargée est attachée directement ci-dessous (`app-debug.apk`).
+          
+          #### 🛠️ Nouveautés et Correctifs :
+          - **Sécurité et Précision des Tâches** : Verrouillage strict de la détection et des clics (priorité absolue au bouton « Continuer » sur le bandeau « Tâche en cours », élimination de tout clic erroné ou hors contexte).
+          - **Gestion des Modales** : Ignorance des lignes floutées et des éléments en arrière-plan derrière les fenêtres modales d'Instagram ou de pr.social.
+          - **Stabilité de Navigation** : Correction du retour des applications récentes vers Brave pour empêcher la fermeture accidentelle de la modale active.
+          - **Écran d'Avertissement Bêta** : Intégration de l'écran d'acceptation obligatoire à l'entrée du bot.
+          
+          📥 **Téléchargez l'APK ci-dessous (`app-debug.apk`) et installez-le directement sur votre appareil.**
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
