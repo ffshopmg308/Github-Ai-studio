@@ -79,6 +79,9 @@ class TaskPilotAccessibilityService :
   private var modalOpeningSettlingUntilMs = 0L
   private var nextTaskSettlingUntilMs = 0L
   private var lastSwipeUpTimeMs = 0L
+  private var selectScrollSwipeCount = 0
+  private var lastTickHeartbeatMs = 0L
+  private var lastStageProgressMs = 0L
   private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
 
   override fun onServiceConnected() {
@@ -128,7 +131,16 @@ class TaskPilotAccessibilityService :
       runCatching { overlay?.ensureVisibleIfAllowed(state) }
     }
     if (!state.isRunning || state.isPaused) return
-    if (automationLoopJob?.isActive != true) {
+    val now = System.currentTimeMillis()
+    val isStalled =
+      state.phase != AutomationPhase.COOLDOWN_PAUSE &&
+        lastTickHeartbeatMs > 0L &&
+        (now - lastTickHeartbeatMs) > 12_000L
+    if (automationLoopJob?.isActive != true || isStalled) {
+      if (isStalled) {
+        automationLoopJob?.cancel()
+        automationLoopJob = null
+      }
       startLoopIfNeeded()
     }
     if (
@@ -165,6 +177,7 @@ class TaskPilotAccessibilityService :
   }
 
   override fun onStartRequested() {
+    val now = System.currentTimeMillis()
     resetPerTaskState()
     initialStageSynced = false
     lastActionTimeMs = 0L
@@ -172,6 +185,8 @@ class TaskPilotAccessibilityService :
     lastPromptTapTimeMs = 0L
     nextActionJitterMs = 0L
     activeDetectedBrowserPkg = null
+    lastTickHeartbeatMs = now
+    lastStageProgressMs = now
     AutomationCoordinator.refreshDeviceEnvironment(applicationContext)
     KeepAliveForegroundService.syncWithState(applicationContext, AutomationCoordinator.state.value)
     runCatching { overlay?.ensureVisibleIfAllowed(AutomationCoordinator.state.value) }
@@ -189,6 +204,8 @@ class TaskPilotAccessibilityService :
   override fun onPauseToggled(paused: Boolean) {
     KeepAliveForegroundService.syncWithState(applicationContext, AutomationCoordinator.state.value)
     if (!paused) {
+      lastTickHeartbeatMs = System.currentTimeMillis()
+      lastStageProgressMs = System.currentTimeMillis()
       if (AutomationCoordinator.state.value.phase != AutomationPhase.COOLDOWN_PAUSE) {
         initialStageSynced = false
         returnBrowserSettlingUntilMs = 0L
@@ -216,10 +233,33 @@ class TaskPilotAccessibilityService :
     runCatching { overlay?.reattachIfNeeded(AutomationCoordinator.state.value) }
   }
 
+  override fun onWatchdogPulse() {
+    val state = AutomationCoordinator.state.value
+    if (!state.isHudClosedByUser && (state.isRunning || state.showOverlayWhenIdle)) {
+      runCatching { overlay?.ensureVisibleIfAllowed(state) }
+    }
+    if (!state.isRunning || state.isPaused) return
+    val now = System.currentTimeMillis()
+    val stalledLoop =
+      state.phase != AutomationPhase.COOLDOWN_PAUSE &&
+        lastTickHeartbeatMs > 0L &&
+        (now - lastTickHeartbeatMs) > 12_000L
+    if (automationLoopJob?.isActive != true || stalledLoop) {
+      if (stalledLoop) {
+        AutomationCoordinator.log(LogLevel.WARNING, "Relance automatique du moteur (watchdog)…")
+        automationLoopJob?.cancel()
+        automationLoopJob = null
+      }
+      startLoopIfNeeded()
+    }
+    wakeSignal.trySend(Unit)
+  }
+
   private fun advanceEventStage(next: TaskEventStage) {
     if (currentEventStage != next) {
       currentEventStage = next
       waitingReasonCount = 0
+      lastStageProgressMs = System.currentTimeMillis()
     }
   }
 
@@ -246,16 +286,20 @@ class TaskPilotAccessibilityService :
     modalOpeningSettlingUntilMs = 0L
     nextTaskSettlingUntilMs = 0L
     lastSwipeUpTimeMs = 0L
+    selectScrollSwipeCount = 0
     currentEventStage = TaskEventStage.SELECT_TASK
+    lastStageProgressMs = System.currentTimeMillis()
   }
 
   private fun startLoopIfNeeded() {
     if (automationLoopJob?.isActive == true) return
+    lastTickHeartbeatMs = System.currentTimeMillis()
     automationLoopJob =
       serviceScope.launch {
         val initialPerf = AutomationCoordinator.state.value.performanceProfile
         delay(initialPerf.loopFloorDelayMs.coerceAtLeast(10L))
         while (isActive) {
+          lastTickHeartbeatMs = System.currentTimeMillis()
           val state = AutomationCoordinator.state.value
           if (!state.isRunning) break
           runCatching { overlay?.ensureVisibleIfAllowed(state) }
@@ -307,6 +351,8 @@ class TaskPilotAccessibilityService :
       "Cycle de ${AutomationCoordinator.state.value.maxLoopsPerCycle} tâches vérifiées terminé — Pause de 35 minutes.",
     )
     while (remaining > 0L) {
+      lastTickHeartbeatMs = System.currentTimeMillis()
+      lastStageProgressMs = lastTickHeartbeatMs
       val state = AutomationCoordinator.state.value
       if (!state.isRunning) return
       if (!state.isPaused) {
@@ -449,6 +495,13 @@ class TaskPilotAccessibilityService :
       pkg !in AutomationConfig.INSTAGRAM_PACKAGES &&
         isOnPrSocialBrowserPage(captured.snapshots, screenH)
 
+    if (isOnPrSocial &&
+      currentEventStage == TaskEventStage.SELECT_TASK &&
+      state.phase == AutomationPhase.OPENING_CHROME
+    ) {
+      AutomationCoordinator.updatePhase(AutomationPhase.SELECTING_TASK)
+    }
+
     val isBrowserOnIg =
       pkg in AutomationConfig.INSTAGRAM_PACKAGES ||
         (!isOnPrSocial && isOnInstagramBrowserScreen(captured.snapshots, screenH))
@@ -541,24 +594,26 @@ class TaskPilotAccessibilityService :
       val recentlyTappedFollow =
         lastFollowTapTimeMs > 0L && (now - lastFollowTapTimeMs) in 200L..16_000L
       val ocrResult =
-        withContext(workDispatcher) {
-          ocrRecognizer.captureAndAnalyze(
-            service = this@TaskPilotAccessibilityService,
-            packageName = pkg,
-            screenWidth = screenW,
-            screenHeight = screenH,
-            hasFollowedCurrentTask = state.hasFollowedCurrentTask,
-            preferInstagramLite = preferIgLite,
-            isReturningViaRecents = false,
-            preferredBrowserPackage = state.preferredBrowserPackage,
-            recentlyTappedFollow = recentlyTappedFollow,
-            lastFollowTapY = lastFollowTapY,
-            isBrowserOnInstagramHint = isBrowserOnIg,
-            isOnPrSocialHint = isOnPrSocial,
-            pixelScanStridePx = perf.pixelScanStridePx,
-            ignoreOverlayRect = overlay?.getOverlayBounds(),
-            expectedStage = expectedStageArg,
-          )
+        withTimeoutOrNull(4_500L) {
+          withContext(workDispatcher) {
+            ocrRecognizer.captureAndAnalyze(
+              service = this@TaskPilotAccessibilityService,
+              packageName = pkg,
+              screenWidth = screenW,
+              screenHeight = screenH,
+              hasFollowedCurrentTask = state.hasFollowedCurrentTask,
+              preferInstagramLite = preferIgLite,
+              isReturningViaRecents = false,
+              preferredBrowserPackage = state.preferredBrowserPackage,
+              recentlyTappedFollow = recentlyTappedFollow,
+              lastFollowTapY = lastFollowTapY,
+              isBrowserOnInstagramHint = isBrowserOnIg,
+              isOnPrSocialHint = isOnPrSocial,
+              pixelScanStridePx = perf.pixelScanStridePx,
+              ignoreOverlayRect = overlay?.getOverlayBounds(),
+              expectedStage = expectedStageArg,
+            )
+          }
         }
 
       if (ocrResult != null) {
@@ -780,6 +835,7 @@ class TaskPilotAccessibilityService :
           allowDodgeRight = allowDodgeRight,
         )
       if (tapped) {
+        lastStageProgressMs = System.currentTimeMillis()
         val latencyMs = ((System.nanoTime() - decisionReadyNs) / 1_000_000L).coerceAtLeast(1L)
         AutomationCoordinator.updateReactionLatency(latencyMs)
       }
@@ -1070,6 +1126,8 @@ class TaskPilotAccessibilityService :
         AutomationCoordinator.updatePhase(AutomationPhase.WAITING_POST_VERIFY)
         var remaining = AutomationConfig.POST_VERIFY_WAIT_MS
         while (remaining > 0L) {
+          lastTickHeartbeatMs = System.currentTimeMillis()
+          lastStageProgressMs = lastTickHeartbeatMs
           val cur = AutomationCoordinator.state.value
           if (!cur.isRunning) return
           if (!cur.isPaused) {
@@ -1116,18 +1174,20 @@ class TaskPilotAccessibilityService :
         ) {
           lastScreenshotTimeMs = System.currentTimeMillis()
           val freshOcr =
-            ocrRecognizer.captureAndAnalyze(
-              service = this,
-              packageName = freshRoot?.packageName?.toString().orEmpty(),
-              screenWidth = screenW,
-              screenHeight = screenH,
-              hasFollowedCurrentTask = true,
-              preferInstagramLite = preferIgLite,
-              recentlyTappedFollow = false,
-              isOnPrSocialHint = true,
-              ignoreOverlayRect = overlay?.getOverlayBounds(),
-              expectedStage = TaskEventStage.POST_VERIFY_AND_NEXT,
-            )
+            withTimeoutOrNull(4_500L) {
+              ocrRecognizer.captureAndAnalyze(
+                service = this@TaskPilotAccessibilityService,
+                packageName = freshRoot?.packageName?.toString().orEmpty(),
+                screenWidth = screenW,
+                screenHeight = screenH,
+                hasFollowedCurrentTask = true,
+                preferInstagramLite = preferIgLite,
+                recentlyTappedFollow = false,
+                isOnPrSocialHint = true,
+                ignoreOverlayRect = overlay?.getOverlayBounds(),
+                expectedStage = TaskEventStage.POST_VERIFY_AND_NEXT,
+              )
+            }
           freshOcrDecision = freshOcr?.decision
           if (freshOcrDecision is ScreenDecision.WaitAndTapNextTask) {
             nextTapX = freshOcrDecision.tapX
@@ -1305,25 +1365,62 @@ class TaskPilotAccessibilityService :
           pkg in AutomationConfig.INSTAGRAM_PACKAGES ||
             isOnInstagramBrowserScreen(captured.snapshots, screenH)
         val isOnPrSocialScreen =
-          captured.snapshots.any {
-            val t = it.text?.lowercase().orEmpty()
-            t.contains("pr.social") || t.contains("abonnement sur instagram") || t.contains("tâches")
-          }
+          isOnPrSocial ||
+            captured.snapshots.any {
+              val t = it.text?.lowercase().orEmpty()
+              t.contains("pr.social") || t.contains("abonnement sur instagram") || t.contains("tâches")
+            }
         val activeBanner = NodeCalibrator.inspectActiveTaskBanner(captured.snapshots, screenH)
+        val stallElapsedMs = if (lastStageProgressMs > 0L) now - lastStageProgressMs else 0L
+
         if (
           currentEventStage == TaskEventStage.SELECT_TASK &&
-            waitingReasonCount == 8 &&
+            stallElapsedMs >= 22_000L &&
             now >= awaitingInstagramUntilMs &&
-            now - lastSwipeUpTimeMs >= 2_500L &&
+            now - lastUrlNavigateTimeMs >= 18_000L
+        ) {
+          lastUrlNavigateTimeMs = now
+          lastStageProgressMs = now
+          waitingReasonCount = 0
+          selectScrollSwipeCount = 0
+          AutomationCoordinator.log(LogLevel.INFO, "↻ Actualisation automatique de pr.social/tasks…")
+          launchBrowserToTasksUrl()
+          nextTaskSettlingUntilMs = now + 1_200L
+        } else if (
+          currentEventStage != TaskEventStage.SELECT_TASK &&
+            stallElapsedMs >= 28_000L &&
+            now >= awaitingInstagramUntilMs
+        ) {
+          lastStageProgressMs = now
+          waitingReasonCount = 0
+          initialStageSynced = false
+          awaitingProfileLinkAfterStart = false
+          returningViaRecentsUntilMs = 0L
+          AutomationCoordinator.log(LogLevel.WARNING, "↻ Blocage détecté (${currentEventStage.name}) — resynchronisation auto…")
+          if (pkg !in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+            bringBrowserToFront(state.preferredBrowserPackage)
+          }
+          advanceEventStage(TaskEventStage.SELECT_TASK)
+          nextTaskSettlingUntilMs = now + 700L
+        } else if (
+          currentEventStage == TaskEventStage.SELECT_TASK &&
+            waitingReasonCount >= 6 &&
+            now >= awaitingInstagramUntilMs &&
+            now - lastSwipeUpTimeMs >= 2_800L &&
             !isOnInstagramScreen &&
             isOnPrSocialScreen &&
             pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES &&
             (!activeBanner.hasBanner || activeBanner.isNonInstagram) &&
             !NodeCalibrator.hasPrSocialModalMarkers(captured.snapshots)
         ) {
-          performSwipeUp(screenW, screenH)
+          if (selectScrollSwipeCount % 2 == 0) {
+            performSwipeUp(screenW, screenH)
+          } else {
+            performSwipeDown(screenW, screenH)
+          }
+          selectScrollSwipeCount++
           lastSwipeUpTimeMs = System.currentTimeMillis()
-          nextTaskSettlingUntilMs = lastSwipeUpTimeMs + 450L
+          nextTaskSettlingUntilMs = lastSwipeUpTimeMs + 500L
           waitingReasonCount = 0
         } else if (waitingReasonCount >= 18) {
           waitingReasonCount = 0
@@ -1451,19 +1548,21 @@ class TaskPilotAccessibilityService :
           (now - lastScreenshotTimeMs >= minOf(550L, perf.ocrThrottleMs))
       ) {
         lastScreenshotTimeMs = now
-        withContext(workDispatcher) {
-          ocrRecognizer.captureAndAnalyze(
-            service = this@TaskPilotAccessibilityService,
-            packageName = activePkg,
-            screenWidth = screenW,
-            screenHeight = screenH,
-            hasFollowedCurrentTask = true,
-            isReturningViaRecents = true,
-            preferredBrowserPackage = state.preferredBrowserPackage,
-            pixelScanStridePx = perf.pixelScanStridePx,
-            ignoreOverlayRect = overlay?.getOverlayBounds(),
-            expectedStage = TaskEventStage.RETURN_TO_BROWSER,
-          )?.decision as? ScreenDecision.TapRecentsBrowserCard
+        withTimeoutOrNull(3_000L) {
+          withContext(workDispatcher) {
+            ocrRecognizer.captureAndAnalyze(
+              service = this@TaskPilotAccessibilityService,
+              packageName = activePkg,
+              screenWidth = screenW,
+              screenHeight = screenH,
+              hasFollowedCurrentTask = true,
+              isReturningViaRecents = true,
+              preferredBrowserPackage = state.preferredBrowserPackage,
+              pixelScanStridePx = perf.pixelScanStridePx,
+              ignoreOverlayRect = overlay?.getOverlayBounds(),
+              expectedStage = TaskEventStage.RETURN_TO_BROWSER,
+            )?.decision as? ScreenDecision.TapRecentsBrowserCard
+          }
         }
       } else {
         null
@@ -1698,7 +1797,7 @@ class TaskPilotAccessibilityService :
     if (screenW <= 0 || screenH <= 0 || tapX <= 0 || tapX >= screenW || tapY <= 0 || tapY >= screenH) {
       return false
     }
-    // Safety guard: never click underneath our own floating HUD panel; dodge horizontally on wide buttons if possible
+    // Safety guard: dodge HUD horizontally on wide buttons, or fall back to direct ACTION_CLICK underneath HUD
     var safeX = tapX
     val hudBounds = overlay?.getOverlayBounds()
     if (hudBounds != null && hudBounds.contains(safeX, tapY)) {
@@ -1710,26 +1809,33 @@ class TaskPilotAccessibilityService :
           b.isValid() && !hudBounds.contains(candidateLeft, tapY) -> candidateLeft
           allowDodgeRight && b.isValid() && !hudBounds.contains(candidateRight, tapY) -> candidateRight
           else -> {
-            AutomationCoordinator.log(
-              LogLevel.WARNING,
-              "⚠ Déplacez le panneau flottant (il masque le bouton)",
-            )
-            return false
+            val rawClickWorked = performRawNodeClick(rawNodes[snapshot.id])
+            if (!rawClickWorked) {
+              AutomationCoordinator.log(
+                LogLevel.WARNING,
+                "⚠ Panneau flottant au-dessus du bouton",
+              )
+            }
+            return rawClickWorked
           }
         }
     }
 
     val dispatched = dispatchTap(safeX, tapY, screenW, screenH)
     if (dispatched) return true
+    return performRawNodeClick(rawNodes[snapshot.id])
+  }
 
-    val rawNode = rawNodes[snapshot.id] ?: return false
-    var clickableTarget: AccessibilityNodeInfo? = rawNode
+  private fun performRawNodeClick(rawNode: AccessibilityNodeInfo?): Boolean {
+    var clickableTarget: AccessibilityNodeInfo? = rawNode ?: return false
     var hops = 0
     while (clickableTarget != null && !clickableTarget.isClickable && hops < 3) {
-      clickableTarget = clickableTarget.parent
+      clickableTarget = runCatching { clickableTarget?.parent }.getOrNull()
       hops++
     }
-    return clickableTarget?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+    return runCatching {
+      clickableTarget?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+    }.getOrDefault(false)
   }
 
   private fun dispatchTap(x: Int, y: Int, screenW: Int, screenH: Int): Boolean {
@@ -1765,6 +1871,17 @@ class TaskPilotAccessibilityService :
     runCatching { dispatchGesture(gesture, null, null) }
   }
 
+  private fun performSwipeDown(screenW: Int, screenH: Int) {
+    val path =
+      Path().apply {
+        moveTo(screenW * 0.5f, screenH * 0.34f)
+        lineTo(screenW * 0.5f, screenH * 0.70f)
+      }
+    val stroke = GestureDescription.StrokeDescription(path, 0L, 260L)
+    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    runCatching { dispatchGesture(gesture, null, null) }
+  }
+
   private data class CapturedTree(
     val snapshots: List<UiNodeSnapshot>,
     val rawNodes: Map<Int, AccessibilityNodeInfo>,
@@ -1777,7 +1894,7 @@ class TaskPilotAccessibilityService :
     val snapshots = mutableListOf<UiNodeSnapshot>()
     val rawMap = mutableMapOf<Int, AccessibilityNodeInfo>()
     var counter = 0
-    val maxDepthVisibilityBypass = if (enhancedCompatibility) 16 else 12
+    val maxDepthVisibilityBypass = 24
 
     fun traverse(node: AccessibilityNodeInfo, parentId: Int?, depth: Int) {
       if (counter > 3500) return

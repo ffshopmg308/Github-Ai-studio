@@ -14,6 +14,7 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class OcrAnalysisResult(
   val decision: ScreenDecision,
@@ -149,54 +150,65 @@ class OcrScreenRecognizer {
 
   @RequiresApi(Build.VERSION_CODES.R)
   private suspend fun captureSoftwareBitmap(service: AccessibilityService): Bitmap? =
-    suspendCancellableCoroutine { cont ->
-      runCatching {
-        service.takeScreenshot(
-          Display.DEFAULT_DISPLAY,
-          service.mainExecutor,
-          object : AccessibilityService.TakeScreenshotCallback {
-            override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
-              val hwBuffer = screenshot.hardwareBuffer
-              val softwareBitmap =
-                try {
-                  val hwBitmap = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
-                  val copy = hwBitmap?.copy(Bitmap.Config.ARGB_8888, false)
-                  hwBitmap?.recycle()
-                  copy
-                } catch (_: Throwable) {
-                  null
-                } finally {
-                  hwBuffer.close()
+    withTimeoutOrNull(1_800L) {
+      suspendCancellableCoroutine { cont ->
+        runCatching {
+          service.takeScreenshot(
+            Display.DEFAULT_DISPLAY,
+            service.mainExecutor,
+            object : AccessibilityService.TakeScreenshotCallback {
+              override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                val hwBuffer = screenshot.hardwareBuffer
+                val softwareBitmap =
+                  try {
+                    val hwBitmap = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
+                    val copy = hwBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+                    hwBitmap?.recycle()
+                    copy
+                  } catch (_: Throwable) {
+                    null
+                  } finally {
+                    runCatching { hwBuffer.close() }
+                  }
+                if (cont.isActive) {
+                  cont.resume(softwareBitmap)
+                } else {
+                  softwareBitmap?.recycle()
                 }
-              if (cont.isActive) cont.resume(softwareBitmap)
-            }
+              }
 
-            override fun onFailure(errorCode: Int) {
-              if (cont.isActive) cont.resume(null)
-            }
-          },
-        )
-      }.onFailure {
-        if (cont.isActive) cont.resume(null)
+              override fun onFailure(errorCode: Int) {
+                if (cont.isActive) cont.resume(null)
+              }
+            },
+          )
+        }.onFailure {
+          if (cont.isActive) cont.resume(null)
+        }
       }
     }
 
   private suspend fun recognizeText(bitmap: Bitmap): Text? {
     val client = recognizer ?: return null
     if (bitmap.isRecycled) return null
-    return suspendCancellableCoroutine { cont ->
-      runCatching {
-        val image = InputImage.fromBitmap(bitmap, 0)
-        client
-          .process(image)
-          .addOnSuccessListener { result ->
-            if (cont.isActive) cont.resume(result)
-          }
-          .addOnFailureListener {
-            if (cont.isActive) cont.resume(null)
-          }
-      }.onFailure {
-        if (cont.isActive) cont.resume(null)
+    return withTimeoutOrNull(2_500L) {
+      suspendCancellableCoroutine { cont ->
+        runCatching {
+          val image = InputImage.fromBitmap(bitmap, 0)
+          client
+            .process(image)
+            .addOnSuccessListener { result ->
+              if (cont.isActive) cont.resume(result)
+            }
+            .addOnFailureListener {
+              if (cont.isActive) cont.resume(null)
+            }
+            .addOnCanceledListener {
+              if (cont.isActive) cont.resume(null)
+            }
+        }.onFailure {
+          if (cont.isActive) cont.resume(null)
+        }
       }
     }
   }

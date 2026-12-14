@@ -29,6 +29,7 @@ object AutomationCoordinator {
     fun onStopRequested()
     fun onOpenBrowserRequested()
     fun onRefreshOverlayRequested()
+    fun onWatchdogPulse()
   }
 
   fun init(context: Context) {
@@ -124,6 +125,10 @@ object AutomationCoordinator {
   fun refreshOverlay() {
     serviceBridge?.onRefreshOverlayRequested()
     syncKeepAliveService()
+  }
+
+  fun notifyWatchdogPulse() {
+    serviceBridge?.onWatchdogPulse()
   }
 
   fun closeOverlayFromHud() {

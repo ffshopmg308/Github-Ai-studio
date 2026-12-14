@@ -58,6 +58,8 @@ class FloatingCounterOverlay(
   private var layoutParams: WindowManager.LayoutParams? = null
   private var isAttached = false
   private var isUsingAppOverlayType = false
+  private var hasCompletedFirstAttach = false
+  private var attachIssuedTimeMs = 0L
   private var hasLoggedOverlayError = false
   private var lastAttachFailureTimeMs = 0L
   private var isExpanded = true
@@ -86,6 +88,16 @@ class FloatingCounterOverlay(
     val loc = IntArray(2)
     view.getLocationOnScreen(loc)
     return Rect(loc[0], loc[1], loc[0] + view.width, loc[1] + view.height)
+  }
+
+  private fun isWindowStillAlive(): Boolean {
+    val view = containerView ?: return false
+    if (!isAttached) return false
+    if (view.isAttachedToWindow) return true
+    if (!hasCompletedFirstAttach && (System.currentTimeMillis() - attachIssuedTimeMs) < ATTACH_GRACE_MS) {
+      return true
+    }
+    return false
   }
 
   private fun resolveDisplayContext(): Context {
@@ -125,8 +137,9 @@ class FloatingCounterOverlay(
   @SuppressLint("ClickableViewAccessibility")
   fun show() {
     runOnMainThread {
-      if (isAttached && containerView?.isAttachedToWindow == true) return@runOnMainThread
-      if (isAttached && containerView?.isAttachedToWindow == false) {
+      if (isWindowStillAlive()) return@runOnMainThread
+      if (isAttached || containerView != null || activeWindowHandles.isNotEmpty()) {
+        detachAllManagedWindows()
         clearViewReferences()
       }
 
@@ -333,21 +346,21 @@ class FloatingCounterOverlay(
     expanded.addView(logHeader)
 
     val logViews =
-      (0 until 3).map {
+      (0 until 2).map {
         TextView(uiCtx).apply {
           text = "• —"
           setTextColor(Color.parseColor("#94A3B8"))
-          setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f)
           typeface = Typeface.MONOSPACE
           maxLines = 2
           ellipsize = TextUtils.TruncateAt.END
-          setPadding(0, dp(1), 0, dp(2))
+          setPadding(0, dp(1), 0, dp(1))
         }.also { expanded.addView(it) }
       }
 
     root.addView(expanded)
 
-    val panelWidth = if (isExpanded) dp(256) else dp(224)
+    val panelWidth = if (isExpanded) dp(220) else dp(196)
     val params =
       WindowManager.LayoutParams(
         panelWidth,
@@ -358,8 +371,8 @@ class FloatingCounterOverlay(
         PixelFormat.TRANSLUCENT,
       ).apply {
         gravity = Gravity.TOP or Gravity.END
-        x = dp(8)
-        y = dp(36)
+        x = dp(6)
+        y = dp(28)
       }
 
     var initialX = 0
@@ -400,7 +413,26 @@ class FloatingCounterOverlay(
     }
 
     return runCatching {
+      detachAllManagedWindows()
+      root.addOnAttachStateChangeListener(
+        object : View.OnAttachStateChangeListener {
+          override fun onViewAttachedToWindow(v: View) {
+            if (v === containerView) {
+              hasCompletedFirstAttach = true
+            }
+          }
+
+          override fun onViewDetachedFromWindow(v: View) {
+            if (v === containerView) {
+              hasCompletedFirstAttach = false
+            }
+          }
+        },
+      )
+      attachIssuedTimeMs = System.currentTimeMillis()
+      hasCompletedFirstAttach = false
       wm.addView(root, params)
+      activeWindowHandles.add(wm to root)
       activeWindowManager = wm
       containerView = root
       statusDot = dot
@@ -488,14 +520,21 @@ class FloatingCounterOverlay(
     expandButton?.text = if (isExpanded) "−" else "+"
     val root = containerView ?: return
     val params = layoutParams ?: return
-    params.width = if (isExpanded) dp(256) else dp(224)
-    runCatching { activeWindowManager?.updateViewLayout(root, params) }
+    params.width = if (isExpanded) dp(220) else dp(196)
+    if (root.isAttachedToWindow) {
+      runCatching { activeWindowManager?.updateViewLayout(root, params) }
+    }
   }
 
   fun reattachIfNeeded(state: AutomationState) {
     runOnMainThread {
-      hide()
       lastAttachFailureTimeMs = 0L
+      val canAppOverlay =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Settings.canDrawOverlays(serviceContext)
+      val needsUpgrade = isAttached && canAppOverlay && !isUsingAppOverlayType
+      if (!isWindowStillAlive() || needsUpgrade) {
+        hide()
+      }
       update(state)
     }
   }
@@ -503,7 +542,7 @@ class FloatingCounterOverlay(
   fun ensureVisibleIfAllowed(state: AutomationState) {
     runOnMainThread {
       if (state.isHudClosedByUser || (!state.isRunning && !state.showOverlayWhenIdle)) return@runOnMainThread
-      if (!isAttached || containerView?.isAttachedToWindow == false) {
+      if (!isWindowStillAlive()) {
         update(state)
       }
     }
@@ -517,7 +556,8 @@ class FloatingCounterOverlay(
         return@runOnMainThread
       }
 
-      if (isAttached && containerView?.isAttachedToWindow == false) {
+      if (isAttached && !isWindowStillAlive()) {
+        detachAllManagedWindows()
         clearViewReferences()
       }
 
@@ -536,6 +576,7 @@ class FloatingCounterOverlay(
         val params = layoutParams
         val wm = activeWindowManager
         if (root != null && params != null && wm != null && root.isAttachedToWindow) {
+          var layoutDirty = false
           val dm = root.resources.displayMetrics
           val maxX = (dm.widthPixels - params.width).coerceAtLeast(0)
           val maxY = (dm.heightPixels - dp(90)).coerceAtLeast(dp(40))
@@ -544,6 +585,24 @@ class FloatingCounterOverlay(
           if (clampedX != params.x || clampedY != params.y) {
             params.x = clampedX
             params.y = clampedY
+            layoutDirty = true
+          }
+
+          val wantKeepScreenOn =
+            state.isRunning && !state.isPaused && state.phase != AutomationPhase.COOLDOWN_PAUSE
+          val hasKeepScreenOn =
+            (params.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0
+          if (wantKeepScreenOn != hasKeepScreenOn) {
+            params.flags =
+              if (wantKeepScreenOn) {
+                params.flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+              } else {
+                params.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON.inv()
+              }
+            layoutDirty = true
+          }
+
+          if (layoutDirty) {
             wm.updateViewLayout(root, params)
           }
         }
@@ -615,17 +674,27 @@ class FloatingCounterOverlay(
 
   fun hide() {
     runOnMainThread {
-      if (!isAttached && containerView == null) return@runOnMainThread
-      runCatching {
-        containerView?.let { view ->
-          if (view.isAttachedToWindow) {
-            activeWindowManager?.removeViewImmediate(view)
-          }
-        }
-      }.onFailure {
-        runCatching { containerView?.let { activeWindowManager?.removeView(it) } }
-      }
+      if (!isAttached && containerView == null && activeWindowHandles.isEmpty()) return@runOnMainThread
+      detachAllManagedWindows()
       clearViewReferences()
+    }
+  }
+
+  private fun detachAllManagedWindows() {
+    containerView?.let { currentView ->
+      activeWindowManager?.let { currentWm ->
+        if (activeWindowHandles.none { it.second === currentView }) {
+          activeWindowHandles.add(currentWm to currentView)
+        }
+      }
+    }
+    val snapshot = activeWindowHandles.toList()
+    activeWindowHandles.clear()
+    for ((wm, view) in snapshot) {
+      runCatching { wm.removeViewImmediate(view) }
+        .onFailure {
+          runCatching { wm.removeView(view) }
+        }
     }
   }
 
@@ -651,6 +720,8 @@ class FloatingCounterOverlay(
     layoutParams = null
     isAttached = false
     isUsingAppOverlayType = false
+    hasCompletedFirstAttach = false
+    attachIssuedTimeMs = 0L
   }
 
   private fun osdPhaseLabel(phase: AutomationPhase): String =
@@ -677,5 +748,10 @@ class FloatingCounterOverlay(
     val min = totalSec / 60L
     val sec = totalSec % 60L
     return "%02d:%02d".format(min, sec)
+  }
+
+  companion object {
+    private const val ATTACH_GRACE_MS = 1_500L
+    private val activeWindowHandles = mutableListOf<Pair<WindowManager, View>>()
   }
 }

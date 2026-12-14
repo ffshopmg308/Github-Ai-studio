@@ -1511,7 +1511,7 @@ object NodeCalibrator {
   ): UiNodeSnapshot? {
     val minHeight = (screenHeight * 0.008f).toInt().coerceAtLeast(12)
     val maxHeight = (screenHeight * 0.20f).toInt()
-    val minRowTop = maxOf((screenHeight * 0.20f).toInt(), activeBannerBottom ?: 0)
+    val minRowTop = maxOf((screenHeight * 0.14f).toInt(), activeBannerBottom ?: 0)
     val bottomNavTop =
       nodes
         .filter { node ->

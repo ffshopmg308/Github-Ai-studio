@@ -21,7 +21,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class KeepAliveForegroundService : Service() {
@@ -29,6 +31,7 @@ class KeepAliveForegroundService : Service() {
   private val scopeHandler = CoroutineExceptionHandler { _, _ -> }
   private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + scopeHandler)
   private var stateObserverJob: Job? = null
+  private var watchdogJob: Job? = null
   private var wakeLock: PowerManager.WakeLock? = null
 
   override fun onCreate() {
@@ -53,6 +56,16 @@ class KeepAliveForegroundService : Service() {
             releaseWakeLock()
           }
           updateNotification(state)
+        }
+      }
+    watchdogJob =
+      serviceScope.launch {
+        while (isActive) {
+          delay(10_000L)
+          val current = AutomationCoordinator.state.value
+          if (current.isAccessibilityEnabled && current.isRunning && !current.isPaused) {
+            AutomationCoordinator.notifyWatchdogPulse()
+          }
         }
       }
   }
@@ -86,6 +99,7 @@ class KeepAliveForegroundService : Service() {
 
   override fun onDestroy() {
     stateObserverJob?.cancel()
+    watchdogJob?.cancel()
     releaseWakeLock()
     serviceScope.cancel()
     super.onDestroy()
