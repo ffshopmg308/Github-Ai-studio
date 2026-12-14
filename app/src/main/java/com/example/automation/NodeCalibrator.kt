@@ -2390,8 +2390,23 @@ object NodeCalibrator {
     screenHeight: Int,
   ): ScreenDecision.TapOpenInInstagramPrompt? {
     if (hasFollowedCurrentTask) return null
+    val hasOcrResolverMarkers =
+      !hasPrSocialModalMarkers(nodes) &&
+        nodes.any { node ->
+          val l = node.normalizedLabel()
+          l == "ouvrir avec" ||
+            l.startsWith("ouvrir avec ") ||
+            l == "open with" ||
+            l.startsWith("open with ") ||
+            l == "une seule fois" ||
+            l == "cette fois seulement" ||
+            l == "just once" ||
+            l == "this time only" ||
+            (l == "toujours" && nodes.any { it.normalizedLabel().contains("instagram") })
+        }
     val isResolver =
-      packageName == "android" ||
+      hasOcrResolverMarkers ||
+        packageName == "android" ||
         packageName == "com.android.intentresolver" ||
         packageName == "com.huawei.android.internal.app" ||
         packageName == "com.miui.resolver" ||

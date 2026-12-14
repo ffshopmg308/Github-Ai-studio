@@ -2235,6 +2235,61 @@ class NodeCalibratorTest {
     assertTrue(expiredDecision is ScreenDecision.WaitingForScreen)
     assertTrue((expiredDecision as ScreenDecision.WaitingForScreen).reason.contains("Session pr.social", ignoreCase = true))
   }
+
+  @Test
+  fun `detects Resolver dialog via OCR markers even when browser package fallback is passed`() {
+    val nodes =
+      listOf(
+        node(1, text = "Ouvrir avec", left = 120, top = 1220, right = 480, bottom = 1275, clickable = false),
+        node(2, text = "Instagram", left = 120, top = 1380, right = 420, bottom = 1480),
+        node(3, text = "Instagram Lite", left = 520, top = 1380, right = 880, bottom = 1480),
+        node(4, text = "Une seule fois", left = 540, top = 1680, right = 940, bottom = 1760),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+        preferInstagramLite = true,
+      )
+
+    assertTrue(decision is ScreenDecision.TapOpenInInstagramPrompt)
+    assertEquals("Instagram Lite", (decision as ScreenDecision.TapOpenInInstagramPrompt).promptLabel)
+  }
+
+  @Test
+  fun `selects Abonnement sur Instagram row from Brave screenshot OCR layout`() {
+    val nodes =
+      listOf(
+        node(1, text = "pr.social/tasks", left = 140, top = 180, right = 540, bottom = 230, clickable = false),
+        node(2, text = "Tâches", left = 150, top = 330, right = 340, bottom = 390, clickable = false),
+        node(3, text = "Instagram", left = 210, top = 505, right = 430, bottom = 555, clickable = false),
+        node(4, text = "Type", left = 110, top = 660, right = 210, bottom = 700, clickable = false),
+        node(5, text = "Tous", left = 110, top = 710, right = 220, bottom = 755, clickable = false),
+        node(6, text = "Abonnement sur Instagram", left = 205, top = 1075, right = 735, bottom = 1125),
+        node(7, text = "@capdevilacouture · places : 32,485", left = 205, top = 1140, right = 760, bottom = 1185, clickable = false),
+        node(8, text = "$0.002", left = 805, top = 1100, right = 945, bottom = 1155, clickable = false),
+        node(9, text = "Abonnement sur Instagram", left = 205, top = 1320, right = 735, bottom = 1370),
+        node(10, text = "J'aime sur Instagram", left = 205, top = 1565, right = 680, bottom = 1615),
+        node(11, text = "Accueil", left = 60, top = 2110, right = 210, bottom = 2150, clickable = false),
+        node(12, text = "Tâches", left = 250, top = 2110, right = 400, bottom = 2150, clickable = false),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapSubscriptionTask)
+    assertEquals(6, (decision as ScreenDecision.TapSubscriptionTask).node.id)
+  }
 }
 
 

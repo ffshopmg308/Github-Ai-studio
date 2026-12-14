@@ -26,6 +26,7 @@ object AutomationCoordinator {
   private var initialLoadJob: Job? = null
   @Volatile private var prefsModifiedLocally = false
   @Volatile private var statsModifiedLocally = false
+  @Volatile private var phaseBeforePause = AutomationPhase.SELECTING_TASK
 
   interface ServiceControlBridge {
     fun onStartRequested()
@@ -180,6 +181,7 @@ object AutomationCoordinator {
       log(LogLevel.WARNING, "Activez d'abord le service d'accessibilité Android.")
       return
     }
+    phaseBeforePause = AutomationPhase.OPENING_CHROME
     _state.update {
       it.copy(
         isRunning = true,
@@ -200,10 +202,22 @@ object AutomationCoordinator {
     val current = _state.value
     if (!current.isRunning) return
     val nextPaused = !current.isPaused
+    if (nextPaused && current.phase != AutomationPhase.PAUSED && current.phase != AutomationPhase.ERROR) {
+      phaseBeforePause = current.phase
+    }
+    val resumedPhase =
+      if (phaseBeforePause == AutomationPhase.PAUSED ||
+        phaseBeforePause == AutomationPhase.ERROR ||
+        phaseBeforePause == AutomationPhase.IDLE
+      ) {
+        AutomationPhase.OPENING_CHROME
+      } else {
+        phaseBeforePause
+      }
     _state.update {
       it.copy(
         isPaused = nextPaused,
-        phase = if (nextPaused) AutomationPhase.PAUSED else it.phase,
+        phase = if (nextPaused) AutomationPhase.PAUSED else resumedPhase,
       )
     }
     log(
@@ -226,6 +240,7 @@ object AutomationCoordinator {
   }
 
   fun stopAutomation() {
+    phaseBeforePause = AutomationPhase.IDLE
     _state.update {
       it.copy(
         isRunning = false,
@@ -248,6 +263,9 @@ object AutomationCoordinator {
   }
 
   fun updatePhase(phase: AutomationPhase, handle: String? = _state.value.activeTargetHandle) {
+    if (phase != AutomationPhase.PAUSED && phase != AutomationPhase.ERROR) {
+      phaseBeforePause = phase
+    }
     _state.update { it.copy(phase = phase, activeTargetHandle = handle) }
   }
 

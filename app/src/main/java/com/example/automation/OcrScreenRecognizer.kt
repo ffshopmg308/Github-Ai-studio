@@ -20,6 +20,7 @@ data class OcrAnalysisResult(
   val decision: ScreenDecision,
   val recognizedLineCount: Int,
   val orangeButtonY: Int?,
+  val recognizedNodes: List<UiNodeSnapshot> = emptyList(),
 )
 
 class OcrScreenRecognizer {
@@ -92,6 +93,7 @@ class OcrScreenRecognizer {
             decision = recentsHit,
             recognizedLineCount = ocrNodes.size,
             orangeButtonY = null,
+            recognizedNodes = ocrNodes,
           )
         }
       }
@@ -119,6 +121,7 @@ class OcrScreenRecognizer {
         decision = decision,
         recognizedLineCount = ocrNodes.size,
         orangeButtonY = orangeCenterY,
+        recognizedNodes = ocrNodes,
       )
     } finally {
       if (!bitmap.isRecycled) {
@@ -1012,7 +1015,9 @@ class OcrScreenRecognizer {
       val blueSearchMaxY =
         if (hasProfileStructureLoaded) maxFollowY else minOf(preMsgMaxY, (screenHeight * 0.56f).toInt())
       val canScanBluePill =
-        hasProfileStructureLoaded || packageName in AutomationConfig.INSTAGRAM_PACKAGES
+        hasProfileStructureLoaded ||
+          packageName in AutomationConfig.INSTAGRAM_PACKAGES ||
+          (expectedStage == TaskEventStage.FOLLOW_PROFILE && !effectiveOnPrSocial)
       val blueBand =
         if (canScanBluePill) {
           findInstagramBlueFollowButtonBand(

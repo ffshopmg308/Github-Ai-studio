@@ -1,6 +1,7 @@
 package com.example.automation
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.content.Context
 import android.content.Intent
@@ -95,10 +96,21 @@ class TaskPilotAccessibilityService :
   private var confirmingBrokenTaskCancellationUntilMs = 0L
   private var lastTickHeartbeatMs = 0L
   private var lastStageProgressMs = 0L
+  private var lastEventWindowPkg: String? = null
   private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
 
   override fun onServiceConnected() {
     super.onServiceConnected()
+    runCatching {
+      serviceInfo =
+        serviceInfo?.apply {
+          flags =
+            flags or
+              AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+              AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+              AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+        }
+    }
     AutomationCoordinator.init(applicationContext)
 
     overlay =
@@ -134,6 +146,16 @@ class TaskPilotAccessibilityService :
   }
 
   override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+    val eventPkg = event?.packageName?.toString().orEmpty()
+    if (
+      eventPkg.isNotEmpty() &&
+        eventPkg != packageName &&
+        !eventPkg.contains("inputmethod") &&
+        !eventPkg.contains("gboard") &&
+        eventPkg != "com.android.systemui"
+    ) {
+      lastEventWindowPkg = eventPkg
+    }
     val state = AutomationCoordinator.state.value
     val type = event?.eventType ?: return
     if (
@@ -516,67 +538,198 @@ class TaskPilotAccessibilityService :
     val preferIgLite = state.useInstagramLiteIfAvailable && state.isInstagramLiteInstalled
 
     val root = findTargetWindowRoot()
+    var precomputedOcrResult: OcrAnalysisResult? = null
+    val pkg: String
+    val captured: CapturedTree
+
     if (root == null) {
-      if (unexpectedWindowSinceMs == 0L) {
-        unexpectedWindowSinceMs = now
-      } else if (now - unexpectedWindowSinceMs >= 10_000L && now - lastUrlNavigateTimeMs >= 10_000L) {
-        unexpectedWindowSinceMs = now
-        lastUrlNavigateTimeMs = now
-        AutomationCoordinator.log(LogLevel.WARNING, "↻ Fenêtre perdue — retour automatique sur le navigateur…")
-        if (currentEventStage == TaskEventStage.SELECT_TASK || !initialStageSynced) {
-          launchBrowserToTasksUrl()
-        } else {
-          bringBrowserToFront(state.preferredBrowserPackage)
+      val canUseOcrFallback =
+        state.effectiveOcrEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+      if (!canUseOcrFallback) {
+        if (unexpectedWindowSinceMs == 0L) {
+          unexpectedWindowSinceMs = now
+        } else if (now - unexpectedWindowSinceMs >= 10_000L && now - lastUrlNavigateTimeMs >= 10_000L) {
+          unexpectedWindowSinceMs = now
+          lastUrlNavigateTimeMs = now
+          AutomationCoordinator.log(LogLevel.WARNING, "↻ Fenêtre perdue — retour automatique sur le navigateur…")
+          if (currentEventStage == TaskEventStage.SELECT_TASK || !initialStageSynced) {
+            launchBrowserToTasksUrl()
+          } else {
+            bringBrowserToFront(state.preferredBrowserPackage)
+          }
+          nextTaskSettlingUntilMs = now + 900L
         }
-        nextTaskSettlingUntilMs = now + 900L
-      }
-      return
-    }
-    val pkg = root.packageName?.toString().orEmpty()
-    val isResolverPkg =
-      pkg == "android" ||
-        pkg == "com.android.intentresolver" ||
-        pkg == "com.huawei.android.internal.app" ||
-        pkg == "com.miui.resolver" ||
-        pkg.contains("resolver", ignoreCase = true) ||
-        pkg.contains("chooser", ignoreCase = true)
-    val isExpectedApp =
-      pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES ||
-        pkg in AutomationConfig.INSTAGRAM_PACKAGES ||
-        isResolverPkg ||
-        pkg == "com.android.systemui"
-    if (isExpectedApp) {
-      unexpectedWindowSinceMs = 0L
-    } else {
-      if (unexpectedWindowSinceMs == 0L) {
-        unexpectedWindowSinceMs = now
-      } else if (now - unexpectedWindowSinceMs >= 10_000L && now - lastUrlNavigateTimeMs >= 10_000L) {
-        unexpectedWindowSinceMs = now
-        lastUrlNavigateTimeMs = now
-        AutomationCoordinator.log(LogLevel.WARNING, "↻ Appli inattendue ($pkg) — retour sur le navigateur…")
-        if (currentEventStage == TaskEventStage.SELECT_TASK || !initialStageSynced) {
-          launchBrowserToTasksUrl()
-        } else {
-          bringBrowserToFront(state.preferredBrowserPackage)
-        }
-        nextTaskSettlingUntilMs = now + 900L
         return
       }
-    }
-    if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
-      activeDetectedBrowserPkg = pkg
-    }
-    if (pkg in AutomationConfig.INSTAGRAM_PACKAGES || isResolverPkg) {
-      hasLeftBrowserAfterLinkTap = true
-    }
-    if (pkg in AutomationConfig.INSTAGRAM_PACKAGES) {
-      hasEnteredInstagramForTask = true
-      if (firstEnteredInstagramMs == 0L) {
-        firstEnteredInstagramMs = now
-      }
-    }
 
-    val captured = captureTree(root, enhancedCompatibility = !state.effectiveOcrEnabled)
+      if (now - lastScreenshotTimeMs < minOf(250L, perf.ocrThrottleMs)) {
+        return
+      }
+
+      val fallbackPkg =
+        when {
+          initialStageSynced && currentEventStage == TaskEventStage.FOLLOW_PROFILE ->
+            AutomationConfig.INSTAGRAM_PACKAGE
+          else ->
+            activeDetectedBrowserPkg
+              ?: lastEventWindowPkg?.takeIf {
+                it in AutomationConfig.SUPPORTED_BROWSER_PACKAGES ||
+                  it in AutomationConfig.INSTAGRAM_PACKAGES
+              }
+              ?: resolveInstalledBrowserPackage(state.preferredBrowserPackage)
+              ?: state.preferredBrowserPackage
+        }
+
+      lastScreenshotTimeMs = System.currentTimeMillis()
+      val recentlyTappedFollow =
+        lastFollowTapTimeMs > 0L && (now - lastFollowTapTimeMs) in 200L..16_000L
+      val ocrOnly =
+        withTimeoutOrNull(4_500L) {
+          withContext(workDispatcher) {
+            ocrRecognizer.captureAndAnalyze(
+              service = this@TaskPilotAccessibilityService,
+              packageName = fallbackPkg,
+              screenWidth = screenW,
+              screenHeight = screenH,
+              hasFollowedCurrentTask = state.hasFollowedCurrentTask,
+              preferInstagramLite = preferIgLite,
+              isReturningViaRecents = false,
+              preferredBrowserPackage = state.preferredBrowserPackage,
+              recentlyTappedFollow = recentlyTappedFollow,
+              lastFollowTapY = lastFollowTapY,
+              isBrowserOnInstagramHint = initialStageSynced && currentEventStage == TaskEventStage.FOLLOW_PROFILE,
+              isOnPrSocialHint = !initialStageSynced || currentEventStage != TaskEventStage.FOLLOW_PROFILE,
+              pixelScanStridePx = perf.pixelScanStridePx,
+              ignoreOverlayRect = overlay?.getOverlayBounds(),
+              expectedStage = if (initialStageSynced) currentEventStage else null,
+              knownOwnCompteHandle = ownAccountHandle,
+            )
+          }
+        }
+
+      if (ocrOnly == null || ocrOnly.recognizedLineCount == 0) {
+        if (unexpectedWindowSinceMs == 0L) {
+          unexpectedWindowSinceMs = now
+        } else if (now - unexpectedWindowSinceMs >= 10_000L && now - lastUrlNavigateTimeMs >= 10_000L) {
+          unexpectedWindowSinceMs = now
+          lastUrlNavigateTimeMs = now
+          AutomationCoordinator.log(LogLevel.WARNING, "↻ Fenêtre perdue — retour automatique sur le navigateur…")
+          if (currentEventStage == TaskEventStage.SELECT_TASK || !initialStageSynced) {
+            launchBrowserToTasksUrl()
+          } else {
+            bringBrowserToFront(state.preferredBrowserPackage)
+          }
+          nextTaskSettlingUntilMs = now + 900L
+        }
+        return
+      }
+
+      val ocrNodes = ocrOnly.recognizedNodes
+      val ocrDecision = ocrOnly.decision
+      val ocrHasPrSocial = isOnPrSocialBrowserPage(ocrNodes, screenH)
+      val ocrHasIg =
+        !ocrHasPrSocial &&
+          (isOnInstagramBrowserScreen(ocrNodes, screenH) ||
+            NodeCalibrator.hasInstagramProfileStructure(ocrNodes, screenH) ||
+            ocrDecision is ScreenDecision.TapFollowButton ||
+            ocrDecision is ScreenDecision.FollowVerified)
+      val ocrHasResolver = ocrDecision is ScreenDecision.TapOpenInInstagramPrompt
+      val recognizedScreen =
+        ocrHasPrSocial ||
+          ocrHasIg ||
+          ocrHasResolver ||
+          ocrDecision !is ScreenDecision.WaitingForScreen
+
+      if (!recognizedScreen) {
+        if (unexpectedWindowSinceMs == 0L) {
+          unexpectedWindowSinceMs = now
+        } else if (now - unexpectedWindowSinceMs >= 10_000L && now - lastUrlNavigateTimeMs >= 10_000L) {
+          unexpectedWindowSinceMs = now
+          lastUrlNavigateTimeMs = now
+          AutomationCoordinator.log(LogLevel.WARNING, "↻ Fenêtre perdue — retour automatique sur le navigateur…")
+          if (currentEventStage == TaskEventStage.SELECT_TASK || !initialStageSynced) {
+            launchBrowserToTasksUrl()
+          } else {
+            bringBrowserToFront(state.preferredBrowserPackage)
+          }
+          nextTaskSettlingUntilMs = now + 900L
+        }
+        return
+      }
+
+      unexpectedWindowSinceMs = 0L
+      val resolvedBrowserPkg =
+        activeDetectedBrowserPkg
+          ?: resolveInstalledBrowserPackage(state.preferredBrowserPackage)
+          ?: state.preferredBrowserPackage
+      pkg =
+        when {
+          ocrHasResolver -> "android"
+          ocrHasPrSocial -> resolvedBrowserPkg
+          ocrHasIg && !isOnInstagramBrowserScreen(ocrNodes, screenH) -> AutomationConfig.INSTAGRAM_PACKAGE
+          else -> fallbackPkg
+        }
+      if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+        activeDetectedBrowserPkg = pkg
+      }
+      if (pkg in AutomationConfig.INSTAGRAM_PACKAGES || ocrHasResolver) {
+        hasLeftBrowserAfterLinkTap = true
+      }
+      if (pkg in AutomationConfig.INSTAGRAM_PACKAGES) {
+        hasEnteredInstagramForTask = true
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
+      }
+      captured = CapturedTree(snapshots = ocrNodes, rawNodes = emptyMap())
+      precomputedOcrResult = ocrOnly
+    } else {
+      val rootPkg = root.packageName?.toString().orEmpty()
+      val isResolverPkg =
+        rootPkg == "android" ||
+          rootPkg == "com.android.intentresolver" ||
+          rootPkg == "com.huawei.android.internal.app" ||
+          rootPkg == "com.miui.resolver" ||
+          rootPkg.contains("resolver", ignoreCase = true) ||
+          rootPkg.contains("chooser", ignoreCase = true)
+      val isExpectedApp =
+        rootPkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES ||
+          rootPkg in AutomationConfig.INSTAGRAM_PACKAGES ||
+          isResolverPkg ||
+          rootPkg == "com.android.systemui"
+      if (isExpectedApp) {
+        unexpectedWindowSinceMs = 0L
+      } else {
+        if (unexpectedWindowSinceMs == 0L) {
+          unexpectedWindowSinceMs = now
+        } else if (now - unexpectedWindowSinceMs >= 10_000L && now - lastUrlNavigateTimeMs >= 10_000L) {
+          unexpectedWindowSinceMs = now
+          lastUrlNavigateTimeMs = now
+          AutomationCoordinator.log(LogLevel.WARNING, "↻ Appli inattendue ($rootPkg) — retour sur le navigateur…")
+          if (currentEventStage == TaskEventStage.SELECT_TASK || !initialStageSynced) {
+            launchBrowserToTasksUrl()
+          } else {
+            bringBrowserToFront(state.preferredBrowserPackage)
+          }
+          nextTaskSettlingUntilMs = now + 900L
+          return
+        }
+      }
+      pkg = rootPkg
+      if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+        activeDetectedBrowserPkg = pkg
+      }
+      if (pkg in AutomationConfig.INSTAGRAM_PACKAGES || isResolverPkg) {
+        hasLeftBrowserAfterLinkTap = true
+      }
+      if (pkg in AutomationConfig.INSTAGRAM_PACKAGES) {
+        hasEnteredInstagramForTask = true
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
+      }
+      captured = captureTree(root, enhancedCompatibility = !state.effectiveOcrEnabled)
+    }
 
     val isOnPrSocial =
       pkg !in AutomationConfig.INSTAGRAM_PACKAGES &&
@@ -638,18 +791,19 @@ class TaskPilotAccessibilityService :
     val expectedStageArg = if (initialStageSynced) currentEventStage else null
 
     val treeDecision =
-      withContext(workDispatcher) {
-        NodeCalibrator.analyzeScreen(
-          packageName = pkg,
-          nodes = captured.snapshots,
-          screenWidth = screenW,
-          screenHeight = screenH,
-          hasFollowedCurrentTask = state.hasFollowedCurrentTask,
-          preferInstagramLite = preferIgLite,
-          expectedStage = expectedStageArg,
-          knownOwnCompteHandle = ownAccountHandle,
-        )
-      }
+      precomputedOcrResult?.decision
+        ?: withContext(workDispatcher) {
+          NodeCalibrator.analyzeScreen(
+            packageName = pkg,
+            nodes = captured.snapshots,
+            screenWidth = screenW,
+            screenHeight = screenH,
+            hasFollowedCurrentTask = state.hasFollowedCurrentTask,
+            preferInstagramLite = preferIgLite,
+            expectedStage = expectedStageArg,
+            knownOwnCompteHandle = ownAccountHandle,
+          )
+        }
 
     if (treeDecision is ScreenDecision.TapFollowButton) {
       hasEnteredInstagramForTask = true
@@ -673,7 +827,8 @@ class TaskPilotAccessibilityService :
     var finalDecision = treeDecision
 
     val shouldUseOcr =
-      state.effectiveOcrEnabled &&
+      precomputedOcrResult == null &&
+        state.effectiveOcrEnabled &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
         (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES ||
           pkg in AutomationConfig.INSTAGRAM_PACKAGES ||
@@ -2230,7 +2385,29 @@ class TaskPilotAccessibilityService :
             score
           }
       }.getOrNull()
-    return runCatching { preferredWindow?.root }.getOrNull() ?: active
+    val fallbackWindow =
+      preferredWindow ?: runCatching {
+        allWindows
+          .filter { win ->
+            val rootNode = runCatching { win.root }.getOrNull()
+            val rootPkg = runCatching { rootNode?.packageName?.toString() }.getOrNull().orEmpty()
+            rootNode != null &&
+              rootPkg.isNotEmpty() &&
+              rootPkg != packageName &&
+              !rootPkg.contains("inputmethod") &&
+              !rootPkg.contains("gboard") &&
+              (includeSystemUi || rootPkg != "com.android.systemui")
+          }
+          .maxByOrNull { win ->
+            val pkg = runCatching { win.root?.packageName?.toString() }.getOrNull().orEmpty()
+            var score = 0
+            if (win.isActive) score += 10
+            if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) score += 3
+            if (pkg in AutomationConfig.INSTAGRAM_PACKAGES) score += 2
+            score
+          }
+      }.getOrNull()
+    return runCatching { fallbackWindow?.root }.getOrNull() ?: active
   }
 
   private fun checkCycleLimitReached() {
@@ -2265,6 +2442,7 @@ class TaskPilotAccessibilityService :
   }
 
   private fun launchBrowserToTasksUrl() {
+    AutomationCoordinator.updatePhase(AutomationPhase.OPENING_CHROME)
     val preferred = AutomationCoordinator.state.value.preferredBrowserPackage
     val targetPkg = resolveInstalledBrowserPackage(preferred)
     val browserName = AutomationConfig.displayNameForPackage(targetPkg ?: preferred)

@@ -237,10 +237,15 @@ class FloatingCounterOverlay(
       TextView(uiCtx).apply {
         text = "PR BOT // OSD"
         setTextColor(Color.parseColor("#FF6B2C"))
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        maxLines = 1
+        setSingleLine(true)
+        ellipsize = TextUtils.TruncateAt.END
         layoutParams =
-          LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+          LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(4)
+          }
       }
 
     val collapseBtn =
@@ -376,7 +381,7 @@ class FloatingCounterOverlay(
 
     root.addView(expanded)
 
-    val panelWidth = if (isExpanded) dp(204) else dp(184)
+    val panelWidth = if (isExpanded) dp(238) else dp(198)
     val params =
       WindowManager.LayoutParams(
         panelWidth,
@@ -415,7 +420,8 @@ class FloatingCounterOverlay(
           }
           if (isDragging) {
             val dm = uiCtx.resources.displayMetrics
-            val maxX = (dm.widthPixels - panelWidth).coerceAtLeast(0)
+            val currentWidth = params.width.takeIf { it > 0 } ?: panelWidth
+            val maxX = (dm.widthPixels - currentWidth).coerceAtLeast(0)
             val maxY = (dm.heightPixels - dp(90)).coerceAtLeast(dp(40))
             params.x = (initialX + dx).coerceIn(0, maxX)
             params.y = (initialY + dy).coerceIn(dp(20), maxY)
@@ -507,6 +513,7 @@ class FloatingCounterOverlay(
       LinearLayout(uiCtx).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.START
+        setPadding(0, 0, dp(4), 0)
         layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
       }
     val lbl =
@@ -536,7 +543,7 @@ class FloatingCounterOverlay(
     expandButton?.text = if (isExpanded) "−" else "+"
     val root = containerView ?: return
     val params = layoutParams ?: return
-    params.width = if (isExpanded) dp(204) else dp(184)
+    params.width = if (isExpanded) dp(238) else dp(198)
     if (root.isAttachedToWindow) {
       runCatching { activeWindowManager?.updateViewLayout(root, params) }
     }
