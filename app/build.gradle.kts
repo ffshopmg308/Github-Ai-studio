@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.taskpilot.vxrqkm"
     minSdk = 24
     targetSdk = 36
-    versionCode = 6
-    versionName = "0.1.4-pre1"
+    versionCode = 7
+    versionName = "0.1.4bfr"
     // Passer à "false" pour la version finale afin de désactiver l'écran d'avertissement Bêta
     buildConfigField("boolean", "BETA_DISCLAIMER_ENABLED", "true")
 

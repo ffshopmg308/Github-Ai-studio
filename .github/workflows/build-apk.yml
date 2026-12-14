@@ -52,14 +52,14 @@ jobs:
       - name: Prepare Release APKs
         run: |
           test -f app/build/outputs/apk/release/app-release.apk
-          cp app/build/outputs/apk/release/app-release.apk PR-BOT-v0.1.4-pre1.apk
+          cp app/build/outputs/apk/release/app-release.apk v0.1.4bfr.apk
           cp app/build/outputs/apk/release/app-release.apk BOT-PR-v0.1.3b-for-tester.apk
 
-      - name: Upload APK Artifact (v0.1.4-pre1)
+      - name: Upload APK Artifact (v0.1.4bfr)
         uses: actions/upload-artifact@v4
         with:
-          name: PR-BOT-v0.1.4-pre1
-          path: PR-BOT-v0.1.4-pre1.apk
+          name: v0.1.4bfr
+          path: v0.1.4bfr.apk
 
       - name: Upload Tester APK Artifact (BOT-PR-v0.1.3b-for-tester)
         uses: actions/upload-artifact@v4
@@ -67,19 +67,20 @@ jobs:
           name: BOT-PR-v0.1.3b-for-tester
           path: BOT-PR-v0.1.3b-for-tester.apk
 
-      - name: Publish Fresh Pre-Release v0.1.4-pre1
+      - name: Publish Release v0.1.4bfr (and remove obsolete v0.1.4-pre1)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git fetch --tags --force || true
+          gh release delete "v0.1.4-pre1" --yes --cleanup-tag >/dev/null 2>&1 || true
 
-          TAG="v0.1.4-pre1"
-          APK_NAME="PR-BOT-v0.1.4-pre1.apk"
-          TITLE="PR BOT v0.1.4-pre1 — Pré-release Autonome (${APK_NAME})"
+          TAG="v0.1.4bfr"
+          APK_NAME="v0.1.4bfr.apk"
+          TITLE="PR BOT v0.1.4bfr — Release FR Autonome (${APK_NAME})"
           NOTES_FILE=".github/RELEASE_NOTES_${TAG}.md"
           if [ ! -f "$NOTES_FILE" ]; then
-            echo "PR BOT Pré-release (${TAG}) — APK disponible : ${APK_NAME}." > /tmp/release_notes_pre.md
-            NOTES_FILE="/tmp/release_notes_pre.md"
+            echo "PR BOT (${TAG}) — APK disponible : ${APK_NAME}." > /tmp/release_notes_bfr.md
+            NOTES_FILE="/tmp/release_notes_bfr.md"
           fi
 
           if gh release view "$TAG" >/dev/null 2>&1; then

@@ -1,6 +1,9 @@
 # Historique des versions — PR BOT
 
-## v0.1.4-pre1 (Pré-release Autonome)
+## v0.1.4bfr (Release FR Autonome)
+- **Fin du rechargement / recollage en boucle de `pr.social/tasks`** :
+  - Correction de la détection navigateur (chargement WebView, barre d'adresse masquée au défilement, mode OCR seul) pour ne plus relancer l'URL à tort, et réutilisation d'un onglet unique via `EXTRA_APPLICATION_ID`.
+  - Gestion du délai OS des captures d'écran sous Android 11–13 (fin des faux « Fenêtre perdue »), exploration DOM Chromium élargie, retour Instagram via onglet web pris en charge, et dégagement auto de l'OSD hors du bandeau « Continuer ».
 - **Suppression définitive de la boucle infinie sur Instagram** :
   - Correction de la détection des boutons bleus `#4A5DF9` / `#3897F0` (« S'abonner » / « Suivre ») qui se coupait sur le texte blanc centré, et tolérance aux comptes renommés entre PR Social et Instagram (1 réouverture max si ancien profil, puis clic immédiat sur « Suivre »).
   - Exclusion stricte des indicateurs de barre d'état (`LTE`, `VoLTE`, opérateurs) et du compte personnel `COMPTE` (`@handle`) lors de l'extraction de la cible, plus correspondance des pseudos tronqués (`...`) sous l'en-tête.
