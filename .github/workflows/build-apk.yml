@@ -37,9 +37,9 @@ jobs:
       - name: Build Release APK
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
-          STORE_PASSWORD: ${{ env.KEY_PASS }}
-          KEY_PASSWORD: ${{ env.KEY_PASS }}
         run: |
+          export STORE_PASSWORD="$KEY_PASS"
+          export KEY_PASSWORD="$KEY_PASS"
           [ -f .env.example ] || touch .env.example
           chmod +x gradlew
           ./gradlew assembleRelease \
@@ -54,13 +54,13 @@ jobs:
           test -f app/build/outputs/apk/release/app-release.apk
           cp app/build/outputs/apk/release/app-release.apk 'corrigé.bot-pr.apk'
 
-      - name: Upload APK Artifact (Prbot-pre1-bfvr-fusion)
+      - name: Upload APK Artifact (corrige-bot-pr)
         uses: actions/upload-artifact@v4
         with:
           name: corrigé.bot-pr
           path: corrigé.bot-pr.apk
 
-      - name: Publish Release Prbot-pre1-bfvr-fusion
+      - name: Publish corrected pre-release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
