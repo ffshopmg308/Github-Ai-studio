@@ -839,16 +839,6 @@ object NodeCalibrator {
     val bestFollowed =
       followedCandidates.maxByOrNull { scoreProfileHeaderButton(it, messageRowNodes, screenWidth, screenHeight) }
 
-    if (bestFollowed != null) {
-      val followedScore = scoreProfileHeaderButton(bestFollowed, messageRowNodes, screenWidth, screenHeight)
-      val followScore = bestFollow?.let { scoreProfileHeaderButton(it, messageRowNodes, screenWidth, screenHeight) } ?: Int.MIN_VALUE
-      if (bestFollow == null || followedScore >= followScore) {
-        return ScreenDecision.FollowVerified(
-          matchedLabel = bestFollowed.text ?: bestFollowed.contentDescription ?: "Abonné",
-        )
-      }
-    }
-
     if (bestFollow != null) {
       val confidence = scoreProfileHeaderButton(bestFollow, messageRowNodes, screenWidth, screenHeight)
       return ScreenDecision.TapFollowButton(
@@ -856,6 +846,12 @@ object NodeCalibrator {
         tapX = bestFollow.bounds.centerX,
         tapY = bestFollow.bounds.centerY,
         confidence = confidence,
+      )
+    }
+
+    if (bestFollowed != null) {
+      return ScreenDecision.FollowVerified(
+        matchedLabel = bestFollowed.text ?: bestFollowed.contentDescription ?: "Abonné",
       )
     }
 
