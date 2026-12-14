@@ -28,6 +28,8 @@ class OcrScreenRecognizer {
   @Volatile var lastScreenshotErrorCode: Int = 0
     private set
 
+  @Volatile private var hasCompletedFirstOcr: Boolean = false
+
   @Volatile private var adaptiveMinIntervalMs: Long =
     if (Build.VERSION.SDK_INT in Build.VERSION_CODES.R..Build.VERSION_CODES.TIRAMISU) 1_050L else 280L
 
@@ -38,6 +40,10 @@ class OcrScreenRecognizer {
     runCatching {
       TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     }.getOrNull()
+  }
+
+  fun warmUp() {
+    runCatching { recognizer }
   }
 
   suspend fun captureAndAnalyze(
@@ -163,74 +169,100 @@ class OcrScreenRecognizer {
   }
 
   @RequiresApi(Build.VERSION_CODES.R)
-  private suspend fun captureSoftwareBitmap(service: AccessibilityService): Bitmap? =
-    withTimeoutOrNull(1_800L) {
-      suspendCancellableCoroutine { cont ->
-        runCatching {
-          service.takeScreenshot(
-            Display.DEFAULT_DISPLAY,
-            service.mainExecutor,
-            object : AccessibilityService.TakeScreenshotCallback {
-              override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
-                lastScreenshotErrorCode = 0
-                val hwBuffer = screenshot.hardwareBuffer
-                val softwareBitmap =
-                  try {
-                    val hwBitmap = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
-                    val copy = hwBitmap?.copy(Bitmap.Config.ARGB_8888, false)
-                    hwBitmap?.recycle()
-                    copy
-                  } catch (_: Throwable) {
-                    null
-                  } finally {
-                    runCatching { hwBuffer.close() }
+  private suspend fun captureSoftwareBitmap(service: AccessibilityService): Bitmap? {
+    val result =
+      withTimeoutOrNull(2_400L) {
+        suspendCancellableCoroutine { cont ->
+          runCatching {
+            service.takeScreenshot(
+              Display.DEFAULT_DISPLAY,
+              service.mainExecutor,
+              object : AccessibilityService.TakeScreenshotCallback {
+                override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                  lastScreenshotErrorCode = 0
+                  val hwBuffer = screenshot.hardwareBuffer
+                  val softwareBitmap =
+                    try {
+                      val hwBitmap = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
+                      val copy = hwBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+                      hwBitmap?.recycle()
+                      copy
+                    } catch (_: Throwable) {
+                      null
+                    } finally {
+                      runCatching { hwBuffer.close() }
+                    }
+                  if (softwareBitmap == null) {
+                    lastScreenshotErrorCode = -1
                   }
-                if (cont.isActive) {
-                  cont.resume(softwareBitmap)
-                } else {
-                  softwareBitmap?.recycle()
+                  if (cont.isActive) {
+                    cont.resume(softwareBitmap)
+                  } else {
+                    softwareBitmap?.recycle()
+                  }
                 }
-              }
 
-              override fun onFailure(errorCode: Int) {
-                lastScreenshotErrorCode = errorCode
-                if (errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
-                  adaptiveMinIntervalMs = maxOf(adaptiveMinIntervalMs, 1_120L)
+                override fun onFailure(errorCode: Int) {
+                  lastScreenshotErrorCode = errorCode
+                  if (errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+                    adaptiveMinIntervalMs = maxOf(adaptiveMinIntervalMs, 1_120L)
+                  }
+                  if (cont.isActive) cont.resume(null)
                 }
-                if (cont.isActive) cont.resume(null)
-              }
-            },
-          )
-        }.onFailure {
-          lastScreenshotErrorCode = -1
-          if (cont.isActive) cont.resume(null)
+              },
+            )
+          }.onFailure {
+            lastScreenshotErrorCode = -1
+            if (cont.isActive) cont.resume(null)
+          }
         }
       }
+    if (result == null && lastScreenshotErrorCode == 0) {
+      lastScreenshotErrorCode = -2
     }
+    return result
+  }
 
   private suspend fun recognizeText(bitmap: Bitmap): Text? {
-    val client = recognizer ?: return null
-    if (bitmap.isRecycled) return null
-    return withTimeoutOrNull(2_500L) {
-      suspendCancellableCoroutine { cont ->
-        runCatching {
-          val image = InputImage.fromBitmap(bitmap, 0)
-          client
-            .process(image)
-            .addOnSuccessListener { result ->
-              if (cont.isActive) cont.resume(result)
-            }
-            .addOnFailureListener {
-              if (cont.isActive) cont.resume(null)
-            }
-            .addOnCanceledListener {
-              if (cont.isActive) cont.resume(null)
-            }
-        }.onFailure {
-          if (cont.isActive) cont.resume(null)
+    val client =
+      recognizer ?: run {
+        lastScreenshotErrorCode = -3
+        return null
+      }
+    if (bitmap.isRecycled) {
+      lastScreenshotErrorCode = -3
+      return null
+    }
+    val timeoutMs = if (hasCompletedFirstOcr) 3_200L else 5_500L
+    val recognized =
+      withTimeoutOrNull(timeoutMs) {
+        suspendCancellableCoroutine { cont ->
+          runCatching {
+            val image = InputImage.fromBitmap(bitmap, 0)
+            client
+              .process(image)
+              .addOnSuccessListener { result ->
+                hasCompletedFirstOcr = true
+                if (cont.isActive) cont.resume(result)
+              }
+              .addOnFailureListener {
+                lastScreenshotErrorCode = -3
+                if (cont.isActive) cont.resume(null)
+              }
+              .addOnCanceledListener {
+                lastScreenshotErrorCode = -3
+                if (cont.isActive) cont.resume(null)
+              }
+          }.onFailure {
+            lastScreenshotErrorCode = -3
+            if (cont.isActive) cont.resume(null)
+          }
         }
       }
+    if (recognized == null && lastScreenshotErrorCode == 0) {
+      lastScreenshotErrorCode = -3
     }
+    return recognized
   }
 
   private fun overlapsIgnoreRect(box: Rect, ignoreRect: Rect?): Boolean {
@@ -561,6 +593,16 @@ class OcrScreenRecognizer {
         val n = NodeCalibrator.normalize(it.text)
         n.contains("pr.social") ||
           n.contains(".social/tasks") ||
+          n.contains("abonnement sur instagram") ||
+          n.contains("j'aime sur instagram") ||
+          n.contains("j’aime sur instagram") ||
+          n.contains("les mieux payées") ||
+          n.contains("les mieux payees") ||
+          n.contains("mes tâches") ||
+          n.contains("mes taches") ||
+          n.contains("associer un compte") ||
+          n.contains("aucune tâche disponible") ||
+          n.contains("aucune tache disponible") ||
           n.contains("vérifier mon abonnement") ||
           n.contains("verifier mon abonnement") ||
           n.contains("annuler la tâche") ||

@@ -43,11 +43,15 @@ object AutomationConfig {
   fun isOverlayPermissionSupported(sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
     sdkInt >= Build.VERSION_CODES.O
 
-  fun androidCompatibilitySummary(sdkInt: Int = Build.VERSION.SDK_INT, release: String = Build.VERSION.RELEASE): String {
+  fun androidCompatibilitySummary(
+    sdkInt: Int = Build.VERSION.SDK_INT,
+    release: String? = Build.VERSION.RELEASE,
+  ): String {
+    val safeRelease = release?.takeIf { it.isNotBlank() } ?: "?"
     return if (isOcrSupportedOnDevice(sdkInt)) {
-      "Android $release (API $sdkInt) • Mode Complet (Arbre + OCR + Couleur)"
+      "Android $safeRelease (API $sdkInt) • Mode Complet (Arbre + OCR + Couleur)"
     } else {
-      "Android $release (API $sdkInt) • Mode Compatibilité 7.1–10 (Arbre avancé)"
+      "Android $safeRelease (API $sdkInt) • Mode Compatibilité 7.1–10 (Arbre avancé)"
     }
   }
 

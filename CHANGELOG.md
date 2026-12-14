@@ -1,18 +1,12 @@
 # Historique des versions — PR BOT
 
-## v0.1.4bfr (Release FR Autonome)
-- **Fin du rechargement / recollage en boucle de `pr.social/tasks`** :
-  - Correction de la détection navigateur (chargement WebView, barre d'adresse masquée au défilement, mode OCR seul) pour ne plus relancer l'URL à tort, et réutilisation d'un onglet unique via `EXTRA_APPLICATION_ID`.
-  - Gestion du délai OS des captures d'écran sous Android 11–13 (fin des faux « Fenêtre perdue »), exploration DOM Chromium élargie, retour Instagram via onglet web pris en charge, et dégagement auto de l'OSD hors du bandeau « Continuer ».
-- **Suppression définitive de la boucle infinie sur Instagram** :
-  - Correction de la détection des boutons bleus `#4A5DF9` / `#3897F0` (« S'abonner » / « Suivre ») qui se coupait sur le texte blanc centré, et tolérance aux comptes renommés entre PR Social et Instagram (1 réouverture max si ancien profil, puis clic immédiat sur « Suivre »).
-  - Exclusion stricte des indicateurs de barre d'état (`LTE`, `VoLTE`, opérateurs) et du compte personnel `COMPTE` (`@handle`) lors de l'extraction de la cible, plus correspondance des pseudos tronqués (`...`) sous l'en-tête.
-  - Prévention des faux positifs « Abonné » / « Demandé » dans la bio Instagram, des faux clics sur « Commencer » dans une bio sur navigateur, et du double-clic lors du lancement lent d'Instagram.
+## Prbot-pre1-bfvr-fusion (Release Unifiée Brave / Web & IG Lite)
+- **Correction de l'inactivité sur Brave / `pr.social/tasks`** :
+  - Rafraîchissement systématique de l'arbre d'accessibilité et des conteneurs `WebView` Chromium, plus analyse à deux niveaux des éléments WebView visibles à l'écran pour détecter et cliquer immédiatement les tâches *« Abonnement sur Instagram »* (avec promotion sur le conteneur cliquable et réessai rapide en < 2,5 s si la modale ne s'ouvre pas).
+  - Suppression des faux « Fenêtre perdue » et rechargements intempestifs lorsque Brave est au premier plan, et pré-initialisation de l'OCR ML Kit dès le démarrage du service.
+  - Exécution immédiate garantie même si « Démarrer » est appuyé avant la fin de liaison du service, fin du faux libellé `PAUSE` sur l'OSD actif, et élargissement du panneau OSD pour éviter le chevauchement `GAINS` / `VÉRIF.`.
 - **Autonomie complète sans surveillance** :
-  - Protection anti-désabonnement (délai renforcé ≥ 3,2 s entre deux clics « Suivre » + annulation automatique de la modale « Se désabonner ? »).
-  - Fermeture automatique des pop-ups Instagram (cookies, notifications, « Continuer sur le web », « Plus tard ») et prise en charge complète des sélecteurs système OEM (« Ouvrir dans Instagram » / « Cette fois seulement »).
-  - Gestion des profils supprimés/indisponibles et des tâches bloquées via « Le lien ne fonctionne pas », récupération automatique si une autre appli ou le lanceur passe au premier plan, priorité stricte à la fenêtre active, et déplacement automatique du panneau OSD s'il recouvre un bouton.
-  - Maintien fiable du minuteur de pause 35 min sous Android Doze (horloge système + WakeLock maintenu).
+  - Fin de la boucle infinie sur Instagram, protection anti-désabonnement, fermeture automatique des pop-ups/sélecteurs système, signalement auto des liens cassés, et maintien du minuteur de pause 35 min sous Doze.
 
 ## v0.1.3 (Stable)
 - Correctif critique sur le lien `www.instagram.com` et suppression de la vérification directe sans passage sur Instagram (plus de faux positifs « Suivi(e) » sur `pr.social/tasks`).

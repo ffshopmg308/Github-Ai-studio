@@ -97,6 +97,7 @@ class TaskPilotAccessibilityService :
   private var lastTickHeartbeatMs = 0L
   private var lastStageProgressMs = 0L
   private var lastEventWindowPkg: String? = null
+  private var lastEventWindowTimeMs = 0L
   private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
 
   override fun onServiceConnected() {
@@ -112,6 +113,7 @@ class TaskPilotAccessibilityService :
         }
     }
     AutomationCoordinator.init(applicationContext)
+    serviceScope.launch(Dispatchers.IO) { runCatching { ocrRecognizer.warmUp() } }
 
     overlay =
       FloatingCounterOverlay(
@@ -155,6 +157,7 @@ class TaskPilotAccessibilityService :
         eventPkg != "com.android.systemui"
     ) {
       lastEventWindowPkg = eventPkg
+      lastEventWindowTimeMs = System.currentTimeMillis()
     }
     val state = AutomationCoordinator.state.value
     val type = event?.eventType ?: return
@@ -544,7 +547,8 @@ class TaskPilotAccessibilityService :
 
     if (root == null) {
       val foregroundLikelyBrowser =
-        lastEventWindowPkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES ||
+        (lastEventWindowPkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES &&
+          (now - lastEventWindowTimeMs) < 12_000L) ||
           (activeDetectedBrowserPkg != null && lastEventWindowPkg == null)
       val canUseOcrFallback =
         state.effectiveOcrEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
@@ -611,7 +615,7 @@ class TaskPilotAccessibilityService :
           }
         }
 
-      // If OS screenshot API rejected due to cooldown/transient busy state, wait cleanly instead of screaming "Fenêtre perdue"!
+      // If OS screenshot API or ML Kit failed/timed out transiently, wait cleanly instead of forcing "Fenêtre perdue"!
       if (ocrOnly == null && ocrRecognizer.lastScreenshotErrorCode != 0) {
         return
       }
@@ -657,7 +661,7 @@ class TaskPilotAccessibilityService :
           if (now - unexpectedWindowSinceMs >= lostTimeoutMs && now - lastUrlNavigateTimeMs >= 14_000L) {
             unexpectedWindowSinceMs = now
             AutomationCoordinator.log(LogLevel.WARNING, "↻ Fenêtre perdue — retour automatique sur le navigateur…")
-            if (currentEventStage == TaskEventStage.SELECT_TASK || !initialStageSynced) {
+            if (!foregroundLikelyBrowser && (currentEventStage == TaskEventStage.SELECT_TASK || !initialStageSynced)) {
               launchBrowserToTasksUrl()
             } else {
               lastUrlNavigateTimeMs = now
@@ -1379,7 +1383,7 @@ class TaskPilotAccessibilityService :
             !expectedHandleVisible &&
             NodeCalibrator.looksLikeInstagramFeedScreen(captured.snapshots, screenH)
 
-        if (looksLikeFeedScreen || (!hasProfileStructure && elapsedInIg >= 5_500L && expectedHandle != null && !expectedHandleVisible)) {
+        if (looksLikeFeedScreen || (!hasProfileStructure && elapsedInIg >= 5_500L)) {
           if (followLinkReopenCount < 1) {
             followLinkReopenCount++
             sameTaskReopenCycles++
@@ -2045,6 +2049,21 @@ class TaskPilotAccessibilityService :
         val stallElapsedMs = if (lastStageProgressMs > 0L) now - lastStageProgressMs else 0L
 
         if (
+          currentEventStage == TaskEventStage.START_TASK &&
+            lastStartTapTimeMs == 0L &&
+            isOnPrSocialScreen &&
+            pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES &&
+            !NodeCalibrator.hasPrSocialModalMarkers(captured.snapshots) &&
+            now >= modalOpeningSettlingUntilMs &&
+            stallElapsedMs >= 2_400L
+        ) {
+          waitingReasonCount = 0
+          lastDecisionKind = null
+          lastActionTimeMs = 0L
+          advanceEventStage(TaskEventStage.SELECT_TASK)
+          AutomationCoordinator.log(LogLevel.INFO, "↻ Réouverture de la tâche…")
+          wakeSignal.trySend(Unit)
+        } else if (
           currentEventStage == TaskEventStage.SELECT_TASK &&
             stallElapsedMs >= 22_000L &&
             now >= awaitingInstagramUntilMs &&
@@ -2384,7 +2403,7 @@ class TaskPilotAccessibilityService :
       val l = NodeCalibrator.normalize(it.text ?: it.contentDescription)
       l.contains("pr.social") ||
         l.contains(".social/tasks") ||
-        (l.contains("abonnement sur instagram") && it.bounds.top < (screenH * 0.72f).toInt()) ||
+        (l.contains("abonnement sur instagram") && it.bounds.top < (screenH * 0.85f).toInt()) ||
         l.contains("j'aime sur instagram") ||
         l.contains("j’aime sur instagram") ||
         l.contains("les mieux payées") ||
@@ -2425,6 +2444,9 @@ class TaskPilotAccessibilityService :
         !isActiveIme &&
         (includeSystemUi || activePkg != "com.android.systemui")
     if (isActiveAllowed) {
+      if (runCatching { active.childCount }.getOrDefault(0) == 0) {
+        runCatching { active.refresh() }
+      }
       return active
     }
 
@@ -2434,6 +2456,9 @@ class TaskPilotAccessibilityService :
     fun isValidTargetWindow(win: AccessibilityWindowInfo, requireAppType: Boolean): AccessibilityNodeInfo? {
       if (requireAppType && win.type != AccessibilityWindowInfo.TYPE_APPLICATION) return null
       val rootNode = runCatching { win.root }.getOrNull() ?: return null
+      if (runCatching { rootNode.childCount }.getOrDefault(0) == 0) {
+        runCatching { rootNode.refresh() }
+      }
       val rootPkg = runCatching { rootNode.packageName?.toString() }.getOrNull().orEmpty()
       if (rootPkg.isEmpty() ||
         rootPkg == packageName ||
@@ -2580,7 +2605,7 @@ class TaskPilotAccessibilityService :
   private fun performRawNodeClick(rawNode: AccessibilityNodeInfo?): Boolean {
     var clickableTarget: AccessibilityNodeInfo? = rawNode ?: return false
     var hops = 0
-    while (clickableTarget != null && !clickableTarget.isClickable && hops < 3) {
+    while (clickableTarget != null && !clickableTarget.isClickable && hops < 4) {
       clickableTarget = runCatching { clickableTarget.parent }.getOrNull()
       hops++
     }
@@ -2608,7 +2633,14 @@ class TaskPilotAccessibilityService :
         perf.tapGestureDurationMs,
       )
     val gesture = GestureDescription.Builder().addStroke(stroke).build()
-    return runCatching { dispatchGesture(gesture, null, null) }.getOrDefault(false)
+    val callback =
+      object : AccessibilityService.GestureResultCallback() {
+        override fun onCancelled(gestureDescription: GestureDescription?) {
+          lastActionTimeMs = 0L
+          lastDecisionKind = null
+        }
+      }
+    return runCatching { dispatchGesture(gesture, callback, null) }.getOrDefault(false)
   }
 
   private fun performSwipeUp(screenW: Int, screenH: Int) {
@@ -2643,9 +2675,8 @@ class TaskPilotAccessibilityService :
     screenHeight: Int = 0,
     enhancedCompatibility: Boolean = false,
   ): CapturedTree {
-    if (runCatching { root.childCount }.getOrDefault(0) == 0) {
-      runCatching { root.refresh() }
-    }
+    // Always refresh the root snapshot so Chromium/Brave WebViews expose freshly rendered DOM subtrees even when native toolbars exist
+    runCatching { root.refresh() }
     val snapshots = mutableListOf<UiNodeSnapshot>()
     val rawMap = mutableMapOf<Int, AccessibilityNodeInfo>()
     var counter = 0
@@ -2664,6 +2695,20 @@ class TaskPilotAccessibilityService :
               (rect.bottom < -250 || rect.top > screenHeight + 250)
           if (!visible && (depth > maxDepthVisibilityBypass || farOffscreen)) return@runCatching false
 
+          val clsName = node.className?.toString()
+          val initialChildCount = node.childCount
+          if (
+            initialChildCount == 0 &&
+              depth in 1..14 &&
+              (clsName?.contains("WebView", ignoreCase = true) == true ||
+                (rect.width() > 300 && rect.height() > 300))
+          ) {
+            runCatching {
+              node.refresh()
+              node.getBoundsInScreen(rect)
+            }
+          }
+
           val primaryText = node.text?.toString()
           val descFallback =
             node.contentDescription?.toString()
@@ -2680,12 +2725,12 @@ class TaskPilotAccessibilityService :
               id = id,
               parentId = parentId,
               viewIdResourceName = node.viewIdResourceName,
-              className = node.className?.toString(),
+              className = clsName,
               text = primaryText,
               contentDescription = descFallback,
               bounds = NodeBounds(rect.left, rect.top, rect.right, rect.bottom),
               isClickable = node.isClickable,
-              isVisibleToUser = visible,
+              isVisibleToUser = node.isVisibleToUser,
               isEnabled = node.isEnabled,
               depth = depth,
             ),

@@ -468,4 +468,93 @@ class AutomationPipelineSimulationTest {
       Dispatchers.resetMain()
     }
   }
+
+  @Test
+  fun `brave webview DOM nodes reported with isVisibleToUser false inside viewport still trigger task tap`() {
+    val nodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 195, visible = true),
+        node(2, text = "Tâches", left = 120, right = 400, top = 340, bottom = 410, clickable = false, visible = false),
+        node(
+          id = 10,
+          left = 60,
+          right = 1020,
+          top = 920,
+          bottom = 1120,
+          clickable = true,
+          visible = false,
+        ),
+        node(
+          id = 11,
+          parentId = 10,
+          text = "Abonnement sur Instagram, @creator_one",
+          left = 180,
+          right = 760,
+          top = 960,
+          bottom = 1020,
+          clickable = false,
+          visible = false,
+        ),
+        node(12, text = "Accueil", left = 60, right = 210, top = 2180, bottom = 2260, clickable = false, visible = true),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue("Expected TapSubscriptionTask for in-viewport Brave DOM nodes, got $decision", decision is ScreenDecision.TapSubscriptionTask)
+    val tap = decision as ScreenDecision.TapSubscriptionTask
+    assertEquals(10, tap.node.id)
+    assertTrue(tap.tapY in 920..1120)
+  }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
+  fun `coordinator attachService auto starts active running session and updatePhase ignores stale PAUSED when running`() {
+    Dispatchers.setMain(UnconfinedTestDispatcher())
+    try {
+      var bridgeStarted = false
+      val fakeBridge =
+        object : AutomationCoordinator.ServiceControlBridge {
+          override fun onStartRequested() {
+            bridgeStarted = true
+          }
+
+          override fun onPauseToggled(paused: Boolean) = Unit
+
+          override fun onStopRequested() = Unit
+
+          override fun onOpenBrowserRequested() = Unit
+
+          override fun onRefreshOverlayRequested() = Unit
+
+          override fun onWatchdogPulse() = Unit
+        }
+
+      AutomationCoordinator.setAccessibilityEnabled(true)
+      AutomationCoordinator.stopAutomation()
+      AutomationCoordinator.startAutomation()
+      assertTrue(AutomationCoordinator.state.value.isRunning)
+      assertFalse(AutomationCoordinator.state.value.isPaused)
+
+      // Calling attachService after startAutomation must automatically wake the bridge
+      AutomationCoordinator.attachService(fakeBridge)
+      assertTrue(bridgeStarted)
+
+      // Calling updatePhase(PAUSED) while unpaused must never poison phase to PAUSED
+      AutomationCoordinator.updatePhase(AutomationPhase.SELECTING_TASK)
+      AutomationCoordinator.updatePhase(AutomationPhase.PAUSED)
+      assertEquals(AutomationPhase.SELECTING_TASK, AutomationCoordinator.state.value.phase)
+
+      AutomationCoordinator.detachService()
+      AutomationCoordinator.stopAutomation()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
 }

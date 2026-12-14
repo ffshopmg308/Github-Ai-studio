@@ -163,10 +163,73 @@ object NodeCalibrator {
           it.bounds.top < screenHeight
       }
 
-    if (visibleNodes.isEmpty()) {
-      return ScreenDecision.WaitingForScreen("Fenêtre vide, attente du rendu…")
+    val primaryDecision =
+      if (visibleNodes.isEmpty()) {
+        ScreenDecision.WaitingForScreen("Fenêtre vide, attente du rendu…")
+      } else {
+        analyzeScreenNodes(
+          packageName = packageName,
+          visibleNodes = visibleNodes,
+          screenWidth = screenWidth,
+          screenHeight = screenHeight,
+          hasFollowedCurrentTask = hasFollowedCurrentTask,
+          preferInstagramLite = preferInstagramLite,
+          expectedStage = expectedStage,
+          knownOwnCompteHandle = knownOwnCompteHandle,
+        )
+      }
+
+    val isBrowserPackage = packageName in AutomationConfig.SUPPORTED_BROWSER_PACKAGES
+    if (
+      isBrowserPackage &&
+        (primaryDecision is ScreenDecision.WaitingForScreen ||
+          primaryDecision is ScreenDecision.NavigateToTasksUrl)
+    ) {
+      val inViewportNodes =
+        nodes.filter {
+          it.bounds.isValid() &&
+            it.bounds.width >= 4 &&
+            it.bounds.height >= 4 &&
+            it.bounds.right > 4 &&
+            it.bounds.bottom > 4 &&
+            it.bounds.left < screenWidth - 4 &&
+            it.bounds.top < screenHeight - 4
+        }
+      if (inViewportNodes.size > visibleNodes.size) {
+        val fallbackDecision =
+          analyzeScreenNodes(
+            packageName = packageName,
+            visibleNodes = inViewportNodes,
+            screenWidth = screenWidth,
+            screenHeight = screenHeight,
+            hasFollowedCurrentTask = hasFollowedCurrentTask,
+            preferInstagramLite = preferInstagramLite,
+            expectedStage = expectedStage,
+            knownOwnCompteHandle = knownOwnCompteHandle,
+          )
+        if (
+          fallbackDecision !is ScreenDecision.WaitingForScreen ||
+            (primaryDecision is ScreenDecision.WaitingForScreen &&
+              fallbackDecision.reason != primaryDecision.reason)
+        ) {
+          return fallbackDecision
+        }
+      }
     }
 
+    return primaryDecision
+  }
+
+  private fun analyzeScreenNodes(
+    packageName: String,
+    visibleNodes: List<UiNodeSnapshot>,
+    screenWidth: Int,
+    screenHeight: Int,
+    hasFollowedCurrentTask: Boolean,
+    preferInstagramLite: Boolean = false,
+    expectedStage: TaskEventStage? = null,
+    knownOwnCompteHandle: String? = null,
+  ): ScreenDecision {
     val isInstagramApp = packageName in AutomationConfig.INSTAGRAM_PACKAGES
     val hasExplicitPrSocialDom =
       visibleNodes.any {
@@ -1545,9 +1608,15 @@ object NodeCalibrator {
             }
             val taskRow = findTopSubscriptionTaskNode(nodes, screenHeight, activeBannerBottom = activeBanner.bannerBottom)
             if (taskRow != null) {
+              val safeTapX =
+                (taskRow.bounds.left + (taskRow.bounds.width * 0.42f).toInt())
+                  .coerceIn(
+                    taskRow.bounds.left + 4,
+                    (taskRow.bounds.right - 4).coerceAtLeast(taskRow.bounds.left + 4),
+                  )
               return ScreenDecision.TapSubscriptionTask(
                 node = taskRow,
-                tapX = taskRow.bounds.centerX,
+                tapX = safeTapX,
                 tapY = taskRow.bounds.centerY,
               )
             }
@@ -1670,9 +1739,15 @@ object NodeCalibrator {
       }
       val taskRow = findTopSubscriptionTaskNode(nodes, screenHeight, activeBannerBottom = activeBanner.bannerBottom)
       if (taskRow != null) {
+        val safeTapX =
+          (taskRow.bounds.left + (taskRow.bounds.width * 0.42f).toInt())
+            .coerceIn(
+              taskRow.bounds.left + 4,
+              (taskRow.bounds.right - 4).coerceAtLeast(taskRow.bounds.left + 4),
+            )
         return ScreenDecision.TapSubscriptionTask(
           node = taskRow,
-          tapX = taskRow.bounds.centerX,
+          tapX = safeTapX,
           tapY = taskRow.bounds.centerY,
         )
       }
@@ -2231,30 +2306,58 @@ object NodeCalibrator {
     val maxRowBottom =
       minOf(
         (screenHeight * 0.85f).toInt(),
-        bottomNavTop?.minus((screenHeight * 0.012f).toInt()) ?: (screenHeight * 0.85f).toInt(),
+        bottomNavTop?.minus((screenHeight * 0.004f).toInt()) ?: (screenHeight * 0.85f).toInt(),
       )
-    return nodes
-      .filter { node ->
-        val label = node.normalizedLabel()
-        val isExactIgFollow =
-          (label == "abonnement sur instagram" ||
-            label.startsWith("abonnement sur instagram ") ||
-            label.startsWith("abonnement sur instagram·") ||
-            label.startsWith("abonnement sur instagram\n")) &&
-            !containsNonInstagramTaskKeyword(label) &&
-            !label.contains("tâche en cours") &&
-            !label.contains("tache en cours") &&
-            !label.contains("continuer") &&
-            !label.contains("tâches") &&
-            !label.contains("taches") &&
-            !label.contains("type") &&
-            !label.contains("tri")
-        isExactIgFollow &&
-          node.bounds.top >= minRowTop &&
-          node.bounds.bottom <= maxRowBottom &&
-          node.bounds.height in minHeight..maxHeight
+    val nodeMap = nodes.associateBy { it.id }
+    val matched =
+      nodes
+        .filter { node ->
+          val label = node.normalizedLabel()
+          val prefix = "abonnement sur instagram"
+          val isExactIgFollow =
+            (label == prefix ||
+              (label.startsWith(prefix) && label.length > prefix.length && !label[prefix.length].isLetter())) &&
+              !containsNonInstagramTaskKeyword(label) &&
+              !label.contains("tâche en cours") &&
+              !label.contains("tache en cours") &&
+              !label.contains("continuer") &&
+              !label.contains("tâches") &&
+              !label.contains("taches") &&
+              !label.contains("type") &&
+              !label.contains("tri")
+          isExactIgFollow &&
+            node.bounds.top >= minRowTop &&
+            node.bounds.bottom <= maxRowBottom &&
+            node.bounds.height in minHeight..maxHeight
+        }
+        .minByOrNull { it.bounds.top }
+        ?: return null
+
+    if (matched.isClickable) return matched
+
+    var target = matched
+    var parentId = matched.parentId
+    var hops = 0
+    while (parentId != null && hops < 4) {
+      val parent = nodeMap[parentId] ?: break
+      val pLabel = parent.normalizedLabel()
+      if (
+        parent.isClickable &&
+          parent.bounds.height in minHeight..maxHeight &&
+          parent.bounds.top >= minRowTop &&
+          parent.bounds.bottom <= maxRowBottom &&
+          !pLabel.contains("tâche en cours") &&
+          !pLabel.contains("tache en cours") &&
+          !pLabel.contains("autres réseaux") &&
+          !pLabel.contains("autres reseaux")
+      ) {
+        target = parent
+        break
       }
-      .minByOrNull { it.bounds.top }
+      parentId = parent.parentId
+      hops++
+    }
+    return target
   }
 
   private val inlineAtHandleRegex = Regex("""(?:^|\s)(@[a-zA-Z0-9._]{2,35})(?:\s|$)""")

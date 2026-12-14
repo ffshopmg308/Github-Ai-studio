@@ -58,29 +58,30 @@ object AutomationCoordinator {
       scope.launch {
         val saved = runCatching { repo.settingsFlow.first() }.getOrNull() ?: return@launch
         _state.update { current ->
+          val lockPrefs = prefsModifiedLocally || current.isRunning
           current.copy(
             verifiedCount = if (statsModifiedLocally) current.verifiedCount else saved.verifiedCount,
             currentCycleLoops = if (statsModifiedLocally) current.currentCycleLoops else saved.currentCycleLoops,
             skippedFullCount = if (statsModifiedLocally) current.skippedFullCount else saved.skippedFullCount,
             totalCyclesCompleted = if (statsModifiedLocally) current.totalCyclesCompleted else saved.totalCyclesCompleted,
             totalEarnedUsd = if (statsModifiedLocally) current.totalEarnedUsd else saved.totalEarnedUsd,
-            maxLoopsPerCycle = if (prefsModifiedLocally) current.maxLoopsPerCycle else saved.maxLoopsPerCycle,
+            maxLoopsPerCycle = if (lockPrefs) current.maxLoopsPerCycle else saved.maxLoopsPerCycle,
             preferredBrowserPackage =
-              if (prefsModifiedLocally) current.preferredBrowserPackage else saved.preferredBrowserPackage,
+              if (lockPrefs) current.preferredBrowserPackage else saved.preferredBrowserPackage,
             showOverlayWhenIdle =
-              if (prefsModifiedLocally) current.showOverlayWhenIdle else saved.showOverlayWhenIdle,
+              if (lockPrefs) current.showOverlayWhenIdle else saved.showOverlayWhenIdle,
             ocrEnabled =
               when {
                 !current.isOcrSupportedOnDevice -> false
-                prefsModifiedLocally -> current.ocrEnabled
+                lockPrefs -> current.ocrEnabled
                 else -> saved.ocrEnabled
               },
-            humanModeEnabled = if (prefsModifiedLocally) current.humanModeEnabled else saved.humanModeEnabled,
+            humanModeEnabled = if (lockPrefs) current.humanModeEnabled else saved.humanModeEnabled,
             useInstagramLiteIfAvailable =
-              if (prefsModifiedLocally) current.useInstagramLiteIfAvailable else saved.useInstagramLiteIfAvailable,
+              if (lockPrefs) current.useInstagramLiteIfAvailable else saved.useInstagramLiteIfAvailable,
             navigationReturnMode =
-              if (prefsModifiedLocally) current.navigationReturnMode else saved.navigationReturnMode,
-            powerLevelPercent = if (prefsModifiedLocally) current.powerLevelPercent else saved.powerLevelPercent,
+              if (lockPrefs) current.navigationReturnMode else saved.navigationReturnMode,
+            powerLevelPercent = if (lockPrefs) current.powerLevelPercent else saved.powerLevelPercent,
           )
         }
         serviceBridge?.onRefreshOverlayRequested()
@@ -107,6 +108,10 @@ object AutomationCoordinator {
     _state.update { it.copy(isAccessibilityEnabled = true) }
     log(LogLevel.INFO, "Service d'accessibilité connecté (${AutomationConfig.androidCompatibilitySummary()}).")
     syncKeepAliveService()
+    val current = _state.value
+    if (current.isRunning && !current.isPaused) {
+      bridge.onStartRequested()
+    }
   }
 
   fun detachService() {
@@ -195,7 +200,12 @@ object AutomationCoordinator {
     }
     log(LogLevel.INFO, "Démarrage (boucle ${current.currentCycleLoops}/${current.maxLoopsPerCycle} tâches vérifiées).")
     syncKeepAliveService()
-    serviceBridge?.onStartRequested()
+    val bridge = serviceBridge
+    if (bridge != null) {
+      bridge.onStartRequested()
+    } else {
+      log(LogLevel.WARNING, "Connexion au service d'accessibilité en cours…")
+    }
   }
 
   fun togglePause() {
@@ -267,10 +277,15 @@ object AutomationCoordinator {
   }
 
   fun updatePhase(phase: AutomationPhase, handle: String? = _state.value.activeTargetHandle) {
-    if (phase != AutomationPhase.PAUSED && phase != AutomationPhase.ERROR) {
-      phaseBeforePause = phase
+    if (phase == AutomationPhase.PAUSED || phase == AutomationPhase.ERROR) return
+    phaseBeforePause = phase
+    _state.update { current ->
+      if (current.isPaused) {
+        current.copy(activeTargetHandle = handle)
+      } else {
+        current.copy(phase = phase, activeTargetHandle = handle)
+      }
     }
-    _state.update { it.copy(phase = phase, activeTargetHandle = handle) }
   }
 
   fun updateTelemetry(telemetry: String) {
