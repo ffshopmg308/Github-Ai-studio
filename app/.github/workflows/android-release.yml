@@ -33,13 +33,20 @@ jobs:
         mkdir -p dist
         cp app/build/outputs/apk/debug/app-debug.apk dist/PR-BOT-v0.1.3b-buf-fix-test.apk
 
-    - name: Create or Update Beta Release with APK
+    - name: Delete existing tag and release if present
+      uses: dev-drprasad/delete-tag-and-release@v1.0.1
+      with:
+        delete_release: true
+        tag_name: "v0.1.3-beta"
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: Create Fresh Beta Release with APK
       uses: softprops/action-gh-release@v1
       with:
         tag_name: "v0.1.3-beta"
         files: dist/PR-BOT-v0.1.3b-buf-fix-test.apk
         prerelease: true
-        overwrite: true
         name: "PR BOT v0.1.3 (Bêta - APK Officiel)"
         body: |
           ### 🤖 PR BOT v0.1.3 - Version Bêta Officielle
