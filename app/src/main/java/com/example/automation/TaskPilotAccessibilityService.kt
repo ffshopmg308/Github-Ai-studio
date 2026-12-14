@@ -2462,6 +2462,7 @@ class TaskPilotAccessibilityService :
       var visited = 0
       var textNodes = 0
       var webViewNodes = 0
+      var taskPageSignals = 0
       while (queue.isNotEmpty() && visited < 420) {
         val (node, depth) = queue.removeFirst()
         visited++
@@ -2469,6 +2470,10 @@ class TaskPilotAccessibilityService :
           val text = node.text?.toString().orEmpty()
           val description = node.contentDescription?.toString().orEmpty()
           if (text.isNotBlank() || description.isNotBlank()) textNodes++
+          val visibleCopy = "$text $description".lowercase()
+          if (listOf("pr.social", "commencer", "tâches", "tasks", "s'abonner", "suivre", "suivi(e)", "vérifier").any { visibleCopy.contains(it) }) {
+            taskPageSignals++
+          }
           if (node.className?.toString()?.contains("WebView", ignoreCase = true) == true) webViewNodes++
           if (depth < 14) {
             for (i in 0 until node.childCount) {
@@ -2479,6 +2484,7 @@ class TaskPilotAccessibilityService :
       }
       score += minOf(textNodes, 30) * 2
       score += minOf(webViewNodes, 3) * 10
+      score += minOf(taskPageSignals, 8) * 18
       return score
     }
 
