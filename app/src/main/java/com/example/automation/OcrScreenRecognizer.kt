@@ -48,9 +48,18 @@ class OcrScreenRecognizer {
 
     val bitmap = captureSoftwareBitmap(service) ?: return null
     return try {
-      val visionText = recognizeText(bitmap) ?: return null
       val actualW = bitmap.width.coerceAtLeast(screenWidth)
       val actualH = bitmap.height.coerceAtLeast(screenHeight)
+      val (ocrBitmap, scaleX, scaleY) = createOcrBitmapIfNeeded(bitmap)
+      val visionText =
+        try {
+          recognizeText(ocrBitmap)
+        } finally {
+          if (ocrBitmap !== bitmap && !ocrBitmap.isRecycled) {
+            ocrBitmap.recycle()
+          }
+        } ?: return null
+
       val pad = (actualW * 0.010f).toInt().coerceAtLeast(6)
       val paddedIgnore =
         ignoreOverlayRect?.let {
@@ -62,6 +71,8 @@ class OcrScreenRecognizer {
           screenWidth = actualW,
           screenHeight = actualH,
           ignoreRect = paddedIgnore,
+          scaleX = scaleX,
+          scaleY = scaleY,
         )
 
       if (isReturningViaRecents) {
@@ -82,17 +93,11 @@ class OcrScreenRecognizer {
       }
 
       val stride = pixelScanStridePx.coerceIn(1, 4)
-      val skipOrangeScan =
-        expectedStage == TaskEventStage.FOLLOW_PROFILE ||
-          expectedStage == TaskEventStage.RETURN_TO_BROWSER
-      val orangeBand =
-        if (skipOrangeScan) null else findOrangeActionButtonBand(bitmap, paddedIgnore, stride)
-      val decision =
+      val (decision, orangeCenterY) =
         decideFromOcrAndColor(
           packageName = packageName,
           ocrNodes = ocrNodes,
           bitmap = bitmap,
-          orangeBand = orangeBand,
           screenWidth = actualW,
           screenHeight = actualH,
           hasFollowedCurrentTask = hasFollowedCurrentTask,
@@ -108,13 +113,34 @@ class OcrScreenRecognizer {
       OcrAnalysisResult(
         decision = decision,
         recognizedLineCount = ocrNodes.size,
-        orangeButtonY = orangeBand?.centerY,
+        orangeButtonY = orangeCenterY,
       )
     } finally {
       if (!bitmap.isRecycled) {
         bitmap.recycle()
       }
     }
+  }
+
+  private data class ScaledOcrInput(
+    val bitmap: Bitmap,
+    val scaleX: Float,
+    val scaleY: Float,
+  )
+
+  private fun createOcrBitmapIfNeeded(source: Bitmap): ScaledOcrInput {
+    val maxOcrWidth = 960
+    if (source.width <= maxOcrWidth) {
+      return ScaledOcrInput(source, 1f, 1f)
+    }
+    val ratio = maxOcrWidth.toFloat() / source.width.toFloat()
+    val targetH = (source.height * ratio).toInt().coerceAtLeast(1)
+    val scaled = Bitmap.createScaledBitmap(source, maxOcrWidth, targetH, true)
+    return ScaledOcrInput(
+      bitmap = scaled,
+      scaleX = source.width.toFloat() / scaled.width.toFloat(),
+      scaleY = source.height.toFloat() / scaled.height.toFloat(),
+    )
   }
 
   @RequiresApi(Build.VERSION_CODES.R)
@@ -182,6 +208,8 @@ class OcrScreenRecognizer {
     screenWidth: Int,
     screenHeight: Int,
     ignoreRect: Rect?,
+    scaleX: Float = 1f,
+    scaleY: Float = 1f,
   ): List<UiNodeSnapshot> {
     val result = mutableListOf<UiNodeSnapshot>()
     var id = 10_000
@@ -190,7 +218,18 @@ class OcrScreenRecognizer {
 
     for (block in visionText.textBlocks) {
       for (line in block.lines) {
-        val box = line.boundingBox ?: continue
+        val rawBox = line.boundingBox ?: continue
+        val box =
+          if (scaleX == 1f && scaleY == 1f) {
+            rawBox
+          } else {
+            Rect(
+              (rawBox.left * scaleX).toInt(),
+              (rawBox.top * scaleY).toInt(),
+              (rawBox.right * scaleX).toInt(),
+              (rawBox.bottom * scaleY).toInt(),
+            )
+          }
         if (box.top < statusBarCutoff || box.bottom > navBarCutoff) continue
         if (overlapsIgnoreRect(box, ignoreRect)) continue
         val clamped =
@@ -449,7 +488,6 @@ class OcrScreenRecognizer {
     packageName: String,
     ocrNodes: List<UiNodeSnapshot>,
     bitmap: Bitmap,
-    orangeBand: ButtonBand?,
     screenWidth: Int,
     screenHeight: Int,
     hasFollowedCurrentTask: Boolean,
@@ -461,7 +499,7 @@ class OcrScreenRecognizer {
     pixelScanStridePx: Int,
     ignoreRect: Rect?,
     expectedStage: TaskEventStage? = null,
-  ): ScreenDecision {
+  ): Pair<ScreenDecision, Int?> {
     // 1. Primary calibrated analysis on OCR text lines
     val textDecision =
       NodeCalibrator.analyzeScreen(
@@ -498,7 +536,7 @@ class OcrScreenRecognizer {
         if (CalibrationCache.followButton?.let { abs(it.second - textDecision.tapY) <= (screenHeight * 0.032f).toInt() } == true) {
           CalibrationCache.recordCacheHit()
         }
-        return textDecision
+        return textDecision to null
       }
       // If textDecision was plain text inside a bio without blue pill or message button alignment, don't misclick!
     }
@@ -513,8 +551,17 @@ class OcrScreenRecognizer {
       textDecision is ScreenDecision.DismissWrongTaskModal ||
       textDecision is ScreenDecision.AlertInstagramBlockedOrLogin
     ) {
-      return textDecision
+      return textDecision to null
     }
+
+    val skipOrangeScan =
+      expectedStage == TaskEventStage.FOLLOW_PROFILE ||
+        expectedStage == TaskEventStage.RETURN_TO_BROWSER ||
+        (expectedStage == TaskEventStage.SELECT_TASK &&
+          textDecision is ScreenDecision.WaitingForScreen &&
+          textDecision.reason.contains("Tâche en cours", ignoreCase = true))
+    val orangeBand =
+      if (skipOrangeScan) null else findOrangeActionButtonBand(bitmap, ignoreRect, pixelScanStridePx)
 
     // 2. Refine pr.social modal button tap coordinates using detected orange button band
     val allText = ocrNodes.joinToString(" ") { NodeCalibrator.normalize(it.text) }
@@ -553,7 +600,7 @@ class OcrScreenRecognizer {
       when (textDecision) {
         is ScreenDecision.TapStartTask -> {
           if (hasStartCountdown) {
-            return ScreenDecision.WaitingForScreen("Attente du compte à rebours (« Commencer dans… »)")
+            return ScreenDecision.WaitingForScreen("Attente du compte à rebours (« Commencer dans… »)") to orangeBand.centerY
           }
           if (!hasStep4Markers && abs(centeredY - textDecision.tapY) <= (screenHeight * 0.08f).toInt()) {
             if (CalibrationCache.matchesOrangeBand(CalibrationCache.startButton, centeredY, screenHeight)) {
@@ -563,18 +610,18 @@ class OcrScreenRecognizer {
               tapX = centeredX,
               tapY = centeredY,
               rewardUsd = textDecision.rewardUsd ?: rewardUsd,
-            )
+            ) to orangeBand.centerY
           }
         }
         is ScreenDecision.TapProfileLink -> {
-          return textDecision.copy(rewardUsd = textDecision.rewardUsd ?: rewardUsd)
+          return textDecision.copy(rewardUsd = textDecision.rewardUsd ?: rewardUsd) to orangeBand.centerY
         }
         is ScreenDecision.TapVerifySubscription -> {
           if (abs(centeredY - textDecision.tapY) <= (screenHeight * 0.08f).toInt()) {
             if (CalibrationCache.matchesOrangeBand(CalibrationCache.verifyButton, centeredY, screenHeight)) {
               CalibrationCache.recordCacheHit()
             }
-            return textDecision.copy(tapX = centeredX, tapY = centeredY)
+            return textDecision.copy(tapX = centeredX, tapY = centeredY) to orangeBand.centerY
           }
         }
         is ScreenDecision.WaitAndTapNextTask -> {
@@ -582,18 +629,18 @@ class OcrScreenRecognizer {
             if (CalibrationCache.matchesOrangeBand(CalibrationCache.nextTaskButton, centeredY, screenHeight)) {
               CalibrationCache.recordCacheHit()
             }
-            return textDecision.copy(tapX = centeredX, tapY = centeredY)
+            return textDecision.copy(tapX = centeredX, tapY = centeredY) to orangeBand.centerY
           }
-          return textDecision
+          return textDecision to orangeBand.centerY
         }
         is ScreenDecision.TapNextTaskImmediate -> {
           if (abs(centeredY - textDecision.tapY) <= (screenHeight * 0.08f).toInt()) {
             if (CalibrationCache.matchesOrangeBand(CalibrationCache.nextTaskButton, centeredY, screenHeight)) {
               CalibrationCache.recordCacheHit()
             }
-            return textDecision.copy(tapX = centeredX, tapY = centeredY)
+            return textDecision.copy(tapX = centeredX, tapY = centeredY) to orangeBand.centerY
           }
-          return textDecision
+          return textDecision to orangeBand.centerY
         }
         else -> Unit
       }
@@ -635,7 +682,7 @@ class OcrScreenRecognizer {
             tapX = closeBtn?.bounds?.centerX ?: (screenWidth * 0.90f).toInt(),
             tapY = closeBtn?.bounds?.centerY ?: (screenHeight * 0.36f).toInt(),
             detectedLabel = wrongModal,
-          )
+          ) to orangeBand.centerY
         }
 
         NodeCalibrator.hasCancelConfirmationMarkers(ocrNodes) ||
@@ -646,17 +693,17 @@ class OcrScreenRecognizer {
               val n = NodeCalibrator.normalize(it.text)
               n.contains("garder la tâche") || n.contains("garder la tache") || n.contains("keep task")
             }
-          return if (keepNode != null) {
+          return (if (keepNode != null) {
             ScreenDecision.TapKeepTask(keepNode, keepNode.bounds.centerX, keepNode.bounds.centerY)
           } else {
             ScreenDecision.WaitingForScreen("Confirmation d'annulation détectée — maintien de la tâche…")
-          }
+          }) to orangeBand.centerY
         }
 
         NodeCalibrator.hasTaskFailedOrUnavailableMarkers(ocrNodes) ||
           allText.contains("toutes les places sont prises") ||
           allText.contains("dernière place") ->
-          return ScreenDecision.TapNextTaskImmediate(synthButton, centeredX, centeredY)
+          return ScreenDecision.TapNextTaskImmediate(synthButton, centeredX, centeredY) to orangeBand.centerY
 
         (expectedStage == null ||
           expectedStage == TaskEventStage.VERIFY_SUBSCRIPTION ||
@@ -673,7 +720,7 @@ class OcrScreenRecognizer {
             tapX = centeredX,
             tapY = centeredY,
             isConfirmedVerification = confirmed,
-          )
+          ) to orangeBand.centerY
         }
 
         hasStep4Markers ||
@@ -706,20 +753,20 @@ class OcrScreenRecognizer {
                 tapY = linkNode.bounds.centerY,
                 targetHandle = targetHandle,
                 rewardUsd = rewardUsd,
-              )
+              ) to orangeBand.centerY
             }
-            return ScreenDecision.WaitingForScreen("Attente du lien profil Instagram…")
+            return ScreenDecision.WaitingForScreen("Attente du lien profil Instagram…") to orangeBand.centerY
           }
           if (hasFollowedCurrentTask && allowVerifyStage) {
             if (CalibrationCache.matchesOrangeBand(CalibrationCache.verifyButton, centeredY, screenHeight)) {
               CalibrationCache.recordCacheHit()
             }
-            return ScreenDecision.TapVerifySubscription(synthButton, centeredX, centeredY)
+            return ScreenDecision.TapVerifySubscription(synthButton, centeredX, centeredY) to orangeBand.centerY
           }
           return ScreenDecision.WaitingForScreen(
             if (allowVerifyStage) "Recherche du bouton « Vérifier mon abonnement »…"
             else "Attente du lien profil Instagram…",
-          )
+          ) to orangeBand.centerY
         }
 
         (expectedStage == null ||
@@ -734,7 +781,7 @@ class OcrScreenRecognizer {
           if (CalibrationCache.matchesOrangeBand(CalibrationCache.startButton, centeredY, screenHeight)) {
             CalibrationCache.recordCacheHit()
           }
-          return ScreenDecision.TapStartTask(synthButton, centeredX, centeredY, targetHandle, rewardUsd)
+          return ScreenDecision.TapStartTask(synthButton, centeredX, centeredY, targetHandle, rewardUsd) to orangeBand.centerY
         }
       }
     }
@@ -743,16 +790,16 @@ class OcrScreenRecognizer {
     // never click it — wait for www.instagram.com, verification result, or orange readiness.
     if (textDecision is ScreenDecision.TapStartTask) {
       if (hasStartCountdown) {
-        return ScreenDecision.WaitingForScreen("Attente du compte à rebours (« Commencer dans… »)")
+        return ScreenDecision.WaitingForScreen("Attente du compte à rebours (« Commencer dans… »)") to orangeBand?.centerY
       }
       if (hasStep4Markers) {
-        return ScreenDecision.WaitingForScreen("Transition vers la tâche en cours…")
+        return ScreenDecision.WaitingForScreen("Transition vers la tâche en cours…") to orangeBand?.centerY
       }
       val hasOrangeAtStart =
         orangeBand != null &&
           abs(orangeBand.centerY - textDecision.tapY) <= (screenHeight * 0.08f).toInt()
       if (!hasOrangeAtStart) {
-        return ScreenDecision.WaitingForScreen("« Commencer » gris — chargement du lien…")
+        return ScreenDecision.WaitingForScreen("« Commencer » gris — chargement du lien…") to orangeBand?.centerY
       }
     }
 
@@ -761,7 +808,7 @@ class OcrScreenRecognizer {
         orangeBand != null &&
           abs(orangeBand.centerY - textDecision.tapY) <= (screenHeight * 0.08f).toInt()
       if (!hasOrangeAtVerify) {
-        return ScreenDecision.WaitingForScreen("« Vérifier » gris — vérification en cours…")
+        return ScreenDecision.WaitingForScreen("« Vérifier » gris — vérification en cours…") to orangeBand?.centerY
       }
     }
 
@@ -894,7 +941,7 @@ class OcrScreenRecognizer {
             isEnabled = true,
             depth = 1,
           )
-        return ScreenDecision.TapFollowButton(synthFollow, safeTapX, tapY, confidence = 290)
+        return ScreenDecision.TapFollowButton(synthFollow, safeTapX, tapY, confidence = 290) to orangeBand?.centerY
       }
 
       // 3b. Only when NO blue Follow button exists in the header row, check if status is already Followed
@@ -906,7 +953,7 @@ class OcrScreenRecognizer {
               NodeCalibrator.isFollowedButtonLabel(NodeCalibrator.normalize(it.text))
           }
         if (leftLabel != null) {
-          return ScreenDecision.FollowVerified(leftLabel.text ?: "Abonné")
+          return ScreenDecision.FollowVerified(leftLabel.text ?: "Abonné") to orangeBand?.centerY
         }
 
         val checkXs =
@@ -926,7 +973,7 @@ class OcrScreenRecognizer {
           }
         }
         if (recentlyTappedFollow && neutralHits >= 2) {
-          return ScreenDecision.FollowVerified("Abonné / Suivi(e)")
+          return ScreenDecision.FollowVerified("Abonné / Suivi(e)") to orangeBand?.centerY
         }
       } else {
         val wideFollowedLabel =
@@ -936,7 +983,7 @@ class OcrScreenRecognizer {
               NodeCalibrator.isFollowedButtonLabel(NodeCalibrator.normalize(it.text))
           }
         if (wideFollowedLabel != null) {
-          return ScreenDecision.FollowVerified(wideFollowedLabel.text ?: "Abonné")
+          return ScreenDecision.FollowVerified(wideFollowedLabel.text ?: "Abonné") to orangeBand?.centerY
         }
 
         // Strict guard for color-only full-width verification:
@@ -946,12 +993,12 @@ class OcrScreenRecognizer {
           val rowMinY = maxOf(minFollowY, lastFollowTapY - bandTol)
           val rowMaxY = minOf(maxFollowY, lastFollowTapY + bandTol)
           if (hasFullWidthNeutralButtonBand(bitmap, rowMinY, rowMaxY, ignoreRect)) {
-            return ScreenDecision.FollowVerified("Abonné / Suivi(e)")
+            return ScreenDecision.FollowVerified("Abonné / Suivi(e)") to orangeBand?.centerY
           }
         }
       }
     }
 
-    return textDecision
+    return textDecision to orangeBand?.centerY
   }
 }

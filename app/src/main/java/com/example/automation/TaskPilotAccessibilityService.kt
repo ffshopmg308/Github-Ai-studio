@@ -68,6 +68,7 @@ class TaskPilotAccessibilityService :
   private var returnBrowserSettlingUntilMs = 0L
   private var modalOpeningSettlingUntilMs = 0L
   private var nextTaskSettlingUntilMs = 0L
+  private var lastSwipeUpTimeMs = 0L
   private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
 
   override fun onServiceConnected() {
@@ -208,6 +209,7 @@ class TaskPilotAccessibilityService :
     returnBrowserSettlingUntilMs = 0L
     modalOpeningSettlingUntilMs = 0L
     nextTaskSettlingUntilMs = 0L
+    lastSwipeUpTimeMs = 0L
     currentEventStage = TaskEventStage.SELECT_TASK
   }
 
@@ -343,6 +345,7 @@ class TaskPilotAccessibilityService :
     val perf = state.performanceProfile
     val workDispatcher = PowerDispatcherManager.dispatcherFor(perf)
     val (screenW, screenH) = getRealScreenDimensions()
+    CalibrationCache.ensureScreenSize(screenW, screenH)
 
     // 0. Closed Event 5 (RETURN_TO_BROWSER): exclusively manage return from IG -> Browser without any risk of re-clicking Recents or browser edges!
     if (initialStageSynced && currentEventStage == TaskEventStage.RETURN_TO_BROWSER) {
@@ -552,6 +555,21 @@ class TaskPilotAccessibilityService :
           ocrDecision is ScreenDecision.TapVerifySubscription &&
             treeDecision is ScreenDecision.WaitingForScreen &&
             treeDecision.reason.contains("gris", ignoreCase = true)
+        val ocrBlocksStaleSelect =
+          treeDecision is ScreenDecision.TapSubscriptionTask &&
+            ocrDecision is ScreenDecision.WaitingForScreen &&
+            (ocrDecision.reason.contains("Tâche en cours", ignoreCase = true) ||
+              ocrDecision.reason.contains("gris", ignoreCase = true) ||
+              ocrDecision.reason.contains("rebours", ignoreCase = true) ||
+              ocrDecision.reason.contains("Transition", ignoreCase = true))
+        val treeActiveBanner =
+          NodeCalibrator.inspectActiveTaskBanner(captured.snapshots, screenH)
+        val treeBlocksStaleSelect =
+          ocrDecision is ScreenDecision.TapSubscriptionTask &&
+            ((treeActiveBanner.hasBanner && !treeActiveBanner.isNonInstagram) ||
+              treeDecision is ScreenDecision.TapResumeActiveTask ||
+              (treeDecision is ScreenDecision.WaitingForScreen &&
+                treeDecision.reason.contains("Tâche en cours", ignoreCase = true)))
         when {
           blockPrematureOcrFollowVerified -> {
             finalDecision = treeDecision
@@ -566,6 +584,12 @@ class TaskPilotAccessibilityService :
             finalDecision = ocrDecision
           }
           treeBlocksStaleVerify -> {
+            finalDecision = treeDecision
+          }
+          ocrBlocksStaleSelect -> {
+            finalDecision = ocrDecision
+          }
+          treeBlocksStaleSelect -> {
             finalDecision = treeDecision
           }
           isHighSpecificityDecision(ocrDecision) -> {
@@ -745,7 +769,7 @@ class TaskPilotAccessibilityService :
           val clickedAt = System.currentTimeMillis()
           initialStageSynced = true
           advanceEventStage(TaskEventStage.START_TASK)
-          modalOpeningSettlingUntilMs = clickedAt + 320L
+          modalOpeningSettlingUntilMs = clickedAt + 420L
           lastDecisionKind = currentKind
           lastActionTimeMs = clickedAt
           refreshNextActionJitter(state.humanModeEnabled, perf)
@@ -758,12 +782,14 @@ class TaskPilotAccessibilityService :
         val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
         if (tapped) {
           val clickedAt = System.currentTimeMillis()
-          initialStageSynced = true
-          modalOpeningSettlingUntilMs = clickedAt + 320L
+          modalOpeningSettlingUntilMs = clickedAt + 420L
           if (state.hasFollowedCurrentTask && hasEnteredInstagramForTask) {
+            initialStageSynced = true
             advanceEventStage(TaskEventStage.VERIFY_SUBSCRIPTION)
           } else {
-            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            // Resumed modal may open at Step 3 (Commencer) or Step 4 (Link) — sync dynamically on next frame
+            initialStageSynced = false
+            advanceEventStage(TaskEventStage.SELECT_TASK)
           }
           lastDecisionKind = currentKind
           lastActionTimeMs = clickedAt
@@ -1183,11 +1209,13 @@ class TaskPilotAccessibilityService :
 
       is ScreenDecision.TapKeepTask -> {
         waitingReasonCount = 0
-        executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
-        lastDecisionKind = currentKind
-        lastActionTimeMs = System.currentTimeMillis()
-        refreshNextActionJitter(state.humanModeEnabled, perf)
-        AutomationCoordinator.log(LogLevel.WARNING, "→ Maintien de la tâche (évite l'annulation)")
+        val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
+        if (tapped) {
+          lastDecisionKind = currentKind
+          lastActionTimeMs = System.currentTimeMillis()
+          refreshNextActionJitter(state.humanModeEnabled, perf)
+          AutomationCoordinator.log(LogLevel.WARNING, "→ Maintien de la tâche (évite l'annulation)")
+        }
       }
 
       is ScreenDecision.DismissWrongTaskModal -> {
@@ -1231,16 +1259,21 @@ class TaskPilotAccessibilityService :
             val t = it.text?.lowercase().orEmpty()
             t.contains("pr.social") || t.contains("abonnement sur instagram") || t.contains("tâches")
           }
+        val activeBanner = NodeCalibrator.inspectActiveTaskBanner(captured.snapshots, screenH)
         if (
           currentEventStage == TaskEventStage.SELECT_TASK &&
             waitingReasonCount == 8 &&
             now >= awaitingInstagramUntilMs &&
+            now - lastSwipeUpTimeMs >= 2_500L &&
             !isOnInstagramScreen &&
             isOnPrSocialScreen &&
             pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES &&
+            (!activeBanner.hasBanner || activeBanner.isNonInstagram) &&
             !NodeCalibrator.hasPrSocialModalMarkers(captured.snapshots)
         ) {
           performSwipeUp(screenW, screenH)
+          lastSwipeUpTimeMs = System.currentTimeMillis()
+          nextTaskSettlingUntilMs = lastSwipeUpTimeMs + 450L
           waitingReasonCount = 0
         } else if (waitingReasonCount >= 18) {
           waitingReasonCount = 0
@@ -1600,6 +1633,9 @@ class TaskPilotAccessibilityService :
     screenH: Int,
     allowDodgeRight: Boolean = true,
   ): Boolean {
+    if (screenW <= 0 || screenH <= 0 || tapX <= 0 || tapX >= screenW || tapY <= 0 || tapY >= screenH) {
+      return false
+    }
     // Safety guard: never click underneath our own floating HUD panel; dodge horizontally on wide buttons if possible
     var safeX = tapX
     val hudBounds = overlay?.getOverlayBounds()

@@ -1749,4 +1749,110 @@ class NodeCalibratorTest {
 
     assertTrue(decision is ScreenDecision.WaitingForScreen)
   }
+
+  @Test
+  fun `active Instagram banner without Continuer visible never falls through to lower task row`() {
+    val nodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "Tâche en cours", left = 190, top = 510, right = 540, bottom = 560, clickable = false),
+        node(3, text = "Abonnement sur Instagram · @s...", left = 190, top = 570, right = 680, bottom = 615, clickable = false),
+        node(4, text = "Abonnement sur Instagram", top = 1320, bottom = 1400),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+        expectedStage = TaskEventStage.SELECT_TASK,
+      )
+
+    assertTrue(decision is ScreenDecision.WaitingForScreen)
+    assertTrue((decision as ScreenDecision.WaitingForScreen).reason.contains("Tâche en cours"))
+  }
+
+  @Test
+  fun `promotes Continuer label inside clickable button and ignores clipped row under bottom nav bar`() {
+    val btnContainer =
+      UiNodeSnapshot(
+        id = 10,
+        parentId = null,
+        viewIdResourceName = null,
+        className = "android.widget.Button",
+        text = null,
+        contentDescription = null,
+        bounds = NodeBounds(760, 495, 1020, 625),
+        isClickable = true,
+        isVisibleToUser = true,
+        isEnabled = true,
+        depth = 4,
+      )
+    val labelLeaf =
+      UiNodeSnapshot(
+        id = 11,
+        parentId = 10,
+        viewIdResourceName = null,
+        className = "android.widget.TextView",
+        text = "Continuer",
+        contentDescription = null,
+        bounds = NodeBounds(790, 535, 990, 585),
+        isClickable = false,
+        isVisibleToUser = true,
+        isEnabled = true,
+        depth = 5,
+      )
+    val nodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "Tâche en cours", left = 190, top = 510, right = 540, bottom = 560, clickable = false),
+        node(3, text = "Abonnement sur Instagram · @s...", left = 190, top = 570, right = 680, bottom = 615, clickable = false),
+        btnContainer,
+        labelLeaf,
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapResumeActiveTask)
+    val resume = decision as ScreenDecision.TapResumeActiveTask
+    assertEquals(10, resume.node.id)
+    assertEquals(890, resume.tapX)
+    assertEquals(560, resume.tapY)
+
+    val bottomOccludedListNodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "Abonnement sur Instagram", top = 1970, bottom = 2060),
+        node(3, text = "Accueil", left = 40, top = 1980, right = 220, bottom = 2110),
+        node(4, text = "Mes tâches", left = 440, top = 1980, right = 640, bottom = 2110),
+      )
+    val blockedBottomDecision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = bottomOccludedListNodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+        expectedStage = TaskEventStage.SELECT_TASK,
+      )
+    assertTrue(blockedBottomDecision is ScreenDecision.WaitingForScreen)
+  }
+
+  @Test
+  fun `calibration cache resets automatically when screen geometry changes`() {
+    com.example.automation.CalibrationCache.clear()
+    com.example.automation.CalibrationCache.recordStart(540, 2000, screenWidth = 1080, screenHeight = 2400)
+    assertEquals(540 to 2000, com.example.automation.CalibrationCache.startButton)
+    com.example.automation.CalibrationCache.ensureScreenSize(1600, 2560)
+    assertEquals(null, com.example.automation.CalibrationCache.startButton)
+  }
 }

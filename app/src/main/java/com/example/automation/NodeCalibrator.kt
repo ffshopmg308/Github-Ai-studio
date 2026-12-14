@@ -1045,15 +1045,19 @@ object NodeCalibrator {
 
         TaskEventStage.SELECT_TASK -> {
           if (!hasPrSocialModalMarkers(nodes)) {
-            val resumeBtn = findResumeActiveTaskButton(nodes, screenWidth, screenHeight)
-            if (resumeBtn != null) {
-              return ScreenDecision.TapResumeActiveTask(
-                node = resumeBtn,
-                tapX = resumeBtn.bounds.centerX,
-                tapY = resumeBtn.bounds.centerY,
-              )
+            val activeBanner = inspectActiveTaskBanner(nodes, screenHeight)
+            if (activeBanner.hasBanner && !activeBanner.isNonInstagram) {
+              val resumeBtn = findResumeActiveTaskButton(nodes, screenWidth, screenHeight)
+              if (resumeBtn != null) {
+                return ScreenDecision.TapResumeActiveTask(
+                  node = resumeBtn,
+                  tapX = resumeBtn.bounds.centerX,
+                  tapY = resumeBtn.bounds.centerY,
+                )
+              }
+              return ScreenDecision.WaitingForScreen("Bandeau « Tâche en cours » détecté — recherche de « Continuer »…")
             }
-            val taskRow = findTopSubscriptionTaskNode(nodes, screenHeight)
+            val taskRow = findTopSubscriptionTaskNode(nodes, screenHeight, activeBannerBottom = activeBanner.bannerBottom)
             if (taskRow != null) {
               return ScreenDecision.TapSubscriptionTask(
                 node = taskRow,
@@ -1161,17 +1165,21 @@ object NodeCalibrator {
     }
 
     // 5. Step 2: Task List on pr.social/tasks ("Tâche en cours → Continuer" or "Abonnement sur Instagram")
-    // Never tap a background list row if modal text is already open!
+    // Never tap a background list row if modal text is already open, and never skip an active Instagram banner!
     if (!hasPrSocialModalMarkers(nodes)) {
-      val resumeBtn = findResumeActiveTaskButton(nodes, screenWidth, screenHeight)
-      if (resumeBtn != null) {
-        return ScreenDecision.TapResumeActiveTask(
-          node = resumeBtn,
-          tapX = resumeBtn.bounds.centerX,
-          tapY = resumeBtn.bounds.centerY,
-        )
+      val activeBanner = inspectActiveTaskBanner(nodes, screenHeight)
+      if (activeBanner.hasBanner && !activeBanner.isNonInstagram) {
+        val resumeBtn = findResumeActiveTaskButton(nodes, screenWidth, screenHeight)
+        if (resumeBtn != null) {
+          return ScreenDecision.TapResumeActiveTask(
+            node = resumeBtn,
+            tapX = resumeBtn.bounds.centerX,
+            tapY = resumeBtn.bounds.centerY,
+          )
+        }
+        return ScreenDecision.WaitingForScreen("Bandeau « Tâche en cours » détecté — recherche de « Continuer »…")
       }
-      val taskRow = findTopSubscriptionTaskNode(nodes, screenHeight)
+      val taskRow = findTopSubscriptionTaskNode(nodes, screenHeight, activeBannerBottom = activeBanner.bannerBottom)
       if (taskRow != null) {
         return ScreenDecision.TapSubscriptionTask(
           node = taskRow,
@@ -1309,8 +1317,20 @@ object NodeCalibrator {
     verifyButton: UiNodeSnapshot?,
     allowStructuralFallback: Boolean = true,
   ): UiNodeSnapshot? {
+    val openProfileAnchorBottom =
+      nodes
+        .firstOrNull {
+          val l = it.normalizedLabel()
+          l.contains("ouvrez le profil et suivez-le") || l.contains("open profile")
+        }
+        ?.bounds
+        ?.bottom
     val minHeight = (screenHeight * 0.008f).toInt().coerceAtLeast(12)
-    val minTop = (screenHeight * 0.22f).toInt()
+    val minTop =
+      maxOf(
+        (screenHeight * 0.22f).toInt(),
+        openProfileAnchorBottom?.minus((screenHeight * 0.01f).toInt()) ?: 0,
+      )
     val maxBottom = (verifyButton?.bounds?.top ?: (screenHeight * 0.84f).toInt())
 
     val urlMatched =
@@ -1341,14 +1361,7 @@ object NodeCalibrator {
       }
     if (!hasActiveTaskContext || verifyButton == null) return null
 
-    val openProfileAnchorBottom =
-      nodes
-        .firstOrNull {
-          val l = it.normalizedLabel()
-          l.contains("ouvrez le profil et suivez-le") || l.contains("open profile")
-        }
-        ?.bounds
-        ?.bottom ?: return null
+    val anchorBottom = openProfileAnchorBottom ?: return null
 
     val confirmTopBound =
       nodes
@@ -1359,7 +1372,7 @@ object NodeCalibrator {
     return nodes
       .filter { node ->
         node.isClickable &&
-          node.bounds.top >= openProfileAnchorBottom &&
+          node.bounds.top >= anchorBottom &&
           node.bounds.bottom <= minOf(confirmTopBound, verifyButton.bounds.top) - (screenHeight * 0.01f).toInt() &&
           node.bounds.left < (screenWidth * 0.30f).toInt() &&
           node.bounds.width >= (screenWidth * 0.45f).toInt() &&
@@ -1402,36 +1415,91 @@ object NodeCalibrator {
       }
   }
 
+  data class ActiveTaskBannerState(
+    val hasBanner: Boolean,
+    val isNonInstagram: Boolean,
+    val bannerBottom: Int?,
+  )
+
+  fun inspectActiveTaskBanner(
+    nodes: List<UiNodeSnapshot>,
+    screenHeight: Int,
+  ): ActiveTaskBannerState {
+    val bannerMinTop = (screenHeight * 0.06f).toInt()
+    val bannerMaxBottom = (screenHeight * 0.38f).toInt()
+    val bannerNode =
+      nodes
+        .filter { node ->
+          val l = node.normalizedLabel()
+          (l.contains("tâche en cours") || l.contains("tache en cours")) &&
+            node.bounds.top in bannerMinTop..bannerMaxBottom
+        }
+        .minByOrNull { it.bounds.top }
+        ?: return ActiveTaskBannerState(hasBanner = false, isNonInstagram = false, bannerBottom = null)
+
+    val rowBandTop = maxOf(bannerMinTop, bannerNode.bounds.top - (screenHeight * 0.03f).toInt())
+    val rowBandBottom = minOf(bannerMaxBottom, bannerNode.bounds.bottom + (screenHeight * 0.09f).toInt())
+    val isNonIg =
+      nodes.any { node ->
+        val l = node.normalizedLabel()
+        node.bounds.top in rowBandTop..rowBandBottom &&
+          containsNonInstagramTaskKeyword(l)
+      }
+    return ActiveTaskBannerState(
+      hasBanner = true,
+      isNonInstagram = isNonIg,
+      bannerBottom = rowBandBottom,
+    )
+  }
+
+  private fun isContinueButtonLabel(l: String): Boolean =
+    l == "continuer" ||
+      l == "continue" ||
+      l.startsWith("continuer ") ||
+      l.startsWith("continue ") ||
+      (l.startsWith("continu") && l.length <= 11)
+
   fun findResumeActiveTaskButton(
     nodes: List<UiNodeSnapshot>,
     screenWidth: Int,
     screenHeight: Int,
   ): UiNodeSnapshot? {
-    val bannerMinTop = (screenHeight * 0.09f).toInt()
-    val bannerMaxBottom = (screenHeight * 0.32f).toInt()
-    val hasActiveBanner =
-      nodes.any { node ->
-        val l = node.normalizedLabel()
-        (l.contains("tâche en cours") || l.contains("tache en cours")) &&
-          node.bounds.top in bannerMinTop..bannerMaxBottom
-      }
-    if (!hasActiveBanner) return null
+    val banner = inspectActiveTaskBanner(nodes, screenHeight)
+    if (!banner.hasBanner || banner.isNonInstagram) return null
 
-    val hasNonIgActiveTask =
-      nodes.any { node ->
-        val l = node.normalizedLabel()
-        node.bounds.top in bannerMinTop..bannerMaxBottom &&
-          containsNonInstagramTaskKeyword(l)
-      }
-    if (hasNonIgActiveTask) return null
+    val bannerMinTop = (screenHeight * 0.06f).toInt()
+    val bannerMaxBottom = banner.bannerBottom ?: (screenHeight * 0.38f).toInt()
+    val nodeMap = nodes.associateBy { it.id }
 
     return nodes
       .filter { node ->
         val l = node.normalizedLabel()
-        (l == "continuer" || l == "continue") &&
+        isContinueButtonLabel(l) &&
           node.bounds.top in bannerMinTop..bannerMaxBottom &&
-          node.bounds.left >= (screenWidth * 0.55f).toInt() &&
+          node.bounds.left >= (screenWidth * 0.45f).toInt() &&
           node.bounds.height >= (screenHeight * 0.010f).toInt().coerceAtLeast(12)
+      }
+      .map { matched ->
+        var target = matched
+        var parentId = matched.parentId
+        var hops = 0
+        while (parentId != null && hops < 3) {
+          val parent = nodeMap[parentId] ?: break
+          if (
+            parent.isClickable &&
+              parent.bounds.left >= (screenWidth * 0.45f).toInt() &&
+              parent.bounds.top >= bannerMinTop &&
+              parent.bounds.bottom <= bannerMaxBottom &&
+              parent.bounds.width >= (screenWidth * 0.12f).toInt() &&
+              parent.bounds.height <= (screenHeight * 0.10f).toInt()
+          ) {
+            target = parent
+            break
+          }
+          parentId = parent.parentId
+          hops++
+        }
+        target
       }
       .maxByOrNull { if (it.isClickable) 100 else 10 }
   }
@@ -1439,9 +1507,24 @@ object NodeCalibrator {
   private fun findTopSubscriptionTaskNode(
     nodes: List<UiNodeSnapshot>,
     screenHeight: Int,
+    activeBannerBottom: Int? = null,
   ): UiNodeSnapshot? {
     val minHeight = (screenHeight * 0.008f).toInt().coerceAtLeast(12)
     val maxHeight = (screenHeight * 0.20f).toInt()
+    val minRowTop = maxOf((screenHeight * 0.20f).toInt(), activeBannerBottom ?: 0)
+    val bottomNavTop =
+      nodes
+        .filter { node ->
+          val l = node.normalizedLabel()
+          node.bounds.top >= (screenHeight * 0.72f).toInt() &&
+            (l == "accueil" || l == "mes tâches" || l == "mes taches" || l == "portefeuille")
+        }
+        .minOfOrNull { it.bounds.top }
+    val maxRowBottom =
+      minOf(
+        (screenHeight * 0.85f).toInt(),
+        bottomNavTop?.minus((screenHeight * 0.012f).toInt()) ?: (screenHeight * 0.85f).toInt(),
+      )
     return nodes
       .filter { node ->
         val label = node.normalizedLabel()
@@ -1449,13 +1532,16 @@ object NodeCalibrator {
           (label == "abonnement sur instagram" ||
             label.startsWith("abonnement sur instagram ")) &&
             !containsNonInstagramTaskKeyword(label) &&
+            !label.contains("tâche en cours") &&
+            !label.contains("tache en cours") &&
+            !label.contains("· @") &&
             !label.contains("tâches") &&
             !label.contains("taches") &&
             !label.contains("type") &&
             !label.contains("tri")
         isExactIgFollow &&
-          node.bounds.top >= (screenHeight * 0.20f).toInt() &&
-          node.bounds.bottom <= (screenHeight * 0.92f).toInt() &&
+          node.bounds.top >= minRowTop &&
+          node.bounds.bottom <= maxRowBottom &&
           node.bounds.height in minHeight..maxHeight
       }
       .minByOrNull { it.bounds.top }

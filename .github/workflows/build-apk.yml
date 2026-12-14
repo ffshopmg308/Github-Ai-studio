@@ -43,40 +43,41 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
 
+      - name: Prepare Release APK
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk PR-BOT-v0.1.3b-buf-fix-test.apk
+
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PR-BOT-BETA-APK
-          path: app/build/outputs/apk/release/app-release.apk
+          name: PR-BOT-v0.1.3b-buf-fix-test
+          path: PR-BOT-v0.1.3b-buf-fix-test.apk
 
-      - name: Publish Beta Pre-release (Without Modifying Stable Releases)
-        continue-on-error: true
+      - name: Publish Release #6 (PR-BOT-v0.1.3b-buf-fix-test.apk)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git fetch --tags --force || true
 
-          VERSION=$(grep 'versionName' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
-          TAG="v${VERSION}-beta"
-          APK_NAME="PR-BOT-${TAG}.apk"
-          cp app/build/outputs/apk/release/app-release.apk "$APK_NAME"
-
+          TAG="v0.1.3b-buf-fix-test"
+          APK_NAME="PR-BOT-v0.1.3b-buf-fix-test.apk"
+          TITLE="PR BOT v0.1.3b — Release #6 (PR-BOT-v0.1.3b-buf-fix-test.apk)"
           NOTES_FILE=".github/RELEASE_NOTES_${TAG}.md"
           if [ ! -f "$NOTES_FILE" ]; then
-            echo "PR BOT ${TAG} — Pré-version bêta compilée automatiquement." > /tmp/release_notes.md
+            echo "PR BOT Release #6 (${TAG}) — APK disponible : ${APK_NAME}." > /tmp/release_notes.md
             NOTES_FILE="/tmp/release_notes.md"
           fi
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK_NAME" --clobber
             gh release edit "$TAG" \
-              --title "PR BOT ${TAG} (Beta Test)" \
+              --title "$TITLE" \
               --notes-file "$NOTES_FILE" \
               --prerelease \
               --latest=false
           else
             gh release create "$TAG" "$APK_NAME" \
-              --title "PR BOT ${TAG} (Beta Test)" \
+              --title "$TITLE" \
               --notes-file "$NOTES_FILE" \
               --prerelease \
               --latest=false
