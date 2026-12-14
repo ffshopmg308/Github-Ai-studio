@@ -40,6 +40,7 @@ jobs:
           STORE_PASSWORD: taskpilot_release_key_2026
           KEY_PASSWORD: taskpilot_release_key_2026
         run: |
+          [ -f .env.example ] || touch .env.example
           chmod +x gradlew
           ./gradlew assembleRelease \
             --no-daemon \
@@ -48,16 +49,23 @@ jobs:
             --stacktrace \
             -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
 
-      - name: Prepare Release APK
+      - name: Prepare Release APKs
         run: |
           test -f app/build/outputs/apk/release/app-release.apk
           cp app/build/outputs/apk/release/app-release.apk PR-BOT-v0.1.4-pre1.apk
+          cp app/build/outputs/apk/release/app-release.apk BOT-PR-v0.1.3b-for-tester.apk
 
-      - name: Upload APK Artifact
+      - name: Upload APK Artifact (v0.1.4-pre1)
         uses: actions/upload-artifact@v4
         with:
           name: PR-BOT-v0.1.4-pre1
           path: PR-BOT-v0.1.4-pre1.apk
+
+      - name: Upload Tester APK Artifact (BOT-PR-v0.1.3b-for-tester)
+        uses: actions/upload-artifact@v4
+        with:
+          name: BOT-PR-v0.1.3b-for-tester
+          path: BOT-PR-v0.1.3b-for-tester.apk
 
       - name: Publish Fresh Pre-Release v0.1.4-pre1
         env:
@@ -70,8 +78,8 @@ jobs:
           TITLE="PR BOT v0.1.4-pre1 — Pré-release Autonome (${APK_NAME})"
           NOTES_FILE=".github/RELEASE_NOTES_${TAG}.md"
           if [ ! -f "$NOTES_FILE" ]; then
-            echo "PR BOT Pré-release (${TAG}) — APK disponible : ${APK_NAME}." > /tmp/release_notes.md
-            NOTES_FILE="/tmp/release_notes.md"
+            echo "PR BOT Pré-release (${TAG}) — APK disponible : ${APK_NAME}." > /tmp/release_notes_pre.md
+            NOTES_FILE="/tmp/release_notes_pre.md"
           fi
 
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -83,6 +91,38 @@ jobs:
               --latest=false
           else
             gh release create "$TAG" "$APK_NAME" \
+              --target "${{ github.sha }}" \
+              --title "$TITLE" \
+              --notes-file "$NOTES_FILE" \
+              --prerelease \
+              --latest=false
+          fi
+
+      - name: Publish Tester Release (BOT-PR-v0.1.3b-for-tester.apk)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git fetch --tags --force || true
+
+          TAG="v0.1.3b-for-tester"
+          APK_NAME="BOT-PR-v0.1.3b-for-tester.apk"
+          TITLE="BOT-PR v0.1.3b-for-tester — Release Testeur (${APK_NAME})"
+          NOTES_FILE=".github/RELEASE_NOTES_${TAG}.md"
+          if [ ! -f "$NOTES_FILE" ]; then
+            echo "BOT-PR Release Testeur (${TAG}) — APK prêt pour test : ${APK_NAME}." > /tmp/release_notes_tester.md
+            NOTES_FILE="/tmp/release_notes_tester.md"
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_NAME" --clobber
+            gh release edit "$TAG" \
+              --title "$TITLE" \
+              --notes-file "$NOTES_FILE" \
+              --prerelease \
+              --latest=false
+          else
+            gh release create "$TAG" "$APK_NAME" \
+              --target "${{ github.sha }}" \
               --title "$TITLE" \
               --notes-file "$NOTES_FILE" \
               --prerelease \

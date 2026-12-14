@@ -293,10 +293,10 @@ class FloatingCounterOverlay(
         setPadding(0, dp(6), 0, dp(4))
       }
 
-    val earningsCol = makeMetricBadge(uiCtx, "GAINS", "$0.0000", "#4ADE80")
-    val verifiedCol = makeMetricBadge(uiCtx, "VÉRIF.", "0", "#22C55E")
-    val cycleCol = makeMetricBadge(uiCtx, "BOUCLE", "0/50", "#38BDF8")
-    val rateCol = makeMetricBadge(uiCtx, "TAUX", "100%", "#F59E0B")
+    val earningsCol = makeMetricBadge(uiCtx, "GAINS", "$0.0000", "#4ADE80", weight = 1.38f)
+    val verifiedCol = makeMetricBadge(uiCtx, "VÉRIF.", "0", "#22C55E", weight = 0.78f)
+    val cycleCol = makeMetricBadge(uiCtx, "BOUCLE", "0/50", "#38BDF8", weight = 0.98f)
+    val rateCol = makeMetricBadge(uiCtx, "TAUX", "100%", "#F59E0B", weight = 0.86f)
     metrics.addView(earningsCol.first)
     metrics.addView(verifiedCol.first)
     metrics.addView(cycleCol.first)
@@ -381,7 +381,7 @@ class FloatingCounterOverlay(
 
     root.addView(expanded)
 
-    val panelWidth = if (isExpanded) dp(238) else dp(198)
+    val panelWidth = if (isExpanded) dp(254) else dp(212)
     val params =
       WindowManager.LayoutParams(
         panelWidth,
@@ -508,13 +508,14 @@ class FloatingCounterOverlay(
     label: String,
     initialValue: String,
     valueColorHex: String,
+    weight: Float = 1f,
   ): Pair<LinearLayout, TextView> {
     val col =
       LinearLayout(uiCtx).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.START
-        setPadding(0, 0, dp(4), 0)
-        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        setPadding(0, 0, dp(5), 0)
+        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, weight)
       }
     val lbl =
       TextView(uiCtx).apply {
@@ -528,7 +529,7 @@ class FloatingCounterOverlay(
       TextView(uiCtx).apply {
         text = initialValue
         setTextColor(Color.parseColor(valueColorHex))
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
@@ -543,7 +544,7 @@ class FloatingCounterOverlay(
     expandButton?.text = if (isExpanded) "−" else "+"
     val root = containerView ?: return
     val params = layoutParams ?: return
-    params.width = if (isExpanded) dp(238) else dp(198)
+    params.width = if (isExpanded) dp(254) else dp(212)
     if (root.isAttachedToWindow) {
       runCatching { activeWindowManager?.updateViewLayout(root, params) }
     }

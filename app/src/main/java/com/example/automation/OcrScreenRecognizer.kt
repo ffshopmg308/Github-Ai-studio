@@ -25,6 +25,15 @@ data class OcrAnalysisResult(
 
 class OcrScreenRecognizer {
 
+  @Volatile var lastScreenshotErrorCode: Int = 0
+    private set
+
+  @Volatile private var adaptiveMinIntervalMs: Long =
+    if (Build.VERSION.SDK_INT in Build.VERSION_CODES.R..Build.VERSION_CODES.TIRAMISU) 1_050L else 280L
+
+  fun effectiveCooldownMs(requestedThrottleMs: Long): Long =
+    maxOf(requestedThrottleMs, adaptiveMinIntervalMs)
+
   private val recognizer by lazy {
     runCatching {
       TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
@@ -163,6 +172,7 @@ class OcrScreenRecognizer {
             service.mainExecutor,
             object : AccessibilityService.TakeScreenshotCallback {
               override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                lastScreenshotErrorCode = 0
                 val hwBuffer = screenshot.hardwareBuffer
                 val softwareBitmap =
                   try {
@@ -183,11 +193,16 @@ class OcrScreenRecognizer {
               }
 
               override fun onFailure(errorCode: Int) {
+                lastScreenshotErrorCode = errorCode
+                if (errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+                  adaptiveMinIntervalMs = maxOf(adaptiveMinIntervalMs, 1_120L)
+                }
                 if (cont.isActive) cont.resume(null)
               }
             },
           )
         }.onFailure {
+          lastScreenshotErrorCode = -1
           if (cont.isActive) cont.resume(null)
         }
       }

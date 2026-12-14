@@ -199,33 +199,37 @@ object AutomationCoordinator {
   }
 
   fun togglePause() {
-    val current = _state.value
-    if (!current.isRunning) return
-    val nextPaused = !current.isPaused
-    if (nextPaused && current.phase != AutomationPhase.PAUSED && current.phase != AutomationPhase.ERROR) {
-      phaseBeforePause = current.phase
-    }
-    val resumedPhase =
-      if (phaseBeforePause == AutomationPhase.PAUSED ||
-        phaseBeforePause == AutomationPhase.ERROR ||
-        phaseBeforePause == AutomationPhase.IDLE
-      ) {
-        AutomationPhase.OPENING_CHROME
-      } else {
-        phaseBeforePause
+    var didToggle = false
+    var nextPausedResult = false
+    _state.update { current ->
+      if (!current.isRunning) return@update current
+      didToggle = true
+      val nextPaused = !current.isPaused
+      nextPausedResult = nextPaused
+      if (nextPaused && current.phase != AutomationPhase.PAUSED && current.phase != AutomationPhase.ERROR) {
+        phaseBeforePause = current.phase
       }
-    _state.update {
-      it.copy(
+      val resumedPhase =
+        if (phaseBeforePause == AutomationPhase.PAUSED ||
+          phaseBeforePause == AutomationPhase.ERROR ||
+          phaseBeforePause == AutomationPhase.IDLE
+        ) {
+          AutomationPhase.OPENING_CHROME
+        } else {
+          phaseBeforePause
+        }
+      current.copy(
         isPaused = nextPaused,
         phase = if (nextPaused) AutomationPhase.PAUSED else resumedPhase,
       )
     }
+    if (!didToggle) return
     log(
       LogLevel.INFO,
-      if (nextPaused) "Automatisation mise en pause." else "Reprise de l'automatisation.",
+      if (nextPausedResult) "Automatisation mise en pause." else "Reprise de l'automatisation.",
     )
     syncKeepAliveService()
-    serviceBridge?.onPauseToggled(nextPaused)
+    serviceBridge?.onPauseToggled(nextPausedResult)
   }
 
   fun pauseForAlert(reason: String) {

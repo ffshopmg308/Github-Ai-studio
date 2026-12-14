@@ -10,7 +10,7 @@ import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
-import android.os.Bundle
+import android.provider.Browser
 import android.util.DisplayMetrics
 import android.view.Display
 import android.view.WindowManager
@@ -543,26 +543,30 @@ class TaskPilotAccessibilityService :
     val captured: CapturedTree
 
     if (root == null) {
+      val foregroundLikelyBrowser =
+        lastEventWindowPkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES ||
+          (activeDetectedBrowserPkg != null && lastEventWindowPkg == null)
       val canUseOcrFallback =
         state.effectiveOcrEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
       if (!canUseOcrFallback) {
         if (unexpectedWindowSinceMs == 0L) {
           unexpectedWindowSinceMs = now
-        } else if (now - unexpectedWindowSinceMs >= 10_000L && now - lastUrlNavigateTimeMs >= 10_000L) {
+        } else if (now - unexpectedWindowSinceMs >= 16_000L && now - lastUrlNavigateTimeMs >= 14_000L) {
           unexpectedWindowSinceMs = now
-          lastUrlNavigateTimeMs = now
           AutomationCoordinator.log(LogLevel.WARNING, "↻ Fenêtre perdue — retour automatique sur le navigateur…")
-          if (currentEventStage == TaskEventStage.SELECT_TASK || !initialStageSynced) {
+          if (!foregroundLikelyBrowser && (currentEventStage == TaskEventStage.SELECT_TASK || !initialStageSynced)) {
             launchBrowserToTasksUrl()
           } else {
+            lastUrlNavigateTimeMs = now
             bringBrowserToFront(state.preferredBrowserPackage)
+            nextTaskSettlingUntilMs = now + 900L
           }
-          nextTaskSettlingUntilMs = now + 900L
         }
         return
       }
 
-      if (now - lastScreenshotTimeMs < minOf(250L, perf.ocrThrottleMs)) {
+      val fallbackOcrCooldown = ocrRecognizer.effectiveCooldownMs(minOf(350L, perf.ocrThrottleMs))
+      if (now - lastScreenshotTimeMs < fallbackOcrCooldown) {
         return
       }
 
@@ -607,19 +611,24 @@ class TaskPilotAccessibilityService :
           }
         }
 
+      // If OS screenshot API rejected due to cooldown/transient busy state, wait cleanly instead of screaming "Fenêtre perdue"!
+      if (ocrOnly == null && ocrRecognizer.lastScreenshotErrorCode != 0) {
+        return
+      }
+
       if (ocrOnly == null || ocrOnly.recognizedLineCount == 0) {
         if (unexpectedWindowSinceMs == 0L) {
           unexpectedWindowSinceMs = now
-        } else if (now - unexpectedWindowSinceMs >= 10_000L && now - lastUrlNavigateTimeMs >= 10_000L) {
+        } else if (now - unexpectedWindowSinceMs >= 16_000L && now - lastUrlNavigateTimeMs >= 14_000L) {
           unexpectedWindowSinceMs = now
-          lastUrlNavigateTimeMs = now
           AutomationCoordinator.log(LogLevel.WARNING, "↻ Fenêtre perdue — retour automatique sur le navigateur…")
-          if (currentEventStage == TaskEventStage.SELECT_TASK || !initialStageSynced) {
+          if (!foregroundLikelyBrowser && (currentEventStage == TaskEventStage.SELECT_TASK || !initialStageSynced)) {
             launchBrowserToTasksUrl()
           } else {
+            lastUrlNavigateTimeMs = now
             bringBrowserToFront(state.preferredBrowserPackage)
+            nextTaskSettlingUntilMs = now + 900L
           }
-          nextTaskSettlingUntilMs = now + 900L
         }
         return
       }
@@ -643,16 +652,19 @@ class TaskPilotAccessibilityService :
       if (!recognizedScreen) {
         if (unexpectedWindowSinceMs == 0L) {
           unexpectedWindowSinceMs = now
-        } else if (now - unexpectedWindowSinceMs >= 10_000L && now - lastUrlNavigateTimeMs >= 10_000L) {
-          unexpectedWindowSinceMs = now
-          lastUrlNavigateTimeMs = now
-          AutomationCoordinator.log(LogLevel.WARNING, "↻ Fenêtre perdue — retour automatique sur le navigateur…")
-          if (currentEventStage == TaskEventStage.SELECT_TASK || !initialStageSynced) {
-            launchBrowserToTasksUrl()
-          } else {
-            bringBrowserToFront(state.preferredBrowserPackage)
+        } else {
+          val lostTimeoutMs = if (foregroundLikelyBrowser) 22_000L else 14_000L
+          if (now - unexpectedWindowSinceMs >= lostTimeoutMs && now - lastUrlNavigateTimeMs >= 14_000L) {
+            unexpectedWindowSinceMs = now
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Fenêtre perdue — retour automatique sur le navigateur…")
+            if (currentEventStage == TaskEventStage.SELECT_TASK || !initialStageSynced) {
+              launchBrowserToTasksUrl()
+            } else {
+              lastUrlNavigateTimeMs = now
+              bringBrowserToFront(state.preferredBrowserPackage)
+              nextTaskSettlingUntilMs = now + 900L
+            }
           }
-          nextTaskSettlingUntilMs = now + 900L
         }
         return
       }
@@ -728,7 +740,7 @@ class TaskPilotAccessibilityService :
           firstEnteredInstagramMs = now
         }
       }
-      captured = captureTree(root, enhancedCompatibility = !state.effectiveOcrEnabled)
+      captured = captureTree(root, screenHeight = screenH, enhancedCompatibility = !state.effectiveOcrEnabled)
     }
 
     val isOnPrSocial =
@@ -837,9 +849,10 @@ class TaskPilotAccessibilityService :
     val forceCriticalStartOrVerifyOcr =
       (treeDecision is ScreenDecision.TapStartTask ||
         treeDecision is ScreenDecision.TapVerifySubscription) &&
-        (now - lastScreenshotTimeMs >= 140L)
+        (now - lastScreenshotTimeMs >= ocrRecognizer.effectiveCooldownMs(140L))
 
-    if (shouldUseOcr && (forceCriticalStartOrVerifyOcr || (now - lastScreenshotTimeMs >= perf.ocrThrottleMs))) {
+    val effectiveOcrThrottle = ocrRecognizer.effectiveCooldownMs(perf.ocrThrottleMs)
+    if (shouldUseOcr && (forceCriticalStartOrVerifyOcr || (now - lastScreenshotTimeMs >= effectiveOcrThrottle))) {
       lastScreenshotTimeMs = System.currentTimeMillis()
       val recentlyTappedFollow =
         lastFollowTapTimeMs > 0L && (now - lastFollowTapTimeMs) in 200L..16_000L
@@ -1160,25 +1173,15 @@ class TaskPilotAccessibilityService :
 
     when (finalDecision) {
       is ScreenDecision.NavigateToTasksUrl -> {
-        if (now < awaitingInstagramUntilMs) {
+        if (now < awaitingInstagramUntilMs || isOnPrSocial) {
           return
         }
         waitingReasonCount = 0
-        if (now - lastUrlNavigateTimeMs < 5_000L) return
-        lastUrlNavigateTimeMs = now
+        if (now - lastUrlNavigateTimeMs < 9_000L) return
         AutomationCoordinator.updatePhase(AutomationPhase.OPENING_CHROME)
-        val pasted =
-          finalDecision.urlBarNode?.let { urlSnapshot ->
-            captured.rawNodes[urlSnapshot.id]?.let { rawUrlBar ->
-              pasteUrlIntoChromeBar(rawUrlBar, screenW, screenH)
-            }
-          } ?: false
-        if (!pasted) {
-          launchBrowserToTasksUrl()
-        }
+        launchBrowserToTasksUrl()
         lastDecisionKind = currentKind
         lastActionTimeMs = System.currentTimeMillis()
-        AutomationCoordinator.log(LogLevel.INFO, "→ Ouverture de pr.social/tasks")
       }
 
       is ScreenDecision.TapSubscriptionTask -> {
@@ -1370,6 +1373,28 @@ class TaskPilotAccessibilityService :
             NodeCalibrator.hasInstagramProfileStructure(captured.snapshots, screenH) ||
             expectedHandleVisible ||
             isBrowserOnIg
+
+        val looksLikeFeedScreen =
+          expectedHandle != null &&
+            !expectedHandleVisible &&
+            NodeCalibrator.looksLikeInstagramFeedScreen(captured.snapshots, screenH)
+
+        if (looksLikeFeedScreen || (!hasProfileStructure && elapsedInIg >= 5_500L && expectedHandle != null && !expectedHandleVisible)) {
+          if (followLinkReopenCount < 1) {
+            followLinkReopenCount++
+            sameTaskReopenCycles++
+            hasEnteredInstagramForTask = false
+            firstEnteredInstagramMs = 0L
+            instagramProfileReadyAtMs = 0L
+            lastFollowTapTimeMs = 0L
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Fil d'actualité / hors profil détecté — réouverture du lien…")
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            bringBrowserToFront(state.preferredBrowserPackage)
+            return
+          }
+          AutomationCoordinator.updateTelemetry("Attente du profil @$expectedHandle…")
+          return
+        }
 
         if (!hasProfileStructure && elapsedInIg < 4_500L) {
           instagramProfileReadyAtMs = 0L
@@ -1700,8 +1725,12 @@ class TaskPilotAccessibilityService :
         var nextNode = finalDecision.node
         var nextRawNodes = captured.rawNodes
 
-        val freshRoot = findTargetWindowRoot()
-        val freshCaptured = freshRoot?.let { captureTree(it, enhancedCompatibility = !state.effectiveOcrEnabled) }
+        var freshRoot = findTargetWindowRoot()
+        if (freshRoot == null) {
+          delay(450L)
+          freshRoot = findTargetWindowRoot()
+        }
+        val freshCaptured = freshRoot?.let { captureTree(it, screenHeight = screenH, enhancedCompatibility = !state.effectiveOcrEnabled) }
         val freshTreeDecision =
           freshCaptured?.let {
             NodeCalibrator.analyzeScreen(
@@ -1828,7 +1857,7 @@ class TaskPilotAccessibilityService :
         val modalAlreadyClosed =
           freshCaptured != null && !NodeCalibrator.hasPrSocialModalMarkers(freshCaptured.snapshots)
 
-        if (!freshNextStillVisible && modalAlreadyClosed) {
+        if (!freshNextStillVisible && (modalAlreadyClosed || (freshCaptured == null && freshOcrDecision == null))) {
           AutomationCoordinator.setHasFollowedCurrentTask(false)
           resetPerTaskState()
           nextTaskSettlingUntilMs = System.currentTimeMillis() + 300L
@@ -1994,6 +2023,15 @@ class TaskPilotAccessibilityService :
       is ScreenDecision.WaitingForScreen -> {
         waitingReasonCount++
         AutomationCoordinator.updateTelemetry(finalDecision.reason)
+        if (
+          finalDecision.reason.contains("recherche de « Continuer »", ignoreCase = true) &&
+            waitingReasonCount >= 2
+        ) {
+          val hudBounds = overlay?.getOverlayBounds()
+          if (hudBounds != null && hudBounds.top < (screenH * 0.48f).toInt()) {
+            overlay?.nudgeAwayFromTargetY((screenH * 0.22f).toInt(), screenH)
+          }
+        }
         val isOnInstagramScreen =
           pkg in AutomationConfig.INSTAGRAM_PACKAGES ||
             isOnInstagramBrowserScreen(captured.snapshots, screenH)
@@ -2012,7 +2050,6 @@ class TaskPilotAccessibilityService :
             now >= awaitingInstagramUntilMs &&
             now - lastUrlNavigateTimeMs >= 18_000L
         ) {
-          lastUrlNavigateTimeMs = now
           lastStageProgressMs = now
           waitingReasonCount = 0
           selectScrollSwipeCount = 0
@@ -2148,6 +2185,19 @@ class TaskPilotAccessibilityService :
         bringBrowserToFront(state.preferredBrowserPackage)
         returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
       }
+    } else if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
+      // Instagram opened inside a browser tab (not external IG app): Back exits IG tab back to pr.social/tasks!
+      if (followReturnAttempts <= 2) {
+        val backed = performBack3Button()
+        delay(maxOf(260L, perf.returnSettlementMs * 2L))
+        if (!backed) {
+          launchBrowserToTasksUrl()
+        } else {
+          returnBrowserSettlingUntilMs = System.currentTimeMillis() + maxOf(380L, perf.returnSettlementMs * 2L)
+        }
+      } else {
+        launchBrowserToTasksUrl()
+      }
     } else {
       // NEVER send GLOBAL_ACTION_BACK once Recents/Browser transition is underway — Back inside Brave/Chrome closes the PR Social modal!
       bringBrowserToFront(state.preferredBrowserPackage)
@@ -2219,7 +2269,7 @@ class TaskPilotAccessibilityService :
       } else if (
         state.effectiveOcrEnabled &&
           Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-          (now - lastScreenshotTimeMs >= minOf(550L, perf.ocrThrottleMs))
+          (now - lastScreenshotTimeMs >= ocrRecognizer.effectiveCooldownMs(minOf(550L, perf.ocrThrottleMs)))
       ) {
         lastScreenshotTimeMs = now
         withTimeoutOrNull(3_000L) {
@@ -2323,18 +2373,32 @@ class TaskPilotAccessibilityService :
     if (NodeCalibrator.hasPrSocialModalMarkers(snapshots)) return true
     val hasIgUrlBar =
       snapshots.any {
-        val id = it.viewIdResourceName.orEmpty()
-        val l = NodeCalibrator.normalize(it.text)
+        val id = it.viewIdResourceName.orEmpty().lowercase()
+        val l = NodeCalibrator.normalize(it.text ?: it.contentDescription)
         (id.endsWith("url_bar") || id.endsWith("omnibox_text_input") || id.endsWith("location_bar")) &&
           (l.contains("instagram.com") || l.contains("ig.me"))
       }
     if (hasIgUrlBar) return false
+    if (NodeCalibrator.hasInstagramProfileStructure(snapshots, screenH)) return false
     return snapshots.any {
       val l = NodeCalibrator.normalize(it.text ?: it.contentDescription)
       l.contains("pr.social") ||
         l.contains(".social/tasks") ||
-        (l.contains("abonnement sur instagram") && it.bounds.top < (screenH * 0.68f).toInt()) ||
-        l.contains("les mieux payées")
+        (l.contains("abonnement sur instagram") && it.bounds.top < (screenH * 0.72f).toInt()) ||
+        l.contains("j'aime sur instagram") ||
+        l.contains("j’aime sur instagram") ||
+        l.contains("les mieux payées") ||
+        l.contains("les mieux payees") ||
+        l.contains("mes tâches") ||
+        l.contains("mes taches") ||
+        l.contains("portefeuille") ||
+        l.contains("associer un compte") ||
+        l.contains("autres réseaux") ||
+        l.contains("autres reseaux") ||
+        l.contains("aucune tâche disponible") ||
+        l.contains("aucune tache disponible") ||
+        l.contains("tâche en cours") ||
+        l.contains("tache en cours")
     }
   }
 
@@ -2353,61 +2417,70 @@ class TaskPilotAccessibilityService :
   private fun findTargetWindowRoot(includeSystemUi: Boolean = false): AccessibilityNodeInfo? {
     val active = runCatching { rootInActiveWindow }.getOrNull()
     val activePkg = runCatching { active?.packageName?.toString() }.getOrNull().orEmpty()
-    val isIme = activePkg.contains("inputmethod") || activePkg.contains("gboard")
-    if (
+    val isActiveIme = activePkg.contains("inputmethod") || activePkg.contains("gboard")
+    val isActiveAllowed =
       active != null &&
+        activePkg.isNotEmpty() &&
         activePkg != packageName &&
-        !isIme &&
+        !isActiveIme &&
         (includeSystemUi || activePkg != "com.android.systemui")
-    ) {
+    if (isActiveAllowed) {
       return active
     }
 
-    val allWindows = runCatching { windows }.getOrNull() ?: return active
+    val allWindows = runCatching { windows }.getOrNull() ?: return null
+    val winBounds = Rect()
+
+    fun isValidTargetWindow(win: AccessibilityWindowInfo, requireAppType: Boolean): AccessibilityNodeInfo? {
+      if (requireAppType && win.type != AccessibilityWindowInfo.TYPE_APPLICATION) return null
+      val rootNode = runCatching { win.root }.getOrNull() ?: return null
+      val rootPkg = runCatching { rootNode.packageName?.toString() }.getOrNull().orEmpty()
+      if (rootPkg.isEmpty() ||
+        rootPkg == packageName ||
+        rootPkg.contains("inputmethod") ||
+        rootPkg.contains("gboard") ||
+        (!includeSystemUi && rootPkg == "com.android.systemui")
+      ) {
+        return null
+      }
+      val hasSize =
+        runCatching {
+          win.getBoundsInScreen(winBounds)
+          !winBounds.isEmpty && winBounds.width() > 50 && winBounds.height() > 50
+        }.getOrDefault(true)
+      return if (hasSize) rootNode else null
+    }
+
     val preferredWindow =
       runCatching {
         allWindows
-          .filter { win ->
-            val rootNode = runCatching { win.root }.getOrNull()
-            val rootPkg = runCatching { rootNode?.packageName?.toString() }.getOrNull().orEmpty()
-            win.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
-              rootNode != null &&
-              rootPkg != packageName &&
-              !rootPkg.contains("inputmethod") &&
-              (includeSystemUi || rootPkg != "com.android.systemui")
-          }
-          .maxByOrNull { win ->
-            val pkg = runCatching { win.root?.packageName?.toString() }.getOrNull().orEmpty()
+          .mapNotNull { win -> isValidTargetWindow(win, requireAppType = true)?.let { win to it } }
+          .maxByOrNull { (win, rootNode) ->
+            val pkg = runCatching { rootNode.packageName?.toString() }.getOrNull().orEmpty()
             var score = 0
             if (win.isActive) score += 10
-            if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) score += 3
-            if (pkg in AutomationConfig.INSTAGRAM_PACKAGES) score += 2
+            if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) score += 4
+            if (pkg in AutomationConfig.INSTAGRAM_PACKAGES) score += 3
+            if (runCatching { rootNode.childCount }.getOrDefault(0) > 0) score += 2
             score
           }
+          ?.second
       }.getOrNull()
-    val fallbackWindow =
-      preferredWindow ?: runCatching {
-        allWindows
-          .filter { win ->
-            val rootNode = runCatching { win.root }.getOrNull()
-            val rootPkg = runCatching { rootNode?.packageName?.toString() }.getOrNull().orEmpty()
-            rootNode != null &&
-              rootPkg.isNotEmpty() &&
-              rootPkg != packageName &&
-              !rootPkg.contains("inputmethod") &&
-              !rootPkg.contains("gboard") &&
-              (includeSystemUi || rootPkg != "com.android.systemui")
-          }
-          .maxByOrNull { win ->
-            val pkg = runCatching { win.root?.packageName?.toString() }.getOrNull().orEmpty()
-            var score = 0
-            if (win.isActive) score += 10
-            if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) score += 3
-            if (pkg in AutomationConfig.INSTAGRAM_PACKAGES) score += 2
-            score
-          }
-      }.getOrNull()
-    return runCatching { fallbackWindow?.root }.getOrNull() ?: active
+
+    return preferredWindow ?: runCatching {
+      allWindows
+        .mapNotNull { win -> isValidTargetWindow(win, requireAppType = false)?.let { win to it } }
+        .maxByOrNull { (win, rootNode) ->
+          val pkg = runCatching { rootNode.packageName?.toString() }.getOrNull().orEmpty()
+          var score = 0
+          if (win.isActive) score += 10
+          if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) score += 4
+          if (pkg in AutomationConfig.INSTAGRAM_PACKAGES) score += 3
+          if (runCatching { rootNode.childCount }.getOrDefault(0) > 0) score += 2
+          score
+        }
+        ?.second
+    }.getOrNull()
   }
 
   private fun checkCycleLimitReached() {
@@ -2417,31 +2490,11 @@ class TaskPilotAccessibilityService :
     }
   }
 
-  private fun pasteUrlIntoChromeBar(
-    urlBar: AccessibilityNodeInfo,
-    screenW: Int,
-    screenH: Int,
-  ): Boolean {
-    return runCatching {
-      urlBar.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-      val args = Bundle().apply {
-        putCharSequence(
-          AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
-          AutomationConfig.TARGET_TASKS_URL,
-        )
-      }
-      val textSet = urlBar.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-      if (!textSet) return false
-
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        urlBar.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-      } else {
-        false
-      }
-    }.getOrDefault(false)
-  }
-
   private fun launchBrowserToTasksUrl() {
+    val now = System.currentTimeMillis()
+    lastUrlNavigateTimeMs = now
+    unexpectedWindowSinceMs = 0L
+    nextTaskSettlingUntilMs = maxOf(nextTaskSettlingUntilMs, now + 1_400L)
     AutomationCoordinator.updatePhase(AutomationPhase.OPENING_CHROME)
     val preferred = AutomationCoordinator.state.value.preferredBrowserPackage
     val targetPkg = resolveInstalledBrowserPackage(preferred)
@@ -2450,7 +2503,8 @@ class TaskPilotAccessibilityService :
 
     val intent =
       Intent(Intent.ACTION_VIEW, Uri.parse(AutomationConfig.TARGET_TASKS_URL)).apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        putExtra(Browser.EXTRA_APPLICATION_ID, packageName)
         if (targetPkg != null) {
           setPackage(targetPkg)
         }
@@ -2460,6 +2514,7 @@ class TaskPilotAccessibilityService :
         val fallback =
           Intent(Intent.ACTION_VIEW, Uri.parse(AutomationConfig.TARGET_TASKS_URL)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(Browser.EXTRA_APPLICATION_ID, packageName)
           }
         runCatching { startActivity(fallback) }
       }
@@ -2585,21 +2640,29 @@ class TaskPilotAccessibilityService :
 
   private fun captureTree(
     root: AccessibilityNodeInfo,
+    screenHeight: Int = 0,
     enhancedCompatibility: Boolean = false,
   ): CapturedTree {
+    if (runCatching { root.childCount }.getOrDefault(0) == 0) {
+      runCatching { root.refresh() }
+    }
     val snapshots = mutableListOf<UiNodeSnapshot>()
     val rawMap = mutableMapOf<Int, AccessibilityNodeInfo>()
     var counter = 0
-    val maxDepthVisibilityBypass = 24
+    val maxDepthVisibilityBypass = 48
+    val maxNodes = 5_500
 
     fun traverse(node: AccessibilityNodeInfo, parentId: Int?, depth: Int) {
-      if (counter > 3500) return
+      if (counter >= maxNodes) return
       val rect = Rect()
       val readOk =
         runCatching {
           node.getBoundsInScreen(rect)
           val visible = node.isVisibleToUser
-          if (!visible && depth > maxDepthVisibilityBypass) return@runCatching false
+          val farOffscreen =
+            screenHeight > 0 &&
+              (rect.bottom < -250 || rect.top > screenHeight + 250)
+          if (!visible && (depth > maxDepthVisibilityBypass || farOffscreen)) return@runCatching false
 
           val primaryText = node.text?.toString()
           val descFallback =
