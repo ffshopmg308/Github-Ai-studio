@@ -564,8 +564,7 @@ class OcrScreenRecognizer {
       // If textDecision was plain text inside a bio without blue pill or message button alignment, don't misclick!
     }
 
-    if ((textDecision is ScreenDecision.FollowVerified && allowIgDecisions && !effectiveOnPrSocial) ||
-      (textDecision is ScreenDecision.TapOpenInInstagramPrompt &&
+    if ((textDecision is ScreenDecision.TapOpenInInstagramPrompt &&
         (expectedStage == null ||
           expectedStage == TaskEventStage.OPEN_PROFILE_LINK ||
           expectedStage == TaskEventStage.FOLLOW_PROFILE)) ||
@@ -588,6 +587,7 @@ class OcrScreenRecognizer {
 
     // 2. Refine pr.social modal button tap coordinates using detected orange button band
     val allText = ocrNodes.joinToString(" ") { NodeCalibrator.normalize(it.text) }
+    val tooFastOcr = NodeCalibrator.hasTooFastWarningMarkers(ocrNodes)
     val hasStartCountdown =
       ocrNodes.any { NodeCalibrator.isStartCountdownLabel(NodeCalibrator.normalize(it.text)) }
     val hasStep3Markers =
@@ -604,6 +604,9 @@ class OcrScreenRecognizer {
       } ||
         allText.contains("vérifier mon abonnement") ||
         allText.contains("verifier mon abonnement") ||
+        allText.contains("revérifier") ||
+        allText.contains("reverifier") ||
+        allText.contains("un peu trop vite") ||
         allText.contains("annuler la tâche") ||
         allText.contains("annuler la tache") ||
         allText.contains("le lien ne fonctionne pas") ||
@@ -644,17 +647,23 @@ class OcrScreenRecognizer {
             if (CalibrationCache.matchesOrangeBand(CalibrationCache.verifyButton, centeredY, screenHeight)) {
               CalibrationCache.recordCacheHit()
             }
-            return textDecision.copy(tapX = centeredX, tapY = centeredY) to orangeBand.centerY
+            return textDecision.copy(
+              tapX = centeredX,
+              tapY = centeredY,
+              isTooFastRetry = textDecision.isTooFastRetry || tooFastOcr,
+            ) to orangeBand.centerY
           }
         }
         is ScreenDecision.WaitAndTapNextTask -> {
-          if (abs(centeredY - textDecision.tapY) <= (screenHeight * 0.08f).toInt()) {
-            if (CalibrationCache.matchesOrangeBand(CalibrationCache.nextTaskButton, centeredY, screenHeight)) {
-              CalibrationCache.recordCacheHit()
+          if (!tooFastOcr) {
+            if (abs(centeredY - textDecision.tapY) <= (screenHeight * 0.08f).toInt()) {
+              if (CalibrationCache.matchesOrangeBand(CalibrationCache.nextTaskButton, centeredY, screenHeight)) {
+                CalibrationCache.recordCacheHit()
+              }
+              return textDecision.copy(tapX = centeredX, tapY = centeredY) to orangeBand.centerY
             }
-            return textDecision.copy(tapX = centeredX, tapY = centeredY) to orangeBand.centerY
+            return textDecision to orangeBand.centerY
           }
-          return textDecision to orangeBand.centerY
         }
         is ScreenDecision.TapNextTaskImmediate -> {
           if (abs(centeredY - textDecision.tapY) <= (screenHeight * 0.08f).toInt()) {
@@ -728,9 +737,10 @@ class OcrScreenRecognizer {
           allText.contains("dernière place") ->
           return ScreenDecision.TapNextTaskImmediate(synthButton, centeredX, centeredY) to orangeBand.centerY
 
-        (expectedStage == null ||
-          expectedStage == TaskEventStage.VERIFY_SUBSCRIPTION ||
-          expectedStage == TaskEventStage.POST_VERIFY_AND_NEXT) &&
+        !tooFastOcr &&
+          (expectedStage == null ||
+            expectedStage == TaskEventStage.VERIFY_SUBSCRIPTION ||
+            expectedStage == TaskEventStage.POST_VERIFY_AND_NEXT) &&
           (NodeCalibrator.hasVerificationSubmittedMarkers(ocrNodes) ||
             allText.contains("ouvrir « mes tâches") ||
             (allText.contains("mes tâches") && allText.contains("tâche suivante")) ||
@@ -784,7 +794,12 @@ class OcrScreenRecognizer {
             if (CalibrationCache.matchesOrangeBand(CalibrationCache.verifyButton, centeredY, screenHeight)) {
               CalibrationCache.recordCacheHit()
             }
-            return ScreenDecision.TapVerifySubscription(synthButton, centeredX, centeredY) to orangeBand.centerY
+            return ScreenDecision.TapVerifySubscription(
+              node = synthButton,
+              tapX = centeredX,
+              tapY = centeredY,
+              isTooFastRetry = tooFastOcr,
+            ) to orangeBand.centerY
           }
           return ScreenDecision.WaitingForScreen(
             if (allowVerifyStage) "Recherche du bouton « Vérifier mon abonnement »…"
@@ -1019,6 +1034,10 @@ class OcrScreenRecognizer {
             return ScreenDecision.FollowVerified("Abonné / Suivi(e)") to orangeBand?.centerY
           }
         }
+      }
+
+      if (textDecision is ScreenDecision.FollowVerified) {
+        return textDecision to orangeBand?.centerY
       }
     }
 

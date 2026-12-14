@@ -80,6 +80,8 @@ class TaskPilotAccessibilityService :
   private var nextTaskSettlingUntilMs = 0L
   private var lastSwipeUpTimeMs = 0L
   private var selectScrollSwipeCount = 0
+  private var tooFastDetectedAtMs = 0L
+  private var tooFastRetryCount = 0
   private var lastTickHeartbeatMs = 0L
   private var lastStageProgressMs = 0L
   private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
@@ -287,6 +289,8 @@ class TaskPilotAccessibilityService :
     nextTaskSettlingUntilMs = 0L
     lastSwipeUpTimeMs = 0L
     selectScrollSwipeCount = 0
+    tooFastDetectedAtMs = 0L
+    tooFastRetryCount = 0
     currentEventStage = TaskEventStage.SELECT_TASK
     lastStageProgressMs = System.currentTimeMillis()
   }
@@ -718,6 +722,11 @@ class TaskPilotAccessibilityService :
                     isConfirmedVerification =
                       ocrDecision.isConfirmedVerification || treeDecision.isConfirmedVerification,
                   )
+                ocrDecision is ScreenDecision.TapVerifySubscription &&
+                  treeDecision is ScreenDecision.TapVerifySubscription ->
+                  ocrDecision.copy(
+                    isTooFastRetry = ocrDecision.isTooFastRetry || treeDecision.isTooFastRetry,
+                  )
                 else -> ocrDecision
               }
           }
@@ -999,9 +1008,31 @@ class TaskPilotAccessibilityService :
         waitingReasonCount = 0
         awaitingInstagramUntilMs = 0L
         hasEnteredInstagramForTask = true
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
         awaitingProfileLinkAfterStart = false
         preFollowedConfirmStreak = 0
-        val minFollowWait = maxOf(950L, perf.sameActionDebounceMs * 2L)
+
+        val elapsedInIg = now - firstEnteredInstagramMs
+        val expectedHandle = state.activeTargetHandle?.trim()?.removePrefix("@")?.lowercase()
+        val visibleHandle = NodeCalibrator.detectVisibleInstagramHandle(captured.snapshots, screenW, screenH)
+        if (expectedHandle != null &&
+          visibleHandle != null &&
+          visibleHandle != expectedHandle &&
+          !visibleHandle.contains(expectedHandle) &&
+          !expectedHandle.contains(visibleHandle) &&
+          elapsedInIg < 3_500L
+        ) {
+          AutomationCoordinator.updateTelemetry("Redirection vers @$expectedHandle en cours…")
+          return
+        }
+        if (elapsedInIg < 450L) {
+          AutomationCoordinator.updateTelemetry("Chargement du profil Instagram…")
+          return
+        }
+
+        val minFollowWait = maxOf(1_200L, perf.sameActionDebounceMs * 2L)
         if (now - lastFollowTapTimeMs < minFollowWait) return
         AutomationCoordinator.updatePhase(AutomationPhase.FOLLOWING_PROFILE)
         val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
@@ -1025,20 +1056,37 @@ class TaskPilotAccessibilityService :
           AutomationCoordinator.updateTelemetry("Attente ouverture du profil Instagram…")
           return
         }
-        // If Follow was NOT tapped by us during this task (profile already followed), confirm rapidly across 2 checks (>=250ms)
+        if (firstEnteredInstagramMs == 0L) {
+          firstEnteredInstagramMs = now
+        }
+        val elapsedInIg = now - firstEnteredInstagramMs
+
+        // If Follow was NOT tapped by us during this task, guard against stale previous IG profile screens
+        // or premature OCR matches before the target profile actually finishes loading.
         if (lastFollowTapTimeMs == 0L) {
           if (lastLinkTapTimeMs == 0L && pkg !in AutomationConfig.INSTAGRAM_PACKAGES && !isBrowserOnIg) {
             preFollowedConfirmStreak = 0
             AutomationCoordinator.updateTelemetry("Attente ouverture du lien Instagram…")
             return
           }
-          if (firstEnteredInstagramMs == 0L) {
-            firstEnteredInstagramMs = System.currentTimeMillis()
+          val expectedHandle = state.activeTargetHandle?.trim()?.removePrefix("@")?.lowercase()
+          val visibleHandle = NodeCalibrator.detectVisibleInstagramHandle(captured.snapshots, screenW, screenH)
+          if (expectedHandle != null &&
+            visibleHandle != null &&
+            visibleHandle != expectedHandle &&
+            !visibleHandle.contains(expectedHandle) &&
+            !expectedHandle.contains(visibleHandle) &&
+            elapsedInIg < 4_200L
+          ) {
+            preFollowedConfirmStreak = 0
+            AutomationCoordinator.updateTelemetry("Attente redirection vers @$expectedHandle…")
+            return
           }
           preFollowedConfirmStreak++
-          val elapsedInIg = System.currentTimeMillis() - firstEnteredInstagramMs
-          if (preFollowedConfirmStreak < 2 || elapsedInIg < 250L) {
-            AutomationCoordinator.updateTelemetry("Vérification du bouton « Suivre »…")
+          val elapsedSinceLink = if (lastLinkTapTimeMs > 0L) now - lastLinkTapTimeMs else elapsedInIg
+          if (preFollowedConfirmStreak < 3 || elapsedInIg < 2_400L || elapsedSinceLink < 3_200L) {
+            val remSec = ((maxOf(2_400L - elapsedInIg, 3_200L - elapsedSinceLink)).coerceAtLeast(0L) / 1000L) + 1L
+            AutomationCoordinator.updateTelemetry("Vérification du profil sur Instagram (${remSec}s)…")
             return
           }
         }
@@ -1049,9 +1097,25 @@ class TaskPilotAccessibilityService :
         AutomationCoordinator.setHasFollowedCurrentTask(true)
         AutomationCoordinator.updatePhase(AutomationPhase.VERIFYING_FOLLOWED)
         AutomationCoordinator.log(LogLevel.SUCCESS, "✓ Suivi confirmé (${finalDecision.matchedLabel})")
-        delay(perf.postVerifyFollowDelayMs)
-        val curAfterFollowDelay = AutomationCoordinator.state.value
-        if (!curAfterFollowDelay.isRunning || curAfterFollowDelay.isPaused) return
+
+        // Keep Instagram in foreground long enough after tapping Follow so the follow request completes cleanly
+        val minFollowDwell =
+          if (lastFollowTapTimeMs > 0L) {
+            val targetAt = lastFollowTapTimeMs + maxOf(1_350L, perf.postVerifyFollowDelayMs * 4L)
+            (targetAt - System.currentTimeMillis()).coerceAtLeast(perf.postVerifyFollowDelayMs)
+          } else {
+            perf.postVerifyFollowDelayMs
+          }
+        var dwellRemaining = minFollowDwell
+        while (dwellRemaining > 0L) {
+          lastTickHeartbeatMs = System.currentTimeMillis()
+          lastStageProgressMs = lastTickHeartbeatMs
+          val cur = AutomationCoordinator.state.value
+          if (!cur.isRunning || cur.isPaused) return
+          val step = minOf(250L, dwellRemaining)
+          delay(step)
+          dwellRemaining -= step
+        }
 
         // Close Event 4 (FOLLOW_PROFILE) definitively and open Event 5 (RETURN_TO_BROWSER)
         initialStageSynced = true
@@ -1078,6 +1142,7 @@ class TaskPilotAccessibilityService :
         val actuallyVisitedIg = hasEnteredInstagramForTask &&
           (lastLinkTapTimeMs > 0L || lastFollowTapTimeMs > 0L || state.hasFollowedCurrentTask)
         if (!state.hasFollowedCurrentTask || awaitingProfileLinkAfterStart || !actuallyVisitedIg) {
+          tooFastDetectedAtMs = 0L
           AutomationCoordinator.setHasFollowedCurrentTask(false)
           hasEnteredInstagramForTask = false
           preFollowedConfirmStreak = 0
@@ -1093,12 +1158,53 @@ class TaskPilotAccessibilityService :
         }
         waitingReasonCount = 0
         followReturnAttempts = 0
-        if (verifyTapRetries >= 4) {
-          AutomationCoordinator.log(LogLevel.WARNING, "⚠ Vérification bloquée — reprise de l'étape")
+
+        if (finalDecision.isTooFastRetry) {
+          if (tooFastRetryCount >= 3 || verifyTapRetries >= 6) {
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ « Revérifier » épuisé — réouverture du profil Instagram…")
+            AutomationCoordinator.setHasFollowedCurrentTask(false)
+            hasEnteredInstagramForTask = false
+            hasClickedVerifyForTask = false
+            lastFollowTapTimeMs = 0L
+            verifyTapRetries = 0
+            tooFastDetectedAtMs = 0L
+            tooFastRetryCount = 0
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            return
+          }
+          if (tooFastDetectedAtMs == 0L) {
+            tooFastDetectedAtMs = now
+            AutomationCoordinator.log(LogLevel.WARNING, "⚠ « Un peu trop vite » détecté — pause avant « Revérifier »")
+          }
+          val requiredWaitMs = 4_500L + (tooFastRetryCount * 1_500L)
+          val waitedMs = now - tooFastDetectedAtMs
+          if (waitedMs < requiredWaitMs) {
+            val remSec = ((requiredWaitMs - waitedMs) / 1000L) + 1L
+            AutomationCoordinator.updateTelemetry("« Un peu trop vite » — « Revérifier » dans ${remSec}s…")
+            return
+          }
+        } else {
+          tooFastDetectedAtMs = 0L
+          if (verifyTapRetries == 0 && lastLinkTapTimeMs > 0L) {
+            val elapsedSinceLink = now - lastLinkTapTimeMs
+            val minTotalBeforeVerifyMs = 5_800L
+            if (elapsedSinceLink < minTotalBeforeVerifyMs) {
+              val remSec = ((minTotalBeforeVerifyMs - elapsedSinceLink) / 1000L) + 1L
+              AutomationCoordinator.updateTelemetry("Attente anti « trop vite » (${remSec}s)…")
+              return
+            }
+          }
+        }
+
+        if (verifyTapRetries >= 6) {
+          AutomationCoordinator.log(LogLevel.WARNING, "⚠ Vérification bloquée — reprise du lien Instagram")
           AutomationCoordinator.setHasFollowedCurrentTask(false)
           hasEnteredInstagramForTask = false
           hasClickedVerifyForTask = false
+          lastFollowTapTimeMs = 0L
           verifyTapRetries = 0
+          tooFastDetectedAtMs = 0L
+          tooFastRetryCount = 0
           advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
           return
         }
@@ -1112,12 +1218,20 @@ class TaskPilotAccessibilityService :
         val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
         if (tapped) {
           verifyTapRetries++
+          if (finalDecision.isTooFastRetry) {
+            tooFastRetryCount++
+            tooFastDetectedAtMs = 0L
+          }
           hasClickedVerifyForTask = true
           CalibrationCache.recordVerify(finalDecision.tapX, finalDecision.tapY)
           lastDecisionKind = currentKind
           lastActionTimeMs = System.currentTimeMillis()
           refreshNextActionJitter(state.humanModeEnabled, perf)
-          AutomationCoordinator.log(LogLevel.INFO, "→ Clic « Vérifier mon abonnement »")
+          AutomationCoordinator.log(
+            LogLevel.INFO,
+            if (finalDecision.isTooFastRetry) "→ Clic « Revérifier » (#$tooFastRetryCount)"
+            else "→ Clic « Vérifier mon abonnement »",
+          )
         }
       }
 
@@ -1161,7 +1275,7 @@ class TaskPilotAccessibilityService :
           }
 
         var freshOcrDecision: ScreenDecision? = null
-        if (freshTreeDecision is ScreenDecision.WaitAndTapNextTask && freshCaptured != null) {
+        if (freshTreeDecision is ScreenDecision.WaitAndTapNextTask) {
           nextTapX = freshTreeDecision.tapX
           nextTapY = freshTreeDecision.tapY
           nextNode = freshTreeDecision.node
@@ -1830,7 +1944,7 @@ class TaskPilotAccessibilityService :
     var clickableTarget: AccessibilityNodeInfo? = rawNode ?: return false
     var hops = 0
     while (clickableTarget != null && !clickableTarget.isClickable && hops < 3) {
-      clickableTarget = runCatching { clickableTarget?.parent }.getOrNull()
+      clickableTarget = runCatching { clickableTarget.parent }.getOrNull()
       hops++
     }
     return runCatching {

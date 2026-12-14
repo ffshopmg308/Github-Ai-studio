@@ -60,6 +60,7 @@ sealed class ScreenDecision {
     val node: UiNodeSnapshot,
     val tapX: Int,
     val tapY: Int,
+    val isTooFastRetry: Boolean = false,
   ) : ScreenDecision()
 
   data class WaitAndTapNextTask(
@@ -357,12 +358,43 @@ object NodeCalibrator {
     return null
   }
 
+  fun isVerifyActionLabel(normalized: String): Boolean {
+    if (normalized.isEmpty()) return false
+    return normalized.contains("vérifier mon abonnement") ||
+      normalized.contains("verifier mon abonnement") ||
+      normalized == "revérifier" ||
+      normalized == "reverifier" ||
+      normalized.startsWith("revérifier ") ||
+      normalized.startsWith("reverifier ") ||
+      normalized.contains("verify again") ||
+      normalized.contains("vérifier de nouveau") ||
+      normalized.contains("verifier de nouveau")
+  }
+
+  fun hasTooFastWarningMarkers(nodes: List<UiNodeSnapshot>): Boolean {
+    return nodes.any {
+      val l = it.normalizedLabel()
+      l.contains("un peu trop vite") ||
+        l.contains("trop vite") ||
+        l.contains("veuillez patienter quelques secondes") ||
+        l.contains("puis vérifiez de nouveau") ||
+        l.contains("puis verifiez de nouveau") ||
+        l.contains("a little too fast") ||
+        l.contains("please wait a few seconds") ||
+        l == "revérifier" ||
+        l == "reverifier"
+    }
+  }
+
   fun hasPrSocialModalMarkers(nodes: List<UiNodeSnapshot>): Boolean {
     return nodes.any {
       val l = it.normalizedLabel()
       l.contains("confirmez votre abonnement") ||
         l.contains("vérifier mon abonnement") ||
         l.contains("verifier mon abonnement") ||
+        l == "revérifier" ||
+        l == "reverifier" ||
+        l.contains("un peu trop vite") ||
         l.contains("annuler la tâche") ||
         l.contains("annuler la tache") ||
         l.contains("garder la tâche") ||
@@ -587,16 +619,17 @@ object NodeCalibrator {
         }
         .minOfOrNull { it.bounds.top } ?: Int.MAX_VALUE
 
-    val statsBottom =
-      nodes
-        .filter {
-          val t = it.normalizedText()
-          t == "publications" ||
+    val statsRowNodes =
+      nodes.filter {
+        val t = it.normalizedText()
+        it.bounds.top in (screenHeight * 0.08f).toInt()..(screenHeight * 0.44f).toInt() &&
+          (t == "publications" ||
             t.endsWith("publications") ||
             t == "followers" ||
             t.endsWith("followers") ||
             t == "posts" ||
             t.endsWith(" posts") ||
+            t == "following" ||
             t.endsWith(" following") ||
             t == "suivi(e)s" ||
             t.endsWith("suivi(e)s") ||
@@ -605,12 +638,18 @@ object NodeCalibrator {
             t == "abonnes" ||
             t.endsWith("abonnes") ||
             t == "abonnements" ||
-            t.endsWith("abonnements")
-        }
-        .maxOfOrNull { it.bounds.bottom } ?: (screenHeight * 0.18f).toInt()
+            t.endsWith("abonnements"))
+      }
+
+    val statsBottom =
+      statsRowNodes.maxOfOrNull { it.bounds.bottom } ?: (screenHeight * 0.18f).toInt()
 
     val minFollowTop =
-      (statsBottom - (screenHeight * 0.015f).toInt()).coerceAtLeast((screenHeight * 0.15f).toInt())
+      if (statsRowNodes.isNotEmpty()) {
+        (statsBottom + (screenHeight * 0.004f).toInt()).coerceAtLeast((screenHeight * 0.17f).toInt())
+      } else {
+        (screenHeight * 0.17f).toInt()
+      }
     val preMsgMaxBottom = minOf((screenHeight * 0.74f).toInt(), suggestionsTop)
     val minBtnHeight = (screenHeight * 0.010f).toInt().coerceAtLeast(14)
 
@@ -657,6 +696,16 @@ object NodeCalibrator {
       return target
     }
 
+    fun overlapsStatsRow(node: UiNodeSnapshot): Boolean {
+      if (statsRowNodes.isEmpty()) return false
+      val rowTol = (screenHeight * 0.016f).toInt()
+      return statsRowNodes.any { stat ->
+        abs(node.bounds.centerY - stat.bounds.centerY) <= rowTol
+      } && messageRowNodes.none { msg ->
+        abs(node.bounds.centerY - msg.bounds.centerY) <= (screenHeight * 0.022f).toInt()
+      }
+    }
+
     // Step 5/6: Locate both Follow candidates and Followed candidates in header before deciding,
     // so an unclicked primary "Suivre" / "S'abonner" button is never skipped by a weak/non-button text match.
     val followCandidates =
@@ -674,10 +723,15 @@ object NodeCalibrator {
               d == "suivre" ||
               d == "follow" ||
               d == "s'abonner" ||
-              d == "s’abonner"
+              d == "s’abonner" ||
+              (d.startsWith("suivre ") && d.length <= 44 && !d.contains("avec") && !d.contains("par")) ||
+              (d.startsWith("follow ") && d.length <= 44 && !d.contains("followed by") && !d.contains("followers")) ||
+              (d.startsWith("s'abonner ") && d.length <= 48) ||
+              (d.startsWith("s’abonner ") && d.length <= 48)
           val minWidth = (screenWidth * 0.045f).toInt()
 
           isFollowText &&
+            !overlapsStatsRow(node) &&
             node.bounds.top >= minFollowTop &&
             node.bounds.bottom <= maxFollowBottom &&
             node.bounds.left < (screenWidth * 0.64f).toInt() &&
@@ -705,6 +759,7 @@ object NodeCalibrator {
           val matchesFollowed = isFollowedButtonLabel(t) || isFollowedButtonLabel(d)
           val minWidth = (screenWidth * 0.045f).toInt()
           matchesFollowed &&
+            !overlapsStatsRow(node) &&
             node.bounds.top >= minFollowTop &&
             node.bounds.bottom <= maxFollowBottom &&
             node.bounds.left < (screenWidth * 0.64f).toInt() &&
@@ -719,6 +774,19 @@ object NodeCalibrator {
           } else {
             container
           }
+        }
+        .filter { candidate ->
+          // Guard against stray non-button text ("Following" in stats or "Suivi" in bio) masquerading as Followed:
+          // accept only if aligned with Message row, clearly clickable button container, or substantial width below stats.
+          val alignedWithMsg =
+            messageRowNodes.any { msg ->
+              abs(candidate.bounds.centerY - msg.bounds.centerY) <= (screenHeight * 0.025f).toInt()
+            }
+          val isRealButton =
+            candidate.isClickable ||
+              candidate.className?.contains("Button", ignoreCase = true) == true ||
+              candidate.bounds.width >= (screenWidth * 0.14f).toInt()
+          alignedWithMsg || isRealButton || candidate.className == "ocr.Line"
         }
 
     val bestFollowed =
@@ -749,6 +817,38 @@ object NodeCalibrator {
     }
 
     return ScreenDecision.WaitingForScreen("Bouton « Suivre » du profil non encore visible…")
+  }
+
+  fun detectVisibleInstagramHandle(
+    nodes: List<UiNodeSnapshot>,
+    screenWidth: Int,
+    screenHeight: Int,
+  ): String? {
+    val handleRegex = Regex("""^[a-z0-9._]{2,30}$""")
+    val minY = (screenHeight * 0.03f).toInt()
+    val maxY = (screenHeight * 0.22f).toInt()
+    return nodes
+      .asSequence()
+      .filter {
+        it.isVisibleToUser &&
+          it.bounds.top in minY..maxY &&
+          it.bounds.left < (screenWidth * 0.72f).toInt()
+      }
+      .mapNotNull { node ->
+        val raw = normalize(node.text ?: node.contentDescription).removePrefix("@").trim()
+        when {
+          raw.contains("instagram.com/") -> {
+            raw.substringAfter("instagram.com/")
+              .substringBefore("?")
+              .substringBefore("/")
+              .trim()
+              .takeIf { handleRegex.matches(it) }
+          }
+          handleRegex.matches(raw) && raw !in setOf("instagram", "suivre", "follow", "abonnes", "abonnements", "publications") -> raw
+          else -> null
+        }
+      }
+      .firstOrNull()
   }
 
   private val trailingChevronRegex = Regex("""[\s]*[v⌄▾▼^>✓✔·•~]+$""")
@@ -908,16 +1008,17 @@ object NodeCalibrator {
     }
 
     // 2. Step 8 / Step 7 / Step 4 / Step 3 / Step 2 evaluation — strictly gated when expectedStage is set!
+    val tooFastDetected = hasTooFastWarningMarkers(nodes)
     val verifyButton =
       findPrimaryActionButton(nodes, screenWidth, screenHeight, requireEnabled = true) { label ->
-        label.contains("vérifier mon abonnement") || label.contains("verifier mon abonnement")
+        isVerifyActionLabel(label)
       }
     val disabledVerifyButton =
       findPrimaryActionButton(nodes, screenWidth, screenHeight, requireEnabled = false) { label ->
-        label.contains("vérifier mon abonnement") || label.contains("verifier mon abonnement")
+        isVerifyActionLabel(label)
       }
 
-    val isVerificationSubmitted = hasVerificationSubmittedMarkers(nodes)
+    val isVerificationSubmitted = !tooFastDetected && hasVerificationSubmittedMarkers(nodes)
     val hasExplicitStep3Markers =
       nodes.any {
         val l = it.normalizedLabel()
@@ -957,7 +1058,7 @@ object NodeCalibrator {
 
         TaskEventStage.VERIFY_SUBSCRIPTION -> {
           when {
-            (isVerificationSubmitted || (verifyButton == null && disabledVerifyButton == null)) && nextTaskButton != null ->
+            (isVerificationSubmitted || (!tooFastDetected && verifyButton == null && disabledVerifyButton == null)) && nextTaskButton != null ->
               ScreenDecision.WaitAndTapNextTask(
                 node = nextTaskButton,
                 tapX = nextTaskButton.bounds.centerX,
@@ -969,6 +1070,7 @@ object NodeCalibrator {
                 node = verifyButton,
                 tapX = verifyButton.bounds.centerX,
                 tapY = verifyButton.bounds.centerY,
+                isTooFastRetry = tooFastDetected || verifyButton.normalizedLabel().contains("revérifier") || verifyButton.normalizedLabel().contains("reverifier"),
               )
             disabledVerifyButton != null ->
               ScreenDecision.WaitingForScreen("« Vérifier » gris — vérification en cours…")
@@ -979,7 +1081,14 @@ object NodeCalibrator {
 
         TaskEventStage.POST_VERIFY_AND_NEXT -> {
           when {
-            nextTaskButton != null ->
+            tooFastDetected && verifyButton != null ->
+              ScreenDecision.TapVerifySubscription(
+                node = verifyButton,
+                tapX = verifyButton.bounds.centerX,
+                tapY = verifyButton.bounds.centerY,
+                isTooFastRetry = true,
+              )
+            nextTaskButton != null && !tooFastDetected ->
               ScreenDecision.WaitAndTapNextTask(
                 node = nextTaskButton,
                 tapX = nextTaskButton.bounds.centerX,
@@ -991,6 +1100,7 @@ object NodeCalibrator {
                 node = verifyButton,
                 tapX = verifyButton.bounds.centerX,
                 tapY = verifyButton.bounds.centerY,
+                isTooFastRetry = tooFastDetected || verifyButton.normalizedLabel().contains("revérifier") || verifyButton.normalizedLabel().contains("reverifier"),
               )
             disabledVerifyButton != null && !isVerificationSubmitted ->
               ScreenDecision.WaitingForScreen("« Vérifier » gris — vérification en cours…")
@@ -1134,6 +1244,7 @@ object NodeCalibrator {
           node = verifyButton,
           tapX = verifyButton.bounds.centerX,
           tapY = verifyButton.bounds.centerY,
+          isTooFastRetry = tooFastDetected || verifyButton.normalizedLabel().contains("revérifier") || verifyButton.normalizedLabel().contains("reverifier"),
         )
       }
       if (disabledVerifyButton != null) {
@@ -1262,6 +1373,8 @@ object NodeCalibrator {
             (label.contains("annuler") &&
               (label.contains("vérifier") ||
                 label.contains("verifier") ||
+                label.contains("revérifier") ||
+                label.contains("reverifier") ||
                 label.contains("commencer") ||
                 label.contains("garder")))
         (!requireEnabled || node.isEnabled) &&
@@ -1284,6 +1397,8 @@ object NodeCalibrator {
               (pLabel.contains("annuler") &&
                 (pLabel.contains("vérifier") ||
                   pLabel.contains("verifier") ||
+                  pLabel.contains("revérifier") ||
+                  pLabel.contains("reverifier") ||
                   pLabel.contains("commencer") ||
                   pLabel.contains("garder")))
           if (
@@ -1597,8 +1712,7 @@ object NodeCalibrator {
         .filter {
           val l = it.normalizedLabel()
           isStartActionLabel(l) ||
-            l.contains("vérifier mon abonnement") ||
-            l.contains("verifier mon abonnement") ||
+            isVerifyActionLabel(l) ||
             l.contains("annuler la tâche") ||
             l.contains("annuler la tache")
         }

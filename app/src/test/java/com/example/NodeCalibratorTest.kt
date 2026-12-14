@@ -1884,4 +1884,54 @@ class NodeCalibratorTest {
     assertTrue(decision is ScreenDecision.TapResumeActiveTask)
     assertEquals(4, (decision as ScreenDecision.TapResumeActiveTask).node.id)
   }
+
+  @Test
+  fun `detects Un peu trop vite with Reverifier button as TapVerifySubscription with isTooFastRetry`() {
+    val nodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "Abonnement sur Instagram", top = 510, bottom = 570, clickable = false),
+        node(3, text = "@grachev_77", top = 580, bottom = 630, clickable = false),
+        node(4, text = "www.instagram.com...", left = 80, top = 1120, right = 900, bottom = 1220),
+        node(5, text = "Un peu trop vite", top = 1520, bottom = 1580, clickable = false),
+        node(6, text = "Veuillez patienter quelques secondes, puis vérifiez de nouveau.", top = 1590, bottom = 1690, clickable = false),
+        node(7, text = "Revérifier", left = 45, top = 1830, right = 1035, bottom = 1970),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = true,
+        expectedStage = TaskEventStage.VERIFY_SUBSCRIPTION,
+      )
+
+    assertTrue(decision is ScreenDecision.TapVerifySubscription)
+    val verify = decision as ScreenDecision.TapVerifySubscription
+    assertEquals(7, verify.node.id)
+    assertTrue(verify.isTooFastRetry)
+  }
+
+  @Test
+  fun `stats row following label never causes false FollowVerified before Follow button`() {
+    val nodes =
+      listOf(
+        node(1, text = "12 posts", left = 300, top = 430, right = 480, bottom = 490, clickable = false),
+        node(2, text = "540 followers", left = 520, top = 430, right = 730, bottom = 490, clickable = false),
+        node(3, text = "following", left = 770, top = 465, right = 990, bottom = 505, clickable = false),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.INSTAGRAM_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.WaitingForScreen)
+  }
 }
