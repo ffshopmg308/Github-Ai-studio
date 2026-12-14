@@ -1,5 +1,16 @@
 # Historique des versions — PR BOT
 
+## v0.1.4-pre1 (Pré-release Autonome)
+- **Suppression définitive de la boucle infinie sur Instagram** :
+  - Correction de la détection des boutons bleus `#4A5DF9` / `#3897F0` (« S'abonner » / « Suivre ») qui se coupait sur le texte blanc centré, et tolérance aux comptes renommés entre PR Social et Instagram (1 réouverture max si ancien profil, puis clic immédiat sur « Suivre »).
+  - Exclusion stricte des indicateurs de barre d'état (`LTE`, `VoLTE`, opérateurs) et du compte personnel `COMPTE` (`@handle`) lors de l'extraction de la cible, plus correspondance des pseudos tronqués (`...`) sous l'en-tête.
+  - Prévention des faux positifs « Abonné » / « Demandé » dans la bio Instagram, des faux clics sur « Commencer » dans une bio sur navigateur, et du double-clic lors du lancement lent d'Instagram.
+- **Autonomie complète sans surveillance** :
+  - Protection anti-désabonnement (délai renforcé ≥ 3,2 s entre deux clics « Suivre » + annulation automatique de la modale « Se désabonner ? »).
+  - Fermeture automatique des pop-ups Instagram (cookies, notifications, « Continuer sur le web », « Plus tard ») et prise en charge complète des sélecteurs système OEM (« Ouvrir dans Instagram » / « Cette fois seulement »).
+  - Gestion des profils supprimés/indisponibles et des tâches bloquées via « Le lien ne fonctionne pas », récupération automatique si une autre appli ou le lanceur passe au premier plan, priorité stricte à la fenêtre active, et déplacement automatique du panneau OSD s'il recouvre un bouton.
+  - Maintien fiable du minuteur de pause 35 min sous Android Doze (horloge système + WakeLock maintenu).
+
 ## v0.1.3 (Stable)
 - Correctif critique sur le lien `www.instagram.com` et suppression de la vérification directe sans passage sur Instagram (plus de faux positifs « Suivi(e) » sur `pr.social/tasks`).
 - Ajout du support **Instagram Lite** avec retour par **navigation 3 boutons / Applications récentes (`▢`)** vers Brave ou Chrome selon le choix utilisateur (repli automatique vers le navigateur si Instagram Lite est absent).

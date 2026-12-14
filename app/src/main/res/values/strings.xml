@@ -1,0 +1,32 @@
+<resources>
+    <string name="app_name">PR BOT</string>
+    <string name="accessibility_service_label">PR BOT Automatisation</string>
+    <string name="accessibility_service_description">Permet à PR BOT de lire les boutons à l\'écran dans Chrome/Brave et Instagram et d\'effectuer des clics automatiques calibrés sur pr.social/tasks.</string>
+
+    <string name="hero_subtitle">Automatisation calibrée • Chrome &amp; Instagram</string>
+    <string name="status_accessibility_active">Accessibilité active</string>
+    <string name="status_accessibility_inactive">Accessibilité requise</string>
+    <string name="action_enable_accessibility">Activer l\'accessibilité</string>
+    <string name="action_start">Démarrer</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_resume">Reprendre</string>
+    <string name="action_stop">Arrêter</string>
+    <string name="action_reset_stats">Réinitialiser</string>
+    <string name="action_open_chrome">Tester Chrome</string>
+
+    <string name="metric_verified_label">Vérifiées</string>
+    <string name="metric_cycle_label">Boucle cycle</string>
+    <string name="metric_skipped_label">Places prises</string>
+    <string name="overlay_verified_format">Vérifiées : %1$d</string>
+    <string name="developed_by_credit">Développé par Joh Nah</string>
+
+    <string name="beta_badge_label">VERSION BÊTA</string>
+    <string name="beta_pill_short">BÊTA</string>
+    <string name="beta_disclaimer_title">Version Bêta — Avertissement</string>
+    <string name="beta_disclaimer_body">Vous êtes sur une version bêta de PR BOT. Des bugs, ralentissements ou erreurs d\'automatisation peuvent encore survenir pendant les tests.</string>
+    <string name="beta_disclaimer_note">Pour accéder au bot, confirmez que vous comprenez et acceptez ces conditions de version bêta.</string>
+    <string name="beta_accept_enter">Accepter et entrer</string>
+    <string name="beta_decline_exit">Refuser et sortir</string>
+    <string name="keepalive_channel_name">PR BOT — Service actif</string>
+    <string name="keepalive_channel_desc">Maintient PR BOT et le menu flottant OSD actifs pendant le passage entre navigateur et Instagram.</string>
+</resources>
