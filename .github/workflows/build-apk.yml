@@ -49,42 +49,70 @@ jobs:
             --stacktrace \
             -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
 
-      - name: Prepare Release APK
+      - name: Prepare uniquely named APK
         run: |
           test -f app/build/outputs/apk/release/app-release.apk
-          cp app/build/outputs/apk/release/app-release.apk 'corrigé.bot-pr.apk'
+          SEQUENCE=$((GITHUB_RUN_NUMBER - 53))
+          if [ "$SEQUENCE" -le 0 ]; then SEQUENCE=1; fi
+          if [ "$SEQUENCE" -le 4 ]; then LABEL="b$SEQUENCE"; else LABEL="b++"; fi
+          TAG="${LABEL}-build${GITHUB_RUN_NUMBER}"
+          APK_NAME="PR-BOT-${LABEL}-build${GITHUB_RUN_NUMBER}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$APK_NAME"
+          {
+            echo "BUILD_LABEL=$LABEL"
+            echo "RELEASE_TAG=$TAG"
+            echo "APK_NAME=$APK_NAME"
+          } >> "$GITHUB_ENV"
 
-      - name: Upload APK Artifact (corrige-bot-pr)
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: corrigé.bot-pr
-          path: corrigé.bot-pr.apk
+          name: PR-BOT-${{ github.run_number }}-${{ github.sha }}
+          path: PR-BOT-*.apk
+          if-no-files-found: error
+          retention-days: 90
 
-      - name: Publish corrected pre-release
+      - name: Generate detailed release notes
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="corrige-bot-pr"
-          APK_NAME="corrigé.bot-pr.apk"
-          TITLE="PR BOT — corrigé.bot-pr"
-          NOTES_FILE=".github/RELEASE_NOTES_${TAG}.md"
-          if [ ! -f "$NOTES_FILE" ]; then
-            printf "%s\n" "PR BOT — correction du moteur de détection des fenêtres et des clics." "Minimum Android : 7.1 (API 25)." "Cette préversion utilise une clé de signature temporaire ; une désinstallation préalable peut être nécessaire pour remplacer une ancienne version." > /tmp/release_notes_corrige.md
-            NOTES_FILE="/tmp/release_notes_corrige.md"
-          fi
+          {
+            echo "## PR BOT — ${BUILD_LABEL} (Build #${GITHUB_RUN_NUMBER})"
+            echo
+            echo "- **Build GitHub Actions :** #${GITHUB_RUN_NUMBER}"
+            echo "- **Commit :** \`${GITHUB_SHA}\`"
+            echo "- **Branche :** \`${GITHUB_REF_NAME}\`"
+            echo "- **Date UTC :** $(date -u '+%Y-%m-%d %H:%M:%S')"
+            echo "- **APK :** \`${APK_NAME}\`"
+            echo
+            echo "### Modifications incluses"
+            echo
+            PREVIOUS_TAG="$(gh release list --limit 20 --json tagName,isPrerelease --jq '[.[] | select(.isPrerelease == true) | .tagName][0] // empty')"
+            if [ -n "$PREVIOUS_TAG" ] && git rev-parse "refs/tags/$PREVIOUS_TAG" >/dev/null 2>&1; then
+              git log --no-merges --pretty=format:'- %s (%h)%n' "refs/tags/$PREVIOUS_TAG..${GITHUB_SHA}" || true
+            else
+              git log -n 20 --no-merges --pretty=format:'- %s (%h)%n' "${GITHUB_SHA}" || true
+            fi
+            echo
+            echo
+            echo "### Vérifications"
+            echo "- Compilation Android Release : **réussie** (cette note n'est publiée qu'après la réussite de la compilation)."
+            echo "- Publication APK : **réussie** si l'asset est visible dans cette release."
+            echo "- Reconnaissance/clics en conditions réelles sur Android : **à confirmer sur appareil** ; la réussite CI ne vaut pas validation fonctionnelle."
+            echo
+            echo "### Points importants"
+            echo "- Chaque build possède un tag et une release distincts ; les anciennes APK ne sont pas écrasées."
+            echo "- Cette préversion utilise actuellement une clé de signature temporaire générée à chaque build. Une désinstallation de l'ancienne version peut donc être nécessaire avant installation."
+            echo "- Les versions b1, b2, b3, b4 puis b++ restent des préversions jusqu'à validation de stabilité."
+          } > RELEASE_NOTES.md
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK_NAME" --clobber
-            gh release edit "$TAG" \
-              --title "$TITLE" \
-              --notes-file "$NOTES_FILE" \
-              --prerelease \
-              --latest=false
-          else
-            gh release create "$TAG" "$APK_NAME" \
-              --target "${{ github.sha }}" \
-              --title "$TITLE" \
-              --notes-file "$NOTES_FILE" \
-              --prerelease \
-              --latest=false
-          fi
+      - name: Publish a new pre-release for every APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$RELEASE_TAG" "$APK_NAME" \
+            --target "${GITHUB_SHA}" \
+            --title "PR BOT — ${BUILD_LABEL} (Build #${GITHUB_RUN_NUMBER})" \
+            --notes-file RELEASE_NOTES.md \
+            --prerelease \
+            --latest=false
