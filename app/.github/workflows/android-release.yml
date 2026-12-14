@@ -37,21 +37,21 @@ jobs:
       uses: dev-drprasad/delete-tag-and-release@v1.0.1
       with:
         delete_release: true
-        tag_name: "v0.1.3-beta"
+        tag_name: "v0.1.3b-test"
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
     - name: Create Fresh Beta Release with APK
       uses: softprops/action-gh-release@v1
       with:
-        tag_name: "v0.1.3-beta"
+        tag_name: "v0.1.3b-test"
         files: dist/PR-BOT-v0.1.3b-buf-fix-test.apk
         prerelease: true
-        name: "PR BOT v0.1.3 (Bêta - APK Officiel)"
+        name: "PR BOT v0.1.3b (Bêta Test - APK Renommé)"
         body: |
-          ### 🤖 PR BOT v0.1.3 - Version Bêta Officielle
+          ### 🤖 PR BOT v0.1.3b - Version Bêta Test (Correctifs & Stabilité)
           
-          L'application Android compilée et prête à être téléchargée est attachée ci-dessous sous le nom : `PR-BOT-v0.1.3b-buf-fix-test.apk`.
+          L'application Android compilée et prête à être téléchargée est attachée ci-dessous sous le nom exact : `PR-BOT-v0.1.3b-buf-fix-test.apk`.
           
           #### 🛠️ Nouveautés et Correctifs :
           - **Sécurité et Précision des Tâches** : Verrouillage strict de la détection et des clics (priorité absolue au bouton « Continuer » sur le bandeau « Tâche en cours », élimination de tout clic erroné ou hors contexte).
