@@ -4,7 +4,7 @@
 - Correctif critique sur le lien `www.instagram.com` et suppression de la vérification directe sans passage sur Instagram (plus de faux positifs « Suivi(e) » sur `pr.social/tasks`).
 - Ajout du support **Instagram Lite** avec retour par **navigation 3 boutons / Applications récentes (`▢`)** vers Brave ou Chrome selon le choix utilisateur (repli automatique vers le navigateur si Instagram Lite est absent).
 - Le compteur de boucle (`1/50`) compte désormais uniquement les tâches vérifiées (les « Places prises » ne comptent plus dans le cycle).
-- Adaptation automatique selon la version Android (**Mode Complet 11+** vs **Mode Compatibilité 8–10** avec arbre d'accessibilité approfondi) et dimensions d'écran réelles proportionnelles sur tout téléphone.
+- Adaptation automatique selon la version Android (**Mode Complet 11+** vs **Mode Compatibilité 7.1–10** avec arbre d'accessibilité approfondi) et dimensions d'écran réelles proportionnelles sur tout téléphone.
 - Protection renforcée contre les faux clics (bios, modales déjà ouvertes, clavier, zone du HUD).
 - Ajout d'un onglet **Tutoriels** complet directement dans l'application.
 

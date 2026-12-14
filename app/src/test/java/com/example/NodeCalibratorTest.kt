@@ -1855,4 +1855,33 @@ class NodeCalibratorTest {
     com.example.automation.CalibrationCache.ensureScreenSize(1600, 2560)
     assertEquals(null, com.example.automation.CalibrationCache.startButton)
   }
+
+  @Test
+  fun `supports Android 7_1 API 25 compatibility mode and 720x1280 layout`() {
+    assertTrue(AutomationConfig.isAndroid71OrHigher(25))
+    assertTrue(!AutomationConfig.isOcrSupportedOnDevice(25))
+    assertTrue(!AutomationConfig.isOverlayPermissionSupported(25))
+    val summary = AutomationConfig.androidCompatibilitySummary(25, "7.1")
+    assertTrue(summary.contains("7.1–10"))
+
+    val smallW = 720
+    val smallH = 1280
+    val nodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.android.chrome:id/url_bar", left = 40, top = 70, right = 680, bottom = 130),
+        node(2, text = "Tâche en cours", left = 110, top = 260, right = 380, bottom = 300, clickable = false),
+        node(3, text = "Abonnement sur Instagram · @nougat71", left = 110, top = 305, right = 490, bottom = 340, clickable = false),
+        node(4, text = "Continuer", left = 500, top = 265, right = 680, bottom = 335),
+      )
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.CHROME_PACKAGE,
+        nodes = nodes,
+        screenWidth = smallW,
+        screenHeight = smallH,
+        hasFollowedCurrentTask = false,
+      )
+    assertTrue(decision is ScreenDecision.TapResumeActiveTask)
+    assertEquals(4, (decision as ScreenDecision.TapResumeActiveTask).node.id)
+  }
 }

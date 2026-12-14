@@ -131,10 +131,13 @@ class FloatingCounterOverlay(
 
     if (!hasLoggedOverlayError && lastError != null) {
       hasLoggedOverlayError = true
-      AutomationCoordinator.log(
-        LogLevel.WARNING,
-        "OSD flottant bloqué : autorisez « Superposer aux autres applis » (${lastError.javaClass.simpleName}).",
-      )
+      val message =
+        if (AutomationConfig.isOverlayPermissionSupported()) {
+          "OSD flottant bloqué : autorisez « Superposer aux autres applis » (${lastError.javaClass.simpleName})."
+        } else {
+          "OSD flottant indisponible via Accessibilité (${lastError.javaClass.simpleName})."
+        }
+      AutomationCoordinator.log(LogLevel.WARNING, message)
     }
   }
 

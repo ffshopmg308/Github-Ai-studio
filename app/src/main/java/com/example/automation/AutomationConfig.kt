@@ -34,6 +34,9 @@ object AutomationConfig {
   const val STEP_POLL_INTERVAL_MS = 450L // Fast tree poll; OCR internally throttles to >= 700ms
   const val TAP_GESTURE_DURATION_MS = 50L
 
+  fun isAndroid71OrHigher(sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
+    sdkInt >= Build.VERSION_CODES.N_MR1
+
   fun isOcrSupportedOnDevice(sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
     sdkInt >= Build.VERSION_CODES.R
 
@@ -44,7 +47,7 @@ object AutomationConfig {
     return if (isOcrSupportedOnDevice(sdkInt)) {
       "Android $release (API $sdkInt) • Mode Complet (Arbre + OCR + Couleur)"
     } else {
-      "Android $release (API $sdkInt) • Mode Compatibilité (Arbre avancé)"
+      "Android $release (API $sdkInt) • Mode Compatibilité 7.1–10 (Arbre avancé)"
     }
   }
 

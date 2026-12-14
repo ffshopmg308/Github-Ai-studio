@@ -101,6 +101,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun openOverlaySettings(context: Context) {
+    if (!AutomationConfig.isOverlayPermissionSupported()) return
     val targeted =
       Intent(
         Settings.ACTION_MANAGE_OVERLAY_PERMISSION,

@@ -70,15 +70,17 @@ fun TutorialsTabContent(
         TutorialSectionCard(
           icon = Icons.Rounded.PhoneAndroid,
           accent = ElectricOrange,
-          title = "1. Installation & Permissions (Android 8 à 16)",
+          title = "1. Installation & Permissions (Android 7.1 à 16)",
           steps =
             listOf(
               "1) Installez l'APK PR BOT et autorisez l'installation depuis cette source si demandé.",
               "2) Sur Android 13 à 16 : si Accessibilité est grisé (Paramètre restreint), ouvrez Paramètres du téléphone → Applications → PR BOT → menu ⋮ (en haut à droite) → Autoriser les paramètres restreints.",
-              "3) Activez « PR BOT Automatisation » dans Accessibilité pour autoriser les clics et retours automatiques.",
-              "4) Autorisez « Superposer aux autres applis » pour afficher le menu flottant OSD par-dessus Brave, Chrome et Instagram.",
+              "3) Activez « PR BOT Automatisation » dans Accessibilité pour autoriser les clics, le menu flottant et les retours automatiques.",
+              "4) Sur Android 8 à 16, autorisez « Superposer aux autres applis » pour le menu flottant OSD (automatique via Accessibilité sur Android 7.1).",
             ),
           actionButtons = {
+            val showOverlayBtn =
+              com.example.automation.AutomationConfig.isOverlayPermissionSupported(state.androidSdkInt)
             Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -96,18 +98,20 @@ fun TutorialsTabContent(
                 Spacer(Modifier.width(6.dp))
                 Text("Accessibilité", maxLines = 1)
               }
-              FilledTonalButton(
-                onClick = onOpenOverlaySettings,
-                colors =
-                  ButtonDefaults.filledTonalButtonColors(
-                    containerColor = SlateSurfaceElevated,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                  ),
-                modifier = Modifier.weight(1f).height(48.dp).testTag("tutorial_overlay_btn"),
-              ) {
-                Icon(Icons.Rounded.Layers, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Superposition", maxLines = 1)
+              if (showOverlayBtn) {
+                FilledTonalButton(
+                  onClick = onOpenOverlaySettings,
+                  colors =
+                    ButtonDefaults.filledTonalButtonColors(
+                      containerColor = SlateSurfaceElevated,
+                      contentColor = MaterialTheme.colorScheme.onSurface,
+                    ),
+                  modifier = Modifier.weight(1f).height(48.dp).testTag("tutorial_overlay_btn"),
+                ) {
+                  Icon(Icons.Rounded.Layers, contentDescription = null, modifier = Modifier.size(16.dp))
+                  Spacer(Modifier.width(6.dp))
+                  Text("Superposition", maxLines = 1)
+                }
               }
             }
           },
@@ -166,7 +170,7 @@ fun TutorialsTabContent(
           steps =
             listOf(
               "• Android 11 à 16 (détecté : ${if (state.isOcrSupportedOnDevice) "oui, votre appareil" else "non"}) : Mode Complet avec OCR ML Kit, détection de couleur orange/bleu et arbre d'accessibilité.",
-              "• Android 8 à 10 : Mode Compatibilité avec lecture approfondie de l'arbre d'accessibilité. Utilisez Instagram Lite + 3 boutons pour une stabilité optimale.",
+              "• Android 7.1 à 10 : Mode Compatibilité avec lecture approfondie de l'arbre d'accessibilité et menu flottant automatique. Utilisez Instagram Lite + 3 boutons pour une stabilité optimale.",
               "• Menu flottant OSD : glissez-le où vous voulez, pliez (−/+), mettez en pause (▶/⏸), arrêtez (■) ou fermez-le avec (✕) sans couper le bot.",
               "• Sécurité compte : le Mode anti-détection humain ajoute de légères variations, et toute alerte « Réessayer plus tard » met le bot en pause immédiatement.",
             ),

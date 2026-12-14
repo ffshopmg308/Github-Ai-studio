@@ -274,7 +274,7 @@ fun DeviceCompatibilityBannerCard(state: AutomationState) {
           border = BorderStroke(1.dp, accentColor.copy(alpha = 0.4f)),
         ) {
           Text(
-            text = if (isFullMode) "Mode Complet 11+" else "Compatibilité 8–10",
+            text = if (isFullMode) "Mode Complet 11+" else "Compatibilité 7.1–10",
             style = MaterialTheme.typography.labelSmall,
             color = accentColor,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -286,7 +286,7 @@ fun DeviceCompatibilityBannerCard(state: AutomationState) {
           if (isFullMode) {
             "Arbre d'accessibilité + OCR ML Kit + détection couleur actifs sur cet appareil."
           } else {
-            "OCR indisponible avant Android 11 : mode Arbre avancé activé. Installez Instagram Lite pour une fiabilité maximale sur Android 8–10."
+            "OCR indisponible avant Android 11 : mode Arbre avancé activé (menu flottant automatique sans permission extra sur Android 7.1). Installez Instagram Lite pour une fiabilité maximale sur Android 7.1–10."
           },
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
