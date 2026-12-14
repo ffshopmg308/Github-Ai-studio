@@ -82,6 +82,9 @@ class TaskPilotAccessibilityService :
   private var selectScrollSwipeCount = 0
   private var tooFastDetectedAtMs = 0L
   private var tooFastRetryCount = 0
+  private var instagramProfileReadyAtMs = 0L
+  private var followTapAttempts = 0
+  private var followLinkReopenCount = 0
   private var lastTickHeartbeatMs = 0L
   private var lastStageProgressMs = 0L
   private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
@@ -291,6 +294,9 @@ class TaskPilotAccessibilityService :
     selectScrollSwipeCount = 0
     tooFastDetectedAtMs = 0L
     tooFastRetryCount = 0
+    instagramProfileReadyAtMs = 0L
+    followTapAttempts = 0
+    followLinkReopenCount = 0
     currentEventStage = TaskEventStage.SELECT_TASK
     lastStageProgressMs = System.currentTimeMillis()
   }
@@ -1017,33 +1023,86 @@ class TaskPilotAccessibilityService :
         val elapsedInIg = now - firstEnteredInstagramMs
         val expectedHandle = state.activeTargetHandle?.trim()?.removePrefix("@")?.lowercase()
         val visibleHandle = NodeCalibrator.detectVisibleInstagramHandle(captured.snapshots, screenW, screenH)
+        val expectedHandleVisible =
+          expectedHandle == null ||
+            NodeCalibrator.containsExpectedInstagramHandle(captured.snapshots, expectedHandle, screenH)
+
         if (expectedHandle != null &&
           visibleHandle != null &&
           visibleHandle != expectedHandle &&
           !visibleHandle.contains(expectedHandle) &&
-          !expectedHandle.contains(visibleHandle) &&
-          elapsedInIg < 3_500L
+          !expectedHandle.contains(visibleHandle)
         ) {
+          instagramProfileReadyAtMs = 0L
+          if (elapsedInIg >= 8_000L && followLinkReopenCount < 1) {
+            followLinkReopenCount++
+            hasEnteredInstagramForTask = false
+            firstEnteredInstagramMs = 0L
+            lastFollowTapTimeMs = 0L
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Ancien profil encore affiché — réouverture du lien…")
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            bringBrowserToFront(state.preferredBrowserPackage)
+            return
+          }
           AutomationCoordinator.updateTelemetry("Redirection vers @$expectedHandle en cours…")
           return
         }
-        if (elapsedInIg < 450L) {
+
+        val hasProfileStructure =
+          finalDecision.node.className == "color.InstagramFollow" ||
+            NodeCalibrator.hasInstagramProfileStructure(captured.snapshots, screenH) ||
+            expectedHandleVisible ||
+            isBrowserOnIg
+
+        if (!hasProfileStructure && elapsedInIg < 3_500L) {
+          instagramProfileReadyAtMs = 0L
           AutomationCoordinator.updateTelemetry("Chargement du profil Instagram…")
           return
         }
 
-        val minFollowWait = maxOf(1_200L, perf.sameActionDebounceMs * 2L)
-        if (now - lastFollowTapTimeMs < minFollowWait) return
+        if (expectedHandle != null && !expectedHandleVisible && elapsedInIg < 1_800L) {
+          AutomationCoordinator.updateTelemetry("Attente affichage de @$expectedHandle…")
+          return
+        }
+
+        if (instagramProfileReadyAtMs == 0L) {
+          instagramProfileReadyAtMs = now
+        }
+        val settleSinceReady = now - instagramProfileReadyAtMs
+        if (settleSinceReady < 480L) {
+          AutomationCoordinator.updateTelemetry("Stabilisation du profil Instagram…")
+          return
+        }
+
+        if (followTapAttempts >= 4) {
+          AutomationCoordinator.log(LogLevel.WARNING, "⚠ « Suivre » sans réaction — réouverture du profil…")
+          followTapAttempts = 0
+          hasEnteredInstagramForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          lastFollowTapTimeMs = 0L
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          return
+        }
+
+        val minFollowWait = maxOf(1_400L, perf.sameActionDebounceMs * 2L)
+        if (lastFollowTapTimeMs > 0L && now - lastFollowTapTimeMs < minFollowWait) return
         AutomationCoordinator.updatePhase(AutomationPhase.FOLLOWING_PROFILE)
         val tapped = executeActionClick(finalDecision.node, finalDecision.tapX, finalDecision.tapY)
         if (tapped) {
+          followTapAttempts++
           CalibrationCache.recordFollow(finalDecision.tapX, finalDecision.tapY)
           lastFollowTapTimeMs = System.currentTimeMillis()
           lastFollowTapY = finalDecision.tapY
           lastDecisionKind = currentKind
           lastActionTimeMs = lastFollowTapTimeMs
           refreshNextActionJitter(state.humanModeEnabled, perf)
-          AutomationCoordinator.log(LogLevel.INFO, "→ Clic sur « Suivre »")
+          AutomationCoordinator.log(
+            LogLevel.INFO,
+            if (followTapAttempts > 1) "→ Nouvel essai sur « Suivre » (#$followTapAttempts)"
+            else "→ Clic sur « Suivre »",
+          )
         }
       }
 
@@ -1060,32 +1119,48 @@ class TaskPilotAccessibilityService :
           firstEnteredInstagramMs = now
         }
         val elapsedInIg = now - firstEnteredInstagramMs
+        val expectedHandle = state.activeTargetHandle?.trim()?.removePrefix("@")?.lowercase()
+        val visibleHandle = NodeCalibrator.detectVisibleInstagramHandle(captured.snapshots, screenW, screenH)
+        val expectedHandleVisible =
+          expectedHandle == null ||
+            NodeCalibrator.containsExpectedInstagramHandle(captured.snapshots, expectedHandle, screenH)
+
+        if (expectedHandle != null &&
+          visibleHandle != null &&
+          visibleHandle != expectedHandle &&
+          !visibleHandle.contains(expectedHandle) &&
+          !expectedHandle.contains(visibleHandle)
+        ) {
+          preFollowedConfirmStreak = 0
+          if (elapsedInIg >= 8_000L && followLinkReopenCount < 1) {
+            followLinkReopenCount++
+            hasEnteredInstagramForTask = false
+            firstEnteredInstagramMs = 0L
+            instagramProfileReadyAtMs = 0L
+            lastFollowTapTimeMs = 0L
+            AutomationCoordinator.log(LogLevel.WARNING, "↻ Profil Instagram incorrect — réouverture du lien…")
+            advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+            bringBrowserToFront(state.preferredBrowserPackage)
+            return
+          }
+          AutomationCoordinator.updateTelemetry("Attente redirection vers @$expectedHandle…")
+          return
+        }
 
         // If Follow was NOT tapped by us during this task, guard against stale previous IG profile screens
-        // or premature OCR matches before the target profile actually finishes loading.
+        // or premature matches before the target profile actually finishes loading.
         if (lastFollowTapTimeMs == 0L) {
           if (lastLinkTapTimeMs == 0L && pkg !in AutomationConfig.INSTAGRAM_PACKAGES && !isBrowserOnIg) {
             preFollowedConfirmStreak = 0
             AutomationCoordinator.updateTelemetry("Attente ouverture du lien Instagram…")
             return
           }
-          val expectedHandle = state.activeTargetHandle?.trim()?.removePrefix("@")?.lowercase()
-          val visibleHandle = NodeCalibrator.detectVisibleInstagramHandle(captured.snapshots, screenW, screenH)
-          if (expectedHandle != null &&
-            visibleHandle != null &&
-            visibleHandle != expectedHandle &&
-            !visibleHandle.contains(expectedHandle) &&
-            !expectedHandle.contains(visibleHandle) &&
-            elapsedInIg < 4_200L
-          ) {
-            preFollowedConfirmStreak = 0
-            AutomationCoordinator.updateTelemetry("Attente redirection vers @$expectedHandle…")
-            return
-          }
           preFollowedConfirmStreak++
           val elapsedSinceLink = if (lastLinkTapTimeMs > 0L) now - lastLinkTapTimeMs else elapsedInIg
-          if (preFollowedConfirmStreak < 3 || elapsedInIg < 2_400L || elapsedSinceLink < 3_200L) {
-            val remSec = ((maxOf(2_400L - elapsedInIg, 3_200L - elapsedSinceLink)).coerceAtLeast(0L) / 1000L) + 1L
+          val minIgWait = if (expectedHandle != null && !expectedHandleVisible) 4_200L else 2_400L
+          val minStreak = if (expectedHandle != null && !expectedHandleVisible) 4 else 3
+          if (preFollowedConfirmStreak < minStreak || elapsedInIg < minIgWait || elapsedSinceLink < 3_400L) {
+            val remSec = ((maxOf(minIgWait - elapsedInIg, 3_400L - elapsedSinceLink)).coerceAtLeast(0L) / 1000L) + 1L
             AutomationCoordinator.updateTelemetry("Vérification du profil sur Instagram (${remSec}s)…")
             return
           }
@@ -1101,7 +1176,7 @@ class TaskPilotAccessibilityService :
         // Keep Instagram in foreground long enough after tapping Follow so the follow request completes cleanly
         val minFollowDwell =
           if (lastFollowTapTimeMs > 0L) {
-            val targetAt = lastFollowTapTimeMs + maxOf(1_350L, perf.postVerifyFollowDelayMs * 4L)
+            val targetAt = lastFollowTapTimeMs + maxOf(1_500L, perf.postVerifyFollowDelayMs * 4L)
             (targetAt - System.currentTimeMillis()).coerceAtLeast(perf.postVerifyFollowDelayMs)
           } else {
             perf.postVerifyFollowDelayMs
@@ -1500,6 +1575,22 @@ class TaskPilotAccessibilityService :
           AutomationCoordinator.log(LogLevel.INFO, "↻ Actualisation automatique de pr.social/tasks…")
           launchBrowserToTasksUrl()
           nextTaskSettlingUntilMs = now + 1_200L
+        } else if (
+          currentEventStage == TaskEventStage.FOLLOW_PROFILE &&
+            lastFollowTapTimeMs == 0L &&
+            stallElapsedMs >= 11_000L &&
+            followLinkReopenCount < 1
+        ) {
+          followLinkReopenCount++
+          lastStageProgressMs = now
+          waitingReasonCount = 0
+          hasEnteredInstagramForTask = false
+          firstEnteredInstagramMs = 0L
+          instagramProfileReadyAtMs = 0L
+          AutomationCoordinator.log(LogLevel.WARNING, "↻ Profil Instagram non chargé après 11s — réouverture du lien…")
+          advanceEventStage(TaskEventStage.OPEN_PROFILE_LINK)
+          bringBrowserToFront(state.preferredBrowserPackage)
+          nextTaskSettlingUntilMs = now + 700L
         } else if (
           currentEventStage != TaskEventStage.SELECT_TASK &&
             stallElapsedMs >= 28_000L &&

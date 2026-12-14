@@ -1934,4 +1934,52 @@ class NodeCalibratorTest {
 
     assertTrue(decision is ScreenDecision.WaitingForScreen)
   }
+
+  @Test
+  fun `detects profile structure, expected handle, and prevents OCR truncated suivi(e) stats false FollowVerified`() {
+    val loadingNodes =
+      listOf(
+        node(1, text = "Accueil", left = 40, top = 2100, right = 240, bottom = 2200),
+        node(2, text = "Explorer", left = 280, top = 2100, right = 480, bottom = 2200),
+      )
+    assertTrue(!NodeCalibrator.hasInstagramProfileStructure(loadingNodes, h))
+    assertEquals(null, NodeCalibrator.detectVisibleInstagramHandle(loadingNodes, w, h))
+
+    val profileNodes =
+      listOf(
+        node(1, text = "@grachev_77", left = 140, top = 160, right = 480, bottom = 220, clickable = false),
+        node(2, text = "15 publications", left = 320, top = 460, right = 540, bottom = 505, clickable = false),
+        node(3, text = "420 abonnés", left = 560, top = 460, right = 740, bottom = 505, clickable = false),
+        UiNodeSnapshot(
+          id = 4,
+          parentId = null,
+          viewIdResourceName = null,
+          className = "ocr.Line",
+          text = "suivi(e)",
+          contentDescription = null,
+          bounds = NodeBounds(780, 465, 960, 505),
+          isClickable = true,
+          isVisibleToUser = true,
+          isEnabled = true,
+          depth = 1,
+        ),
+        node(5, text = "Suivre", left = 45, top = 640, right = 490, bottom = 730),
+        node(6, text = "Envoyer un message", left = 510, top = 640, right = 950, bottom = 730),
+      )
+    assertTrue(NodeCalibrator.hasInstagramProfileStructure(profileNodes, h))
+    assertTrue(NodeCalibrator.containsExpectedInstagramHandle(profileNodes, "@grachev_77", h))
+    assertEquals("grachev_77", NodeCalibrator.detectVisibleInstagramHandle(profileNodes, w, h))
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.INSTAGRAM_PACKAGE,
+        nodes = profileNodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+    assertTrue(decision is ScreenDecision.TapFollowButton)
+    assertEquals(5, (decision as ScreenDecision.TapFollowButton).node.id)
+  }
 }
+

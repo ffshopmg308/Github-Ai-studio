@@ -619,7 +619,7 @@ object NodeCalibrator {
         }
         .minOfOrNull { it.bounds.top } ?: Int.MAX_VALUE
 
-    val statsRowNodes =
+    val primaryStatsNodes =
       nodes.filter {
         val t = it.normalizedText()
         it.bounds.top in (screenHeight * 0.08f).toInt()..(screenHeight * 0.44f).toInt() &&
@@ -639,6 +639,27 @@ object NodeCalibrator {
             t.endsWith("abonnes") ||
             t == "abonnements" ||
             t.endsWith("abonnements"))
+      }
+
+    // Include OCR-truncated stats labels like "suivi(e)" or "abonné" ONLY if horizontally aligned with real stats columns.
+    val statsRowNodes =
+      if (primaryStatsNodes.isEmpty()) {
+        emptyList()
+      } else {
+        val statRowTol = (screenHeight * 0.028f).toInt()
+        nodes.filter { node ->
+          if (node in primaryStatsNodes) return@filter true
+          val t = node.normalizedText()
+          val truncatedStat =
+            t == "suivi(e)" ||
+              t == "suivi (e)" ||
+              t == "abonné" ||
+              t == "abonne" ||
+              t == "abonné(e)" ||
+              t == "abonne(e)"
+          truncatedStat &&
+            primaryStatsNodes.any { stat -> abs(node.bounds.centerY - stat.bounds.centerY) <= statRowTol }
+        }
       }
 
     val statsBottom =
@@ -698,7 +719,7 @@ object NodeCalibrator {
 
     fun overlapsStatsRow(node: UiNodeSnapshot): Boolean {
       if (statsRowNodes.isEmpty()) return false
-      val rowTol = (screenHeight * 0.016f).toInt()
+      val rowTol = (screenHeight * 0.018f).toInt()
       return statsRowNodes.any { stat ->
         abs(node.bounds.centerY - stat.bounds.centerY) <= rowTol
       } && messageRowNodes.none { msg ->
@@ -751,6 +772,7 @@ object NodeCalibrator {
     val bestFollow =
       followCandidates.maxByOrNull { scoreProfileHeaderButton(it, messageRowNodes, screenWidth, screenHeight) }
 
+    val hasProfileLayout = statsRowNodes.isNotEmpty() || messageRowNodes.isNotEmpty()
     val followedCandidates =
       nodes
         .filter { node ->
@@ -777,16 +799,22 @@ object NodeCalibrator {
         }
         .filter { candidate ->
           // Guard against stray non-button text ("Following" in stats or "Suivi" in bio) masquerading as Followed:
-          // accept only if aligned with Message row, clearly clickable button container, or substantial width below stats.
+          // for OCR lines, require real profile layout + alignment with Message row or clear gap below statsBottom.
           val alignedWithMsg =
             messageRowNodes.any { msg ->
               abs(candidate.bounds.centerY - msg.bounds.centerY) <= (screenHeight * 0.025f).toInt()
             }
-          val isRealButton =
-            candidate.isClickable ||
-              candidate.className?.contains("Button", ignoreCase = true) == true ||
-              candidate.bounds.width >= (screenWidth * 0.14f).toInt()
-          alignedWithMsg || isRealButton || candidate.className == "ocr.Line"
+          if (candidate.className == "ocr.Line") {
+            hasProfileLayout &&
+              (alignedWithMsg ||
+                (statsRowNodes.isNotEmpty() && candidate.bounds.top >= statsBottom + (screenHeight * 0.022f).toInt()))
+          } else {
+            val isRealButton =
+              candidate.isClickable ||
+                candidate.className?.contains("Button", ignoreCase = true) == true ||
+                candidate.bounds.width >= (screenWidth * 0.14f).toInt()
+            alignedWithMsg || isRealButton
+          }
         }
 
     val bestFollowed =
@@ -819,6 +847,88 @@ object NodeCalibrator {
     return ScreenDecision.WaitingForScreen("Bouton « Suivre » du profil non encore visible…")
   }
 
+  fun hasInstagramProfileStructure(
+    nodes: List<UiNodeSnapshot>,
+    screenHeight: Int,
+  ): Boolean {
+    return nodes.any { node ->
+      if (!node.isVisibleToUser) return@any false
+      val l = node.normalizedLabel()
+      val inUpperProfile = node.bounds.top in (screenHeight * 0.08f).toInt()..(screenHeight * 0.65f).toInt()
+      if (!inUpperProfile) return@any false
+      l == "publications" ||
+        l.endsWith("publications") ||
+        l == "posts" ||
+        l.endsWith(" posts") ||
+        l == "followers" ||
+        l.endsWith("followers") ||
+        l == "suivi(e)s" ||
+        l.endsWith("suivi(e)s") ||
+        l == "abonnés" ||
+        l.endsWith("abonnés") ||
+        l == "abonnes" ||
+        l.endsWith("abonnes") ||
+        l == "abonnements" ||
+        l.endsWith("abonnements") ||
+        l.endsWith(" following") ||
+        l == "envoyer un message" ||
+        l == "contacter"
+    }
+  }
+
+  fun containsExpectedInstagramHandle(
+    nodes: List<UiNodeSnapshot>,
+    expectedHandle: String?,
+    screenHeight: Int,
+  ): Boolean {
+    val cleanExpected = expectedHandle?.trim()?.removePrefix("@")?.lowercase()?.takeIf { it.length >= 2 } ?: return false
+    return nodes.any { node ->
+      if (!node.isVisibleToUser || node.bounds.top > (screenHeight * 0.55f).toInt()) return@any false
+      val norm = node.normalizedLabel()
+      norm == cleanExpected ||
+        norm == "@$cleanExpected" ||
+        norm.contains("instagram.com/$cleanExpected") ||
+        norm.contains("@$cleanExpected") ||
+        norm.split(' ', '\n', ',', '·').any { token -> token.removePrefix("@") == cleanExpected }
+    }
+  }
+
+  private val nonHandleUiTokens =
+    setOf(
+      "instagram",
+      "accueil",
+      "home",
+      "explorer",
+      "explore",
+      "reels",
+      "messages",
+      "message",
+      "notifications",
+      "rechercher",
+      "search",
+      "profil",
+      "profile",
+      "suivre",
+      "follow",
+      "abonnes",
+      "abonnés",
+      "abonnement",
+      "abonnements",
+      "publications",
+      "posts",
+      "followers",
+      "following",
+      "contacter",
+      "partager",
+      "options",
+      "suggestions",
+      "voir",
+      "tout",
+      "plus",
+      "charger",
+      "chargement",
+    )
+
   fun detectVisibleInstagramHandle(
     nodes: List<UiNodeSnapshot>,
     screenWidth: Int,
@@ -826,7 +936,7 @@ object NodeCalibrator {
   ): String? {
     val handleRegex = Regex("""^[a-z0-9._]{2,30}$""")
     val minY = (screenHeight * 0.03f).toInt()
-    val maxY = (screenHeight * 0.22f).toInt()
+    val maxY = (screenHeight * 0.36f).toInt()
     return nodes
       .asSequence()
       .filter {
@@ -842,9 +952,9 @@ object NodeCalibrator {
               .substringBefore("?")
               .substringBefore("/")
               .trim()
-              .takeIf { handleRegex.matches(it) }
+              .takeIf { handleRegex.matches(it) && it !in nonHandleUiTokens }
           }
-          handleRegex.matches(raw) && raw !in setOf("instagram", "suivre", "follow", "abonnes", "abonnements", "publications") -> raw
+          handleRegex.matches(raw) && raw !in nonHandleUiTokens && raw.any { it.isLetter() } -> raw
           else -> null
         }
       }
