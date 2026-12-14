@@ -1028,6 +1028,7 @@ class TaskPilotAccessibilityService :
             NodeCalibrator.containsExpectedInstagramHandle(captured.snapshots, expectedHandle, screenH)
 
         if (expectedHandle != null &&
+          !expectedHandleVisible &&
           visibleHandle != null &&
           visibleHandle != expectedHandle &&
           !visibleHandle.contains(expectedHandle) &&
@@ -1054,13 +1055,13 @@ class TaskPilotAccessibilityService :
             expectedHandleVisible ||
             isBrowserOnIg
 
-        if (!hasProfileStructure && elapsedInIg < 3_500L) {
+        if (!hasProfileStructure && elapsedInIg < 5_500L) {
           instagramProfileReadyAtMs = 0L
           AutomationCoordinator.updateTelemetry("Chargement du profil Instagram…")
           return
         }
 
-        if (expectedHandle != null && !expectedHandleVisible && elapsedInIg < 1_800L) {
+        if (expectedHandle != null && !expectedHandleVisible && elapsedInIg < 3_200L) {
           AutomationCoordinator.updateTelemetry("Attente affichage de @$expectedHandle…")
           return
         }
@@ -1126,6 +1127,7 @@ class TaskPilotAccessibilityService :
             NodeCalibrator.containsExpectedInstagramHandle(captured.snapshots, expectedHandle, screenH)
 
         if (expectedHandle != null &&
+          !expectedHandleVisible &&
           visibleHandle != null &&
           visibleHandle != expectedHandle &&
           !visibleHandle.contains(expectedHandle) &&
@@ -1155,12 +1157,21 @@ class TaskPilotAccessibilityService :
             AutomationCoordinator.updateTelemetry("Attente ouverture du lien Instagram…")
             return
           }
+          val hasProfileLoaded =
+            NodeCalibrator.hasInstagramProfileStructure(captured.snapshots, screenH) ||
+              expectedHandleVisible ||
+              isBrowserOnIg
+          if (!hasProfileLoaded && elapsedInIg < 6_000L) {
+            preFollowedConfirmStreak = 0
+            AutomationCoordinator.updateTelemetry("Chargement du profil Instagram…")
+            return
+          }
           preFollowedConfirmStreak++
           val elapsedSinceLink = if (lastLinkTapTimeMs > 0L) now - lastLinkTapTimeMs else elapsedInIg
-          val minIgWait = if (expectedHandle != null && !expectedHandleVisible) 4_200L else 2_400L
-          val minStreak = if (expectedHandle != null && !expectedHandleVisible) 4 else 3
-          if (preFollowedConfirmStreak < minStreak || elapsedInIg < minIgWait || elapsedSinceLink < 3_400L) {
-            val remSec = ((maxOf(minIgWait - elapsedInIg, 3_400L - elapsedSinceLink)).coerceAtLeast(0L) / 1000L) + 1L
+          val minIgWait = if (expectedHandle != null && !expectedHandleVisible) 5_000L else 3_200L
+          val minStreak = if (expectedHandle != null && !expectedHandleVisible) 5 else 4
+          if (preFollowedConfirmStreak < minStreak || elapsedInIg < minIgWait || elapsedSinceLink < 3_800L) {
+            val remSec = ((maxOf(minIgWait - elapsedInIg, 3_800L - elapsedSinceLink)).coerceAtLeast(0L) / 1000L) + 1L
             AutomationCoordinator.updateTelemetry("Vérification du profil sur Instagram (${remSec}s)…")
             return
           }

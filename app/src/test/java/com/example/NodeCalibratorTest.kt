@@ -1981,5 +1981,53 @@ class NodeCalibratorTest {
     assertTrue(decision is ScreenDecision.TapFollowButton)
     assertEquals(5, (decision as ScreenDecision.TapFollowButton).node.id)
   }
+
+  @Test
+  fun `ignores Retour icon, excludes user COMPTE handle, handles 1 abonne stat, and opens Leave Brave prompt`() {
+    val igWithBackButton =
+      listOf(
+        node(1, text = null, desc = "Retour", left = 20, top = 110, right = 130, bottom = 210),
+        node(2, text = "grachev_77", left = 160, top = 130, right = 520, bottom = 195, clickable = false),
+        node(3, text = "1 publication", left = 320, top = 460, right = 520, bottom = 505, clickable = false),
+        node(4, text = "1 abonné", left = 560, top = 460, right = 730, bottom = 505, clickable = false),
+        node(5, text = "1 abonnement", left = 770, top = 460, right = 970, bottom = 505, clickable = false),
+      )
+    assertEquals("grachev_77", NodeCalibrator.detectVisibleInstagramHandle(igWithBackButton, w, h))
+    val igDecision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.INSTAGRAM_PACKAGE,
+        nodes = igWithBackButton,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+    assertTrue(igDecision is ScreenDecision.WaitingForScreen)
+
+    val prSocialModalWithCompte =
+      listOf(
+        node(1, text = "En cours @grachev_77", left = 330, top = 670, right = 680, bottom = 730, clickable = false),
+        node(2, text = "COMPTE", left = 360, top = 840, right = 540, bottom = 885, clickable = false),
+        node(3, text = "@joh_nah_308", left = 360, top = 920, right = 680, bottom = 975, clickable = false),
+      )
+    assertEquals("@grachev_77", NodeCalibrator.extractTargetHandle(prSocialModalWithCompte, h))
+
+    val promptOverModalNodes =
+      listOf(
+        node(1, text = "Confirmez votre abonnement", top = 1300, bottom = 1360, clickable = false),
+        node(2, text = "Vérifier mon abonnement", top = 1850, bottom = 1980),
+        node(3, text = "Quitter Brave pour ouvrir dans Instagram ?", top = 1050, bottom = 1140, clickable = false),
+        node(4, text = "Ouvrir", left = 540, top = 1240, right = 920, bottom = 1320),
+      )
+    val promptDecision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = promptOverModalNodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+    assertTrue(promptDecision is ScreenDecision.TapOpenInInstagramPrompt)
+  }
 }
+
 

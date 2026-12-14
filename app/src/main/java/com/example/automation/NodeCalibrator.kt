@@ -619,12 +619,14 @@ object NodeCalibrator {
         }
         .minOfOrNull { it.bounds.top } ?: Int.MAX_VALUE
 
+    val singularStatWithCountRegex = Regex("""^\d[\d\s.,]*\s*(?:publication|post|abonné|abonne|abonnement|suivi)\b""")
     val primaryStatsNodes =
       nodes.filter {
         val t = it.normalizedText()
         it.bounds.top in (screenHeight * 0.08f).toInt()..(screenHeight * 0.44f).toInt() &&
           (t == "publications" ||
             t.endsWith("publications") ||
+            t == "publication" ||
             t == "followers" ||
             t.endsWith("followers") ||
             t == "posts" ||
@@ -633,30 +635,39 @@ object NodeCalibrator {
             t.endsWith(" following") ||
             t == "suivi(e)s" ||
             t.endsWith("suivi(e)s") ||
+            t == "suivis" ||
+            t.endsWith(" suivi(e)s") ||
+            t.endsWith(" suivis") ||
             t == "abonnés" ||
             t.endsWith("abonnés") ||
             t == "abonnes" ||
             t.endsWith("abonnes") ||
             t == "abonnements" ||
-            t.endsWith("abonnements"))
+            t.endsWith("abonnements") ||
+            t == "abonnement" ||
+            singularStatWithCountRegex.containsMatchIn(t))
       }
 
-    // Include OCR-truncated stats labels like "suivi(e)" or "abonné" ONLY if horizontally aligned with real stats columns.
+    // Include OCR-truncated or singular stats labels like "suivi(e)" or "abonné" ONLY if horizontally aligned with real stats columns.
     val statsRowNodes =
       if (primaryStatsNodes.isEmpty()) {
         emptyList()
       } else {
-        val statRowTol = (screenHeight * 0.028f).toInt()
+        val statRowTol = (screenHeight * 0.030f).toInt()
         nodes.filter { node ->
           if (node in primaryStatsNodes) return@filter true
           val t = node.normalizedText()
           val truncatedStat =
             t == "suivi(e)" ||
               t == "suivi (e)" ||
+              t == "suivi" ||
               t == "abonné" ||
               t == "abonne" ||
               t == "abonné(e)" ||
-              t == "abonne(e)"
+              t == "abonne(e)" ||
+              t == "abonnement" ||
+              t == "publication" ||
+              t == "post"
           truncatedStat &&
             primaryStatsNodes.any { stat -> abs(node.bounds.centerY - stat.bounds.centerY) <= statRowTol }
         }
@@ -734,21 +745,29 @@ object NodeCalibrator {
         .filter { node ->
           val t = node.normalizedText()
           val d = node.normalizedDesc()
+          val tClean = t.replace(trailingChevronRegex, "").trim()
+          val dClean = d.replace(trailingChevronRegex, "").trim()
           val isFollowText =
-            t == "suivre" ||
-              t == "follow" ||
-              t == "s'abonner" ||
-              t == "s’abonner" ||
-              t == "suivre en retour" ||
-              t == "follow back" ||
-              d == "suivre" ||
-              d == "follow" ||
-              d == "s'abonner" ||
-              d == "s’abonner" ||
-              (d.startsWith("suivre ") && d.length <= 44 && !d.contains("avec") && !d.contains("par")) ||
-              (d.startsWith("follow ") && d.length <= 44 && !d.contains("followed by") && !d.contains("followers")) ||
-              (d.startsWith("s'abonner ") && d.length <= 48) ||
-              (d.startsWith("s’abonner ") && d.length <= 48)
+            tClean == "suivre" ||
+              tClean == "follow" ||
+              tClean == "s'abonner" ||
+              tClean == "s’abonner" ||
+              tClean == "suivre en retour" ||
+              tClean == "s'abonner en retour" ||
+              tClean == "s’abonner en retour" ||
+              tClean == "follow back" ||
+              dClean == "suivre" ||
+              dClean == "follow" ||
+              dClean == "s'abonner" ||
+              dClean == "s’abonner" ||
+              dClean == "suivre en retour" ||
+              dClean == "s'abonner en retour" ||
+              dClean == "s’abonner en retour" ||
+              dClean == "follow back" ||
+              (d.startsWith("suivre ") && d.length <= 80 && !d.contains("avec") && !d.contains("par")) ||
+              (d.startsWith("follow ") && d.length <= 80 && !d.contains("followed by") && !d.contains("followers")) ||
+              (d.startsWith("s'abonner ") && d.length <= 80) ||
+              (d.startsWith("s’abonner ") && d.length <= 80)
           val minWidth = (screenWidth * 0.045f).toInt()
 
           isFollowText &&
@@ -804,16 +823,16 @@ object NodeCalibrator {
             messageRowNodes.any { msg ->
               abs(candidate.bounds.centerY - msg.bounds.centerY) <= (screenHeight * 0.025f).toInt()
             }
+          val clearBelowStats =
+            statsRowNodes.isNotEmpty() &&
+              candidate.bounds.top >= statsBottom + (screenHeight * 0.022f).toInt()
           if (candidate.className == "ocr.Line") {
-            hasProfileLayout &&
-              (alignedWithMsg ||
-                (statsRowNodes.isNotEmpty() && candidate.bounds.top >= statsBottom + (screenHeight * 0.022f).toInt()))
+            hasProfileLayout && (alignedWithMsg || clearBelowStats)
           } else {
-            val isRealButton =
+            val isExplicitButton =
               candidate.isClickable ||
-                candidate.className?.contains("Button", ignoreCase = true) == true ||
-                candidate.bounds.width >= (screenWidth * 0.14f).toInt()
-            alignedWithMsg || isRealButton
+                candidate.className?.contains("Button", ignoreCase = true) == true
+            alignedWithMsg || (isExplicitButton && (hasProfileLayout || candidate.bounds.width >= (screenWidth * 0.22f).toInt()))
           }
         }
 
@@ -904,23 +923,64 @@ object NodeCalibrator {
       "messages",
       "message",
       "notifications",
+      "notification",
       "rechercher",
       "search",
       "profil",
       "profile",
       "suivre",
       "follow",
+      "s'abonner",
+      "suivi",
+      "suivie",
+      "suivis",
+      "abonne",
+      "abonné",
       "abonnes",
       "abonnés",
       "abonnement",
       "abonnements",
       "publications",
+      "publication",
       "posts",
+      "post",
       "followers",
       "following",
       "contacter",
       "partager",
       "options",
+      "menu",
+      "retour",
+      "back",
+      "fermer",
+      "close",
+      "modifier",
+      "annuler",
+      "suivant",
+      "precedent",
+      "précédent",
+      "envoyer",
+      "appeler",
+      "email",
+      "itineraire",
+      "itinéraire",
+      "reserver",
+      "réserver",
+      "boutique",
+      "shop",
+      "story",
+      "stories",
+      "note",
+      "notes",
+      "live",
+      "direct",
+      "activite",
+      "activité",
+      "verifie",
+      "vérifié",
+      "verified",
+      "officiel",
+      "official",
       "suggestions",
       "voir",
       "tout",
@@ -937,26 +997,47 @@ object NodeCalibrator {
     val handleRegex = Regex("""^[a-z0-9._]{2,30}$""")
     val minY = (screenHeight * 0.03f).toInt()
     val maxY = (screenHeight * 0.36f).toInt()
+    val explicitHandle =
+      nodes
+        .asSequence()
+        .filter {
+          it.isVisibleToUser &&
+            it.bounds.top in minY..maxY &&
+            it.bounds.left < (screenWidth * 0.72f).toInt()
+        }
+        .mapNotNull { node ->
+          val raw = normalize(node.text ?: node.contentDescription)
+          when {
+            raw.contains("instagram.com/") -> {
+              raw.substringAfter("instagram.com/")
+                .substringBefore("?")
+                .substringBefore("/")
+                .removePrefix("@")
+                .trim()
+                .takeIf { handleRegex.matches(it) && it !in nonHandleUiTokens && it.any { c -> c.isLetter() } }
+            }
+            raw.startsWith("@") -> {
+              raw.removePrefix("@").trim()
+                .takeIf { handleRegex.matches(it) && it !in nonHandleUiTokens && it.any { c -> c.isLetter() } }
+            }
+            else -> null
+          }
+        }
+        .firstOrNull()
+    if (explicitHandle != null) return explicitHandle
+
+    val topHeaderMaxY = (screenHeight * 0.15f).toInt()
     return nodes
       .asSequence()
       .filter {
         it.isVisibleToUser &&
-          it.bounds.top in minY..maxY &&
+          !it.text.isNullOrBlank() &&
+          it.bounds.top in minY..topHeaderMaxY &&
           it.bounds.left < (screenWidth * 0.72f).toInt()
       }
       .mapNotNull { node ->
-        val raw = normalize(node.text ?: node.contentDescription).removePrefix("@").trim()
-        when {
-          raw.contains("instagram.com/") -> {
-            raw.substringAfter("instagram.com/")
-              .substringBefore("?")
-              .substringBefore("/")
-              .trim()
-              .takeIf { handleRegex.matches(it) && it !in nonHandleUiTokens }
-          }
-          handleRegex.matches(raw) && raw !in nonHandleUiTokens && raw.any { it.isLetter() } -> raw
-          else -> null
-        }
+        val raw = normalize(node.text).removePrefix("@").trim()
+        raw.takeIf { handleRegex.matches(it) && it !in nonHandleUiTokens && it.any { c -> c.isLetter() } }
       }
       .firstOrNull()
   }
@@ -1772,17 +1853,62 @@ object NodeCalibrator {
       .minByOrNull { it.bounds.top }
   }
 
-  private fun extractTargetHandle(nodes: List<UiNodeSnapshot>, screenHeight: Int): String? {
-    return nodes
-      .firstOrNull { node ->
-        val t = node.text?.trim().orEmpty()
-        t.startsWith("@") &&
-          t.length in 3..40 &&
-          !t.contains(" ") &&
-          node.bounds.top in (screenHeight * 0.22f).toInt()..(screenHeight * 0.58f).toInt()
+  private val inlineAtHandleRegex = Regex("""(?:^|\s)(@[a-zA-Z0-9._]{2,35})(?:\s|$)""")
+
+  fun extractTargetHandle(nodes: List<UiNodeSnapshot>, screenHeight: Int): String? {
+    val compteLabelNodes =
+      nodes.filter { node ->
+        val l = node.normalizedLabel()
+        (l == "compte" || l == "account" || l.startsWith("compte ")) &&
+          node.bounds.top in (screenHeight * 0.20f).toInt()..(screenHeight * 0.60f).toInt()
       }
-      ?.text
-      ?.trim()
+
+    fun isUnderCompteColumn(node: UiNodeSnapshot): Boolean {
+      if (compteLabelNodes.isEmpty()) return false
+      return compteLabelNodes.any { compte ->
+        node.bounds.top >= compte.bounds.top &&
+          node.bounds.top <= compte.bounds.bottom + (screenHeight * 0.09f).toInt() &&
+          abs(node.bounds.centerX - compte.bounds.centerX) <= 220
+      }
+    }
+
+    val minY = (screenHeight * 0.22f).toInt()
+    val maxY = (screenHeight * 0.58f).toInt()
+
+    val directHandle =
+      nodes
+        .asSequence()
+        .filter { it.bounds.top in minY..maxY && !isUnderCompteColumn(it) }
+        .mapNotNull { node ->
+          val raw = node.text?.trim() ?: return@mapNotNull null
+          when {
+            raw.startsWith("@") && raw.length in 3..40 && !raw.contains(" ") -> raw
+            raw.contains("@") -> inlineAtHandleRegex.find(raw)?.groupValues?.getOrNull(1)
+            else -> null
+          }
+        }
+        .firstOrNull()
+    if (directHandle != null) return directHandle
+
+    return nodes
+      .asSequence()
+      .filter { it.bounds.top in minY..maxY }
+      .mapNotNull { node ->
+        val raw = normalize(node.text ?: node.contentDescription)
+        if (!raw.contains("instagram.com/")) return@mapNotNull null
+        val slug =
+          raw.substringAfter("instagram.com/")
+            .substringBefore("?")
+            .substringBefore("/")
+            .removePrefix("@")
+            .trim()
+        if (slug.length >= 2 && !slug.contains("...") && !slug.contains("…") && slug !in nonHandleUiTokens) {
+          "@$slug"
+        } else {
+          null
+        }
+      }
+      .firstOrNull()
   }
 
   private val rewardRegex = Regex("""(?:\$\s*([0-9]+(?:[.,][0-9]{1,5})?)|([0-9]+(?:[.,][0-9]{1,5})?)\s*\$)""")
@@ -1916,7 +2042,18 @@ object NodeCalibrator {
     val isBrowser = packageName in AutomationConfig.SUPPORTED_BROWSER_PACKAGES
     if (!isResolver && !isBrowser) return null
 
-    if (hasPrSocialModalMarkers(nodes)) return null
+    val hasExplicitLeaveBrowserDialog =
+      nodes.any {
+        val l = it.normalizedLabel()
+        l.contains("quitter brave") ||
+          l.contains("quitter chrome") ||
+          l.contains("quitter le navigateur") ||
+          l.contains("leave brave") ||
+          l.contains("leave chrome") ||
+          l.contains("application externe") ||
+          l.contains("external app")
+      }
+    if (!isResolver && !hasExplicitLeaveBrowserDialog && hasPrSocialModalMarkers(nodes)) return null
 
     // If user chose Instagram Lite in the resolver dialog ("Ouvrir avec")
     if (isResolver && preferInstagramLite) {

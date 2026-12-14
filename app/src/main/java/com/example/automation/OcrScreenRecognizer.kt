@@ -367,7 +367,7 @@ class OcrScreenRecognizer {
     if (endY - startY < (h * 0.022f).toInt()) return null
 
     val leftXs = intArrayOf((w * 0.07f).toInt(), (w * 0.12f).toInt(), (w * 0.18f).toInt())
-    val midRightXs = intArrayOf((w * 0.34f).toInt(), (w * 0.40f).toInt())
+    val midRightXs = intArrayOf((w * 0.24f).toInt(), (w * 0.29f).toInt(), (w * 0.34f).toInt(), (w * 0.40f).toInt())
     val farRightXs = intArrayOf((w * 0.68f).toInt(), (w * 0.76f).toInt(), (w * 0.84f).toInt())
 
     var bandStart = -1
@@ -463,7 +463,7 @@ class OcrScreenRecognizer {
     val r = Color.red(pixel)
     val g = Color.green(pixel)
     val b = Color.blue(pixel)
-    return r <= 145 && g in 45..190 && b >= 155 && (b - r) >= 45 && (b - g) >= 15
+    return r <= 155 && g in 35..200 && b >= 145 && (b - r) >= 40 && (b - g) >= 10
   }
 
   private fun decideFromOcrAndColor(
@@ -514,13 +514,42 @@ class OcrScreenRecognizer {
           (l == "contacter" || l == "envoyer un message" || l == "message") &&
             abs(it.bounds.centerY - textDecision.tapY) <= (screenHeight * 0.032f).toInt()
         }
-      if (alignedWithMsg || hasBluePillAroundPoint(bitmap, textDecision.tapX, textDecision.tapY)) {
+      val exactFollowWord =
+        NodeCalibrator.normalize(textDecision.node.text).let { txt ->
+          txt == "suivre" ||
+            txt == "follow" ||
+            txt == "s'abonner" ||
+            txt == "s’abonner" ||
+            txt == "suivre en retour" ||
+            txt == "s'abonner en retour" ||
+            txt == "s’abonner en retour" ||
+            txt == "follow back"
+        }
+      val hasStatsAbove =
+        ocrNodes.any { node ->
+          val t = NodeCalibrator.normalize(node.text)
+          node.bounds.bottom < textDecision.tapY &&
+            (t == "publications" ||
+              t.endsWith("publications") ||
+              t == "followers" ||
+              t.endsWith("followers") ||
+              t == "abonnés" ||
+              t.endsWith("abonnés") ||
+              t == "suivi(e)s" ||
+              t.endsWith("suivi(e)s") ||
+              t == "abonnements" ||
+              t.endsWith("abonnements"))
+        }
+      if (alignedWithMsg ||
+        hasBluePillAroundPoint(bitmap, textDecision.tapX, textDecision.tapY) ||
+        (exactFollowWord && (hasStatsAbove || packageName in AutomationConfig.INSTAGRAM_PACKAGES))
+      ) {
         if (CalibrationCache.followButton?.let { abs(it.second - textDecision.tapY) <= (screenHeight * 0.032f).toInt() } == true) {
           CalibrationCache.recordCacheHit()
         }
         return textDecision to null
       }
-      // If textDecision was plain text inside a bio without blue pill or message button alignment, don't misclick!
+      // If textDecision was plain text inside a bio without blue pill, stats structure, or message button alignment, don't misclick!
     }
 
     if ((textDecision is ScreenDecision.TapOpenInInstagramPrompt &&
@@ -636,17 +665,7 @@ class OcrScreenRecognizer {
         else -> Unit
       }
 
-      val targetHandle =
-        ocrNodes
-          .firstOrNull {
-            val t = it.text?.trim().orEmpty()
-            t.startsWith("@") &&
-              t.length in 3..40 &&
-              !t.contains(" ") &&
-              it.bounds.top in (screenHeight * 0.22f).toInt()..(screenHeight * 0.58f).toInt()
-          }
-          ?.text
-          ?.trim()
+      val targetHandle = NodeCalibrator.extractTargetHandle(ocrNodes, screenHeight)
 
       val synthButton =
         UiNodeSnapshot(
@@ -856,12 +875,14 @@ class OcrScreenRecognizer {
           }
           .minOfOrNull { it.bounds.top } ?: (screenHeight * 0.74f).toInt()
 
+      val singularStatWithCountRegex = Regex("""^\d[\d\s.,]*\s*(?:publication|post|abonné|abonne|abonnement|suivi)\b""")
       val statsNodes =
         ocrNodes.filter {
           val t = NodeCalibrator.normalize(it.text)
           it.bounds.top in (screenHeight * 0.08f).toInt()..(screenHeight * 0.44f).toInt() &&
             (t == "publications" ||
               t.endsWith("publications") ||
+              t == "publication" ||
               t == "posts" ||
               t.endsWith(" posts") ||
               t == "followers" ||
@@ -870,12 +891,16 @@ class OcrScreenRecognizer {
               t.endsWith(" following") ||
               t == "suivi(e)s" ||
               t.endsWith("suivi(e)s") ||
+              t == "suivis" ||
+              t.endsWith(" suivis") ||
               t == "abonnés" ||
               t.endsWith("abonnés") ||
               t == "abonnes" ||
               t.endsWith("abonnes") ||
               t == "abonnements" ||
-              t.endsWith("abonnements"))
+              t.endsWith("abonnements") ||
+              t == "abonnement" ||
+              singularStatWithCountRegex.containsMatchIn(t))
         }
 
       val hasRealStats = statsNodes.isNotEmpty()
@@ -958,9 +983,9 @@ class OcrScreenRecognizer {
         return ScreenDecision.TapFollowButton(synthFollow, safeTapX, tapY, confidence = 290) to orangeBand?.centerY
       }
 
-      // 3b. Only when NO blue Follow button exists AND profile structure is loaded, verify explicit Followed text.
-      // Never rely on dark-gray pixels alone (Dark Mode cards/placeholders match gray pixel thresholds and skip Follow!).
-      if (hasProfileStructureLoaded) {
+      // 3b. Only when NO blue Follow button AND NO TapFollowButton exist, AND profile structure is loaded, verify explicit Followed text.
+      // Never rely on dark-gray pixels alone or stray bio text when msgNode is absent.
+      if (hasProfileStructureLoaded && textDecision !is ScreenDecision.TapFollowButton) {
         if (msgNode != null) {
           val leftLabel =
             ocrNodes.firstOrNull {
@@ -971,16 +996,8 @@ class OcrScreenRecognizer {
           if (leftLabel != null) {
             return ScreenDecision.FollowVerified(leftLabel.text ?: "Abonné") to orangeBand?.centerY
           }
-        } else {
-          val wideFollowedLabel =
-            ocrNodes.firstOrNull {
-              it.bounds.top in minFollowY..maxFollowY &&
-                it.bounds.left < (screenWidth * 0.64f).toInt() &&
-                NodeCalibrator.isFollowedButtonLabel(NodeCalibrator.normalize(it.text))
-            }
-          if (wideFollowedLabel != null) {
-            return ScreenDecision.FollowVerified(wideFollowedLabel.text ?: "Abonné") to orangeBand?.centerY
-          }
+        } else if (textDecision is ScreenDecision.FollowVerified) {
+          return textDecision to orangeBand?.centerY
         }
       }
 
