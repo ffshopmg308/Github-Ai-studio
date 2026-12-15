@@ -31,6 +31,11 @@ class OcrScreenRecognizer {
     }.getOrNull()
   }
 
+  private val screenshotExecutor =
+    java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+      Thread(runnable, "prbot-screenshot").apply { isDaemon = true }
+    }
+
   suspend fun captureAndAnalyze(
     service: AccessibilityService,
     packageName: String,
@@ -49,10 +54,11 @@ class OcrScreenRecognizer {
     pixelScanStridePx: Int = 3,
     ignoreOverlayRect: Rect? = null,
     expectedStage: TaskEventStage? = null,
+    onScreenshotError: ((Int) -> Unit)? = null,
   ): OcrAnalysisResult? {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
 
-    val bitmap = captureSoftwareBitmap(service) ?: return null
+    val bitmap = captureSoftwareBitmap(service, onScreenshotError) ?: return null
     return try {
       val actualW = bitmap.width.coerceAtLeast(screenWidth)
       val actualH = bitmap.height.coerceAtLeast(screenHeight)
@@ -156,13 +162,16 @@ class OcrScreenRecognizer {
   }
 
   @RequiresApi(Build.VERSION_CODES.R)
-  private suspend fun captureSoftwareBitmap(service: AccessibilityService): Bitmap? =
+  private suspend fun captureSoftwareBitmap(
+    service: AccessibilityService,
+    onScreenshotError: ((Int) -> Unit)? = null,
+  ): Bitmap? =
     withTimeoutOrNull(1_800L) {
       suspendCancellableCoroutine { cont ->
         runCatching {
           service.takeScreenshot(
             Display.DEFAULT_DISPLAY,
-            service.mainExecutor,
+            screenshotExecutor,
             object : AccessibilityService.TakeScreenshotCallback {
               override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
                 val hwBuffer = screenshot.hardwareBuffer
@@ -185,6 +194,7 @@ class OcrScreenRecognizer {
               }
 
               override fun onFailure(errorCode: Int) {
+                runCatching { onScreenshotError?.invoke(errorCode) }
                 if (cont.isActive) cont.resume(null)
               }
             },

@@ -148,7 +148,7 @@ object NodeCalibrator {
     expectedStage: TaskEventStage? = null,
     taskType: InstagramTaskType = InstagramTaskType.FOLLOW_ACCOUNT,
   ): ScreenDecision {
-    val visibleNodes =
+    val strictVisible =
       nodes.filter {
         it.isVisibleToUser &&
           it.bounds.isValid() &&
@@ -156,6 +156,46 @@ object NodeCalibrator {
           it.bounds.bottom > 0 &&
           it.bounds.left < screenWidth &&
           it.bounds.top < screenHeight
+      }
+
+    val isBrowserPackageOrUnknown =
+      packageName in AutomationConfig.SUPPORTED_BROWSER_PACKAGES || packageName.isBlank()
+
+    val hasViewportBodyContentInStrict =
+      strictVisible.any { node ->
+        val l = node.normalizedLabel()
+        node.bounds.top >= (screenHeight * 0.22f).toInt() &&
+          l.isNotEmpty() &&
+          (l.contains("abonnement sur instagram") ||
+            l.contains("j'aime sur instagram") ||
+            l.contains("j’aime sur instagram") ||
+            isStartActionLabel(l) ||
+            isVerifyActionLabel(l) ||
+            isRetryStartLabel(l) ||
+            l.contains("tâche suivante") ||
+            l.contains("tache suivante") ||
+            l.contains("continuer") ||
+            l.contains("suivre") ||
+            l.contains("follow") ||
+            l.contains("abonné") ||
+            l.contains("suivi"))
+      }
+
+    val visibleNodes =
+      if (isBrowserPackageOrUnknown && !hasViewportBodyContentInStrict) {
+        val inViewportFallback =
+          nodes.filter {
+            !it.isVisibleToUser &&
+              it.bounds.isValid() &&
+              it.bounds.left >= 0 &&
+              it.bounds.right <= screenWidth &&
+              it.bounds.top >= (screenHeight * 0.04f).toInt() &&
+              it.bounds.bottom <= (screenHeight * 0.96f).toInt() &&
+              (!it.text.isNullOrBlank() || !it.contentDescription.isNullOrBlank())
+          }
+        if (inViewportFallback.isNotEmpty()) strictVisible + inViewportFallback else strictVisible
+      } else {
+        strictVisible
       }
 
     if (visibleNodes.isEmpty()) {
@@ -166,7 +206,7 @@ object NodeCalibrator {
     val hasPrModal = hasPrSocialModalMarkers(visibleNodes)
 
     val inInstagramBrowserTab =
-      packageName in AutomationConfig.SUPPORTED_BROWSER_PACKAGES &&
+      (packageName in AutomationConfig.SUPPORTED_BROWSER_PACKAGES || packageName.isBlank()) &&
         !hasPrModal &&
         visibleNodes.any {
           val t = it.normalizedText()
@@ -271,7 +311,19 @@ object NodeCalibrator {
 
     val isBrowser =
       packageName in AutomationConfig.SUPPORTED_BROWSER_PACKAGES ||
-        visibleNodes.any { it.viewIdResourceName?.contains("url_bar") == true }
+        hasPrModal ||
+        visibleNodes.any {
+          val id = it.viewIdResourceName.orEmpty()
+          val l = it.normalizedLabel()
+          id.contains("url_bar") ||
+            l.contains("pr.social") ||
+            l.contains(".social/tasks") ||
+            l.contains("abonnement sur instagram") ||
+            l.contains("j'aime sur instagram") ||
+            l.contains("j’aime sur instagram") ||
+            l.contains("tâche en cours") ||
+            l.contains("tache en cours")
+        }
 
     if (isBrowser) {
       return analyzeBrowserScreen(

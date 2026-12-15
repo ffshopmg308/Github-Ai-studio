@@ -47,9 +47,11 @@ class KeepAliveForegroundService : Service() {
     }
     ensureNotificationChannel()
     if (!startForegroundCompat(buildNotification(AutomationCoordinator.state.value))) {
+      AutomationCoordinator.setKeepAliveServiceActive(false)
       stopSelf()
       return
     }
+    AutomationCoordinator.setKeepAliveServiceActive(true)
     stateObserverJob =
       serviceScope.launch {
         AutomationCoordinator.state.collectLatest { state ->
@@ -107,6 +109,7 @@ class KeepAliveForegroundService : Service() {
   }
 
   override fun onDestroy() {
+    AutomationCoordinator.setKeepAliveServiceActive(false)
     stateObserverJob?.cancel()
     watchdogJob?.cancel()
     releaseWakeLock()

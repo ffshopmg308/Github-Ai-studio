@@ -1,6 +1,7 @@
 package com.example.automation
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.content.Context
 import android.content.Intent
@@ -93,6 +94,12 @@ class TaskPilotAccessibilityService :
   private var latestOcrNodes: List<UiNodeSnapshot> = emptyList()
   private var lastTickHeartbeatMs = 0L
   private var lastStageProgressMs = 0L
+  private var lastNullRootLogMs = 0L
+  private var lastScreenshotErrorLogMs = 0L
+  private var lastActionFailureLogMs = 0L
+  private var openingBrowserStartedMs = 0L
+  private var browserRelaunchAttempts = 0
+  private var hasLoggedPrSocialDetected = false
   private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
 
   override fun onServiceConnected() {
@@ -117,6 +124,18 @@ class TaskPilotAccessibilityService :
           AutomationCoordinator.closeOverlayFromHud()
         },
       )
+
+    runCatching {
+      val info = serviceInfo
+      if (info != null) {
+        info.flags =
+          info.flags or
+            AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+            AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+            AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+        serviceInfo = info
+      }
+    }
 
     AutomationCoordinator.attachService(this)
     KeepAliveForegroundService.syncWithState(applicationContext, AutomationCoordinator.state.value)
@@ -189,6 +208,8 @@ class TaskPilotAccessibilityService :
 
   override fun onStartRequested() {
     val now = System.currentTimeMillis()
+    automationLoopJob?.cancel()
+    automationLoopJob = null
     resetPerTaskState()
     initialStageSynced = false
     lastActionTimeMs = 0L
@@ -196,13 +217,26 @@ class TaskPilotAccessibilityService :
     lastPromptTapTimeMs = 0L
     nextActionJitterMs = 0L
     activeDetectedBrowserPkg = null
+    lastNullRootLogMs = 0L
+    lastScreenshotErrorLogMs = 0L
+    lastActionFailureLogMs = 0L
+    openingBrowserStartedMs = now
+    browserRelaunchAttempts = 0
+    hasLoggedPrSocialDetected = false
     lastTickHeartbeatMs = now
     lastStageProgressMs = now
     AutomationCoordinator.refreshDeviceEnvironment(applicationContext)
     KeepAliveForegroundService.syncWithState(applicationContext, AutomationCoordinator.state.value)
     runCatching { overlay?.ensureVisibleIfAllowed(AutomationCoordinator.state.value) }
 
-    val preferred = AutomationCoordinator.state.value.preferredBrowserPackage
+    val startState = AutomationCoordinator.state.value
+    val perf = startState.performanceProfile
+    AutomationCoordinator.log(
+      LogLevel.INFO,
+      "Moteur démarré (OCR ${if (startState.effectiveOcrEnabled) "actif" else "inactif"}, ${perf.modeLabel}).",
+    )
+
+    val preferred = startState.preferredBrowserPackage
     val currentPkg = runCatching { findTargetWindowRoot()?.packageName?.toString() }.getOrNull().orEmpty()
     if (AutomationConfig.isPackageInPreferredFamily(currentPkg, preferred)) {
       activeDetectedBrowserPkg = currentPkg
@@ -504,8 +538,48 @@ class TaskPilotAccessibilityService :
 
     val preferIgLite = state.useInstagramLiteIfAvailable && state.isInstagramLiteInstalled
 
-    val root = findTargetWindowRoot() ?: return
-    val pkg = root.packageName?.toString().orEmpty()
+    val windowScan = scanTargetWindow()
+    val root = windowScan.root
+    var pkg = windowScan.pkg
+    val canRunOcr =
+      state.effectiveOcrEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+
+    if (root == null) {
+      if (now - lastNullRootLogMs >= 7_000L) {
+        lastNullRootLogMs = now
+        AutomationCoordinator.log(
+          LogLevel.WARNING,
+          if (canRunOcr) {
+            "Arbre fenêtre absent (${windowScan.windowCount} fen., actif=${windowScan.activePkgRaw.ifBlank { "aucun" }}) — analyse OCR active."
+          } else {
+            "Arbre fenêtre absent (${windowScan.windowCount} fen., actif=${windowScan.activePkgRaw.ifBlank { "aucun" }}) — vérifiez Accessibilité."
+          },
+        )
+      }
+      if (!canRunOcr) {
+        AutomationCoordinator.updateTelemetry("En attente de la fenêtre active (${windowScan.windowCount} fen.)…")
+        AutomationCoordinator.updateDiagnostics(
+          windowPkg = "Aucune (root null)",
+          windowCount = windowScan.windowCount,
+          nodeCount = 0,
+          lastDecision = "Attente fenêtre active",
+        )
+        if (
+          state.phase == AutomationPhase.OPENING_CHROME &&
+            openingBrowserStartedMs > 0L &&
+            (now - openingBrowserStartedMs) >= 8_500L &&
+            browserRelaunchAttempts < 2
+        ) {
+          browserRelaunchAttempts++
+          openingBrowserStartedMs = now
+          AutomationCoordinator.log(LogLevel.INFO, "↻ Relance automatique du navigateur…")
+          launchBrowserToTasksUrl()
+        }
+        return
+      }
+      AutomationCoordinator.updateTelemetry("Fenêtre masquée — lecture écran OCR…")
+    }
+
     if (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES) {
       activeDetectedBrowserPkg = pkg
     }
@@ -516,17 +590,35 @@ class TaskPilotAccessibilityService :
       }
     }
 
-    val captured = captureTree(root, enhancedCompatibility = !state.effectiveOcrEnabled)
+    val captured =
+      if (root != null) {
+        withTimeoutOrNull(1_600L) {
+          withContext(workDispatcher) {
+            captureTree(root, enhancedCompatibility = !state.effectiveOcrEnabled)
+          }
+        } ?: run {
+          AutomationCoordinator.log(LogLevel.WARNING, "Timeout lecture arbre ($pkg) — bascule OCR.")
+          CapturedTree(emptyList(), emptyMap())
+        }
+      } else {
+        CapturedTree(emptyList(), emptyMap())
+      }
 
     val isOnPrSocial =
       pkg !in AutomationConfig.INSTAGRAM_PACKAGES &&
         isOnPrSocialBrowserPage(captured.snapshots, screenH)
 
-    if (isOnPrSocial &&
-      currentEventStage == TaskEventStage.SELECT_TASK &&
-      state.phase == AutomationPhase.OPENING_CHROME
-    ) {
-      AutomationCoordinator.updatePhase(AutomationPhase.SELECTING_TASK)
+    if (isOnPrSocial) {
+      if (!hasLoggedPrSocialDetected) {
+        hasLoggedPrSocialDetected = true
+        AutomationCoordinator.log(
+          LogLevel.INFO,
+          "✓ Page pr.social détectée (${pkg.ifBlank { "navigateur" }}, ${captured.snapshots.size} nœuds).",
+        )
+      }
+      if (currentEventStage == TaskEventStage.SELECT_TASK && state.phase == AutomationPhase.OPENING_CHROME) {
+        AutomationCoordinator.updatePhase(AutomationPhase.SELECTING_TASK)
+      }
     }
 
     val isBrowserOnIg =
@@ -573,17 +665,23 @@ class TaskPilotAccessibilityService :
     val expectedStageArg = if (initialStageSynced) currentEventStage else null
 
     val treeDecision =
-      withContext(workDispatcher) {
-        NodeCalibrator.analyzeScreen(
-          packageName = pkg,
-          nodes = captured.snapshots,
-          screenWidth = screenW,
-          screenHeight = screenH,
-          hasFollowedCurrentTask = state.hasFollowedCurrentTask,
-          preferInstagramLite = preferIgLite,
-          expectedStage = expectedStageArg,
-          taskType = state.activeTaskType,
+      if (captured.snapshots.isEmpty()) {
+        ScreenDecision.WaitingForScreen(
+          if (canRunOcr) "Lecture écran OCR en cours…" else "Fenêtre vide, attente du rendu…",
         )
+      } else {
+        withContext(workDispatcher) {
+          NodeCalibrator.analyzeScreen(
+            packageName = pkg,
+            nodes = captured.snapshots,
+            screenWidth = screenW,
+            screenHeight = screenH,
+            hasFollowedCurrentTask = state.hasFollowedCurrentTask,
+            preferInstagramLite = preferIgLite,
+            expectedStage = expectedStageArg,
+            taskType = state.activeTaskType,
+          )
+        }
       }
 
     if (treeDecision is ScreenDecision.TapFollowButton || treeDecision is ScreenDecision.TapLikeButton) {
@@ -608,9 +706,10 @@ class TaskPilotAccessibilityService :
     var finalDecision = treeDecision
 
     val shouldUseOcr =
-      state.effectiveOcrEnabled &&
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-        (pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES ||
+      canRunOcr &&
+        (root == null ||
+          captured.snapshots.isEmpty() ||
+          pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES ||
           pkg in AutomationConfig.INSTAGRAM_PACKAGES ||
           treeDecision is ScreenDecision.WaitingForScreen)
 
@@ -646,6 +745,20 @@ class TaskPilotAccessibilityService :
               pixelScanStridePx = perf.pixelScanStridePx,
               ignoreOverlayRect = overlay?.getOverlayBounds(),
               expectedStage = expectedStageArg,
+              onScreenshotError = { errorCode ->
+                val errNow = System.currentTimeMillis()
+                if (errNow - lastScreenshotErrorLogMs >= 6_000L) {
+                  lastScreenshotErrorLogMs = errNow
+                  val errMsg =
+                    when (errorCode) {
+                      4 -> "Capture OCR bloquée (onglet privé / FLAG_SECURE)."
+                      1 -> "Permission capture OCR refusée par Android."
+                      3 -> "Capture OCR limitée temporairement (fréquence)."
+                      else -> "Erreur capture OCR Android (#$errorCode)."
+                    }
+                  AutomationCoordinator.log(LogLevel.WARNING, errMsg)
+                }
+              },
             )
           }
         }
@@ -848,6 +961,37 @@ class TaskPilotAccessibilityService :
       }
     }
 
+    val ocrSawPrSocial =
+      pkg !in AutomationConfig.INSTAGRAM_PACKAGES &&
+        (isOnPrSocial || isOnPrSocialBrowserPage(latestOcrNodes, screenH))
+
+    if (ocrSawPrSocial) {
+      if (!hasLoggedPrSocialDetected) {
+        hasLoggedPrSocialDetected = true
+        AutomationCoordinator.log(
+          LogLevel.INFO,
+          "✓ Page pr.social détectée (${pkg.ifBlank { "OCR" }}, ${captured.snapshots.size + latestOcrNodes.size} éléments).",
+        )
+      }
+      if (currentEventStage == TaskEventStage.SELECT_TASK &&
+        AutomationCoordinator.state.value.phase == AutomationPhase.OPENING_CHROME
+      ) {
+        AutomationCoordinator.updatePhase(AutomationPhase.SELECTING_TASK)
+      }
+    }
+
+    val decisionSummary =
+      when (val d = finalDecision) {
+        is ScreenDecision.WaitingForScreen -> "Attente: ${d.reason}"
+        else -> d::class.simpleName ?: "?"
+      }
+    AutomationCoordinator.updateDiagnostics(
+      windowPkg = pkg.ifBlank { if (root == null) "OCR seul" else "?" },
+      windowCount = windowScan.windowCount,
+      nodeCount = captured.snapshots.size + latestOcrNodes.size,
+      lastDecision = decisionSummary,
+    )
+
     val decisionReadyNs = System.nanoTime()
     val currentKind = decisionKindKey(finalDecision)
     val isActionable = finalDecision !is ScreenDecision.WaitingForScreen
@@ -890,6 +1034,15 @@ class TaskPilotAccessibilityService :
         lastStageProgressMs = System.currentTimeMillis()
         val latencyMs = ((System.nanoTime() - decisionReadyNs) / 1_000_000L).coerceAtLeast(1L)
         AutomationCoordinator.updateReactionLatency(latencyMs)
+      } else {
+        val failNow = System.currentTimeMillis()
+        if (failNow - lastActionFailureLogMs >= 4_000L) {
+          lastActionFailureLogMs = failNow
+          AutomationCoordinator.log(
+            LogLevel.WARNING,
+            "⚠ Geste/clic refusé à ($tapX, $tapY) — nouvelle tentative…",
+          )
+        }
       }
       return tapped
     }
@@ -2195,43 +2348,91 @@ class TaskPilotAccessibilityService :
     }
   }
 
-  private fun findTargetWindowRoot(includeSystemUi: Boolean = false): AccessibilityNodeInfo? {
+  private data class WindowScanResult(
+    val root: AccessibilityNodeInfo?,
+    val pkg: String,
+    val windowCount: Int,
+    val activePkgRaw: String,
+  )
+
+  private fun scanTargetWindow(includeSystemUi: Boolean = false): WindowScanResult {
     val active = runCatching { rootInActiveWindow }.getOrNull()
     val activePkg = runCatching { active?.packageName?.toString() }.getOrNull().orEmpty()
     val isIme = activePkg.contains("inputmethod") || activePkg.contains("gboard")
+    val allWindows = runCatching { windows }.getOrNull().orEmpty()
+    val windowCount = allWindows.size
+
     if (
       active != null &&
         activePkg != packageName &&
         !isIme &&
         (includeSystemUi || activePkg != "com.android.systemui")
     ) {
-      return active
+      return WindowScanResult(
+        root = active,
+        pkg = activePkg,
+        windowCount = windowCount,
+        activePkgRaw = activePkg,
+      )
     }
 
-    val allWindows = runCatching { windows }.getOrNull() ?: return active
-    val preferredWindow =
+    val candidates =
       runCatching {
         allWindows
-          .filter { win ->
-            val rootNode = runCatching { win.root }.getOrNull()
-            val rootPkg = runCatching { rootNode?.packageName?.toString() }.getOrNull().orEmpty()
-            win.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
-              rootNode != null &&
-              rootPkg != packageName &&
-              !rootPkg.contains("inputmethod") &&
-              (includeSystemUi || rootPkg != "com.android.systemui")
+          .mapNotNull { win ->
+            val rootNode = runCatching { win.root }.getOrNull() ?: return@mapNotNull null
+            val rootPkg = runCatching { rootNode.packageName?.toString() }.getOrNull().orEmpty()
+            if (
+              rootPkg == packageName ||
+                rootPkg.contains("inputmethod") ||
+                rootPkg.contains("gboard") ||
+                (!includeSystemUi && rootPkg == "com.android.systemui")
+            ) {
+              return@mapNotNull null
+            }
+            Triple(win, rootNode, rootPkg)
           }
-          .maxByOrNull { win ->
-            val pkg = runCatching { win.root?.packageName?.toString() }.getOrNull().orEmpty()
+      }.getOrDefault(emptyList())
+
+    val appPreferred =
+      candidates
+        .filter { (win, _, _) -> win.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+        .maxByOrNull { (win, _, rootPkg) ->
+          when {
+            rootPkg in AutomationConfig.INSTAGRAM_PACKAGES -> 4
+            rootPkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES -> 3
+            win.isActive -> 2
+            else -> 1
+          }
+        }
+
+    val fallbackAny =
+      appPreferred
+        ?: candidates
+          .filter { (win, _, _) ->
+            win.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+          }
+          .maxByOrNull { (win, _, rootPkg) ->
             when {
-              pkg in AutomationConfig.INSTAGRAM_PACKAGES -> 3
-              pkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES -> 2
-              win.isActive -> 1
-              else -> 0
+              rootPkg in AutomationConfig.INSTAGRAM_PACKAGES -> 4
+              rootPkg in AutomationConfig.SUPPORTED_BROWSER_PACKAGES -> 3
+              win.isActive -> 2
+              else -> 1
             }
           }
-      }.getOrNull()
-    return runCatching { preferredWindow?.root }.getOrNull() ?: active
+
+    val chosenRoot = fallbackAny?.second
+    val chosenPkg = fallbackAny?.third.orEmpty()
+    return WindowScanResult(
+      root = chosenRoot,
+      pkg = chosenPkg,
+      windowCount = windowCount,
+      activePkgRaw = activePkg,
+    )
+  }
+
+  private fun findTargetWindowRoot(includeSystemUi: Boolean = false): AccessibilityNodeInfo? {
+    return scanTargetWindow(includeSystemUi).root
   }
 
   private fun checkCycleLimitReached() {
@@ -2448,11 +2649,15 @@ class TaskPilotAccessibilityService :
   ): CapturedTree {
     val snapshots = mutableListOf<UiNodeSnapshot>()
     val rawMap = mutableMapOf<Int, AccessibilityNodeInfo>()
+    val visited = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<AccessibilityNodeInfo, Boolean>())
     var counter = 0
+    val maxNodes = 1_600
+    val maxDepth = 30
     val maxDepthVisibilityBypass = 24
 
     fun traverse(node: AccessibilityNodeInfo, parentId: Int?, depth: Int) {
-      if (counter > 3500) return
+      if (counter >= maxNodes || depth > maxDepth) return
+      if (!visited.add(node)) return
       val rect = Rect()
       val readOk =
         runCatching {
@@ -2487,8 +2692,9 @@ class TaskPilotAccessibilityService :
             ),
           )
           rawMap[id] = node
-          val childCount = node.childCount
+          val childCount = node.childCount.coerceAtMost(120)
           for (i in 0 until childCount) {
+            if (counter >= maxNodes) break
             val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
             traverse(child, id, depth + 1)
           }

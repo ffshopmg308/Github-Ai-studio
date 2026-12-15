@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Loop
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Verified
@@ -70,11 +71,18 @@ import java.util.Locale
 @Composable
 fun AccessibilityBannerCard(
   isEnabled: Boolean,
+  isServiceConnected: Boolean = isEnabled,
   onEnableClick: () -> Unit,
 ) {
+  val fullyReady = isEnabled && isServiceConnected
   val accentColor by
     animateColorAsState(
-      targetValue = if (isEnabled) TelemetryGreen else WarmAmber,
+      targetValue =
+        when {
+          fullyReady -> TelemetryGreen
+          isEnabled && !isServiceConnected -> AlertRed
+          else -> WarmAmber
+        },
       animationSpec = tween(250),
       label = "accessibility_accent",
     )
@@ -102,7 +110,11 @@ fun AccessibilityBannerCard(
         ) {
           Icon(
             imageVector =
-              if (isEnabled) Icons.Rounded.CheckCircle else Icons.Rounded.AccessibilityNew,
+              when {
+                fullyReady -> Icons.Rounded.CheckCircle
+                isEnabled && !isServiceConnected -> Icons.Rounded.WarningAmber
+                else -> Icons.Rounded.AccessibilityNew
+              },
             contentDescription = null,
             tint = accentColor,
           )
@@ -110,17 +122,23 @@ fun AccessibilityBannerCard(
         Column(modifier = Modifier.weight(1f)) {
           Text(
             text =
-              if (isEnabled) "Accessibilité active"
-              else "Permission d'accessibilité requise",
+              when {
+                fullyReady -> "Accessibilité active"
+                isEnabled && !isServiceConnected -> "Service d'accessibilité non lié"
+                else -> "Permission d'accessibilité requise"
+              },
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurface,
           )
           Text(
             text =
-              if (isEnabled) {
-                "PR BOT peut lire l'écran, piloter Chrome/Brave/Instagram et afficher le compteur flottant."
-              } else {
-                "Paramètres → Accessibilité → PR BOT Automatisation → Activer pour autoriser les clics."
+              when {
+                fullyReady ->
+                  "PR BOT peut lire l'écran, piloter Chrome/Brave/Instagram et afficher le compteur flottant."
+                isEnabled && !isServiceConnected ->
+                  "Le paramètre est coché mais Android n'a pas démarré le service : désactivez puis réactivez PR BOT Automatisation."
+                else ->
+                  "Paramètres → Accessibilité → PR BOT Automatisation → Activer pour autoriser les clics."
               },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -128,13 +146,13 @@ fun AccessibilityBannerCard(
         }
       }
 
-      if (!isEnabled) {
+      if (!fullyReady) {
         Button(
           onClick = onEnableClick,
           colors =
             ButtonDefaults.buttonColors(
-              containerColor = WarmAmber,
-              contentColor = Color(0xFF0A0E17),
+              containerColor = if (isEnabled && !isServiceConnected) AlertRed else WarmAmber,
+              contentColor = if (isEnabled && !isServiceConnected) Color.White else Color(0xFF0A0E17),
             ),
           shape = RoundedCornerShape(12.dp),
           modifier =
@@ -148,8 +166,85 @@ fun AccessibilityBannerCard(
             modifier = Modifier.size(18.dp),
           )
           Spacer(Modifier.width(8.dp))
-          Text("Activer l'accessibilité", fontWeight = FontWeight.Bold)
+          Text(
+            text = if (isEnabled && !isServiceConnected) "Réactiver l'accessibilité" else "Activer l'accessibilité",
+            fontWeight = FontWeight.Bold,
+          )
         }
+      }
+    }
+  }
+}
+
+@Composable
+fun NotificationPermissionBannerCard(
+  isGranted: Boolean,
+  onEnableClick: () -> Unit,
+) {
+  if (isGranted) return
+
+  Surface(
+    shape = RoundedCornerShape(18.dp),
+    color = SlateSurface,
+    border = BorderStroke(1.dp, SkyCyan.copy(alpha = 0.45f)),
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    Column(
+      modifier = Modifier.padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Box(
+          modifier =
+            Modifier.size(42.dp)
+              .clip(RoundedCornerShape(12.dp))
+              .background(SkyCyan.copy(alpha = 0.14f)),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Notifications,
+            contentDescription = null,
+            tint = SkyCyan,
+          )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = "Notifications recommandées (Android 13+)",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+          Text(
+            text =
+              "Autorisez les notifications pour afficher le service permanent et éviter les coupures en arrière-plan.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+
+      Button(
+        onClick = onEnableClick,
+        colors =
+          ButtonDefaults.buttonColors(
+            containerColor = SkyCyan,
+            contentColor = Color(0xFF0A0E17),
+          ),
+        shape = RoundedCornerShape(12.dp),
+        modifier =
+          Modifier.fillMaxWidth()
+            .height(48.dp)
+            .testTag("enable_notifications_button"),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Notifications,
+          contentDescription = null,
+          modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text("Autoriser les notifications", fontWeight = FontWeight.Bold)
       }
     }
   }

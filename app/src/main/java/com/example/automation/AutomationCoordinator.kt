@@ -87,7 +87,12 @@ object AutomationCoordinator {
 
   fun attachService(bridge: ServiceControlBridge) {
     serviceBridge = bridge
-    _state.update { it.copy(isAccessibilityEnabled = true) }
+    _state.update {
+      it.copy(
+        isAccessibilityEnabled = true,
+        isServiceConnected = true,
+      )
+    }
     log(LogLevel.INFO, "Service d'accessibilité connecté (${AutomationConfig.androidCompatibilitySummary()}).")
     syncKeepAliveService()
   }
@@ -97,6 +102,7 @@ object AutomationCoordinator {
     _state.update {
       it.copy(
         isAccessibilityEnabled = false,
+        isServiceConnected = false,
         isRunning = false,
         isPaused = false,
         phase = AutomationPhase.IDLE,
@@ -106,7 +112,12 @@ object AutomationCoordinator {
   }
 
   fun setAccessibilityEnabled(enabled: Boolean) {
-    _state.update { it.copy(isAccessibilityEnabled = enabled) }
+    _state.update {
+      it.copy(
+        isAccessibilityEnabled = enabled,
+        isServiceConnected = if (!enabled) false else (serviceBridge != null),
+      )
+    }
     syncKeepAliveService()
   }
 
@@ -118,8 +129,16 @@ object AutomationCoordinator {
     }
   }
 
+  fun setNotificationPermissionGranted(granted: Boolean) {
+    _state.update { it.copy(isNotificationPermissionGranted = granted) }
+  }
+
   fun setBatteryOptimizationIgnored(ignored: Boolean) {
     _state.update { it.copy(isBatteryOptimizationIgnored = ignored) }
+  }
+
+  fun setKeepAliveServiceActive(active: Boolean) {
+    _state.update { it.copy(isKeepAliveServiceActive = active) }
   }
 
   fun refreshOverlay() {
@@ -162,21 +181,40 @@ object AutomationCoordinator {
       log(LogLevel.WARNING, "Activez d'abord le service d'accessibilité Android.")
       return
     }
+    val bridge = serviceBridge
+    if (bridge == null) {
+      _state.update {
+        it.copy(
+          isRunning = false,
+          isPaused = false,
+          isServiceConnected = false,
+          phase = AutomationPhase.ERROR,
+        )
+      }
+      log(
+        LogLevel.ERROR,
+        "Service d'accessibilité activé mais non lié par Android — désactivez puis réactivez PR BOT dans Paramètres → Accessibilité.",
+      )
+      return
+    }
     _state.update {
       it.copy(
         isRunning = true,
         isPaused = false,
+        isServiceConnected = true,
         isHudClosedByUser = false,
         hasFollowedCurrentTask = false,
         activeTaskType = InstagramTaskType.FOLLOW_ACCOUNT,
         pendingRewardUsd = 0.0,
         activeTargetHandle = null,
+        diagnosticTickCount = 0L,
+        diagnosticLastDecision = "Démarrage…",
         phase = AutomationPhase.OPENING_CHROME,
       )
     }
     log(LogLevel.INFO, "Démarrage (boucle ${current.currentCycleLoops}/${current.maxLoopsPerCycle} tâches vérifiées).")
     syncKeepAliveService()
-    serviceBridge?.onStartRequested()
+    bridge.onStartRequested()
   }
 
   fun togglePause() {
@@ -244,6 +282,25 @@ object AutomationCoordinator {
 
   fun updateTelemetry(telemetry: String) {
     _state.update { it.copy(hudTelemetry = telemetry) }
+  }
+
+  fun updateDiagnostics(
+    windowPkg: String,
+    windowCount: Int,
+    nodeCount: Int,
+    lastDecision: String,
+  ) {
+    val now = System.currentTimeMillis()
+    _state.update {
+      it.copy(
+        diagnosticWindowPkg = windowPkg.ifBlank { "Aucune (null)" },
+        diagnosticWindowCount = windowCount,
+        diagnosticNodeCount = nodeCount,
+        diagnosticLastDecision = lastDecision,
+        diagnosticTickCount = it.diagnosticTickCount + 1L,
+        diagnosticLastTickMs = now,
+      )
+    }
   }
 
   fun updateReactionLatency(latencyMs: Long) {
@@ -389,10 +446,38 @@ object AutomationCoordinator {
             level = level,
             message = message,
           )
-        val updated = (listOf(entry) + state.logs).take(60)
+        val updated = (listOf(entry) + state.logs).take(250)
         state.copy(logs = updated, hudTelemetry = message)
       }
     }
+  }
+
+  fun clearLogs() {
+    _state.update { it.copy(logs = emptyList()) }
+    log(LogLevel.INFO, "Journal vidé.")
+  }
+
+  fun buildDiagnosticReport(): String {
+    val s = _state.value
+    val fmt = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
+    val sb = StringBuilder()
+    sb.appendLine("=== DIAGNOSTIC ${AutomationConfig.appDisplayTitle()} ===")
+    sb.appendLine("Android: ${s.androidRelease} (API ${s.androidSdkInt}) • ${s.formattedHardwareSummary}")
+    sb.appendLine("Navigateur cible: ${AutomationConfig.displayNameForPackage(s.preferredBrowserPackage)} (${s.preferredBrowserPackage})")
+    sb.appendLine("Accessibilité activée: ${s.isAccessibilityEnabled} • Service lié: ${s.isServiceConnected}")
+    sb.appendLine("Superposition OSD: ${s.isOverlayPermissionGranted} • Notifications: ${s.isNotificationPermissionGranted}")
+    sb.appendLine("Batterie sans restriction: ${s.isBatteryOptimizationIgnored} • Service KeepAlive: ${s.isKeepAliveServiceActive}")
+    sb.appendLine("OCR: ${s.effectiveOcrEnabled} (support=${s.isOcrSupportedOnDevice}) • IG Lite: ${s.isInstagramLiteInstalled}")
+    sb.appendLine("État: running=${s.isRunning}, paused=${s.isPaused}, phase=${s.phase.name}")
+    sb.appendLine("Moteur: ticks=${s.diagnosticTickCount}, fen=${s.diagnosticWindowPkg} (${s.diagnosticWindowCount}), nœuds=${s.diagnosticNodeCount}")
+    sb.appendLine("Dernière décision: ${s.diagnosticLastDecision}")
+    sb.appendLine("Info OSD: ${s.hudTelemetry}")
+    sb.appendLine("=== JOURNAUX (${s.logs.size}) ===")
+    s.logs.forEach { entry ->
+      val ts = fmt.format(java.util.Date(entry.timestampMs))
+      sb.appendLine("[$ts][${entry.level.name}] ${entry.message}")
+    }
+    return sb.toString()
   }
 
   private fun syncKeepAliveService() {

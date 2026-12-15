@@ -1,14 +1,17 @@
 package com.example.ui
 
+import android.Manifest
 import android.app.Application
-import android.content.ComponentName
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
-import android.text.TextUtils
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import com.example.automation.AutomationConfig
 import com.example.automation.AutomationCoordinator
@@ -31,10 +34,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val enabled = isAccessibilityServiceEnabled(app)
     val overlayGranted =
       if (AutomationConfig.isOverlayPermissionSupported()) Settings.canDrawOverlays(app) else true
+    val notificationGranted =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) ==
+          PackageManager.PERMISSION_GRANTED
+      } else {
+        true
+      }
     val batteryIgnored = isBatteryOptimizationIgnored(app)
     AutomationCoordinator.refreshDeviceEnvironment(app)
     AutomationCoordinator.setAccessibilityEnabled(enabled)
     AutomationCoordinator.setOverlayPermissionGranted(overlayGranted)
+    AutomationCoordinator.setNotificationPermissionGranted(notificationGranted)
     AutomationCoordinator.setBatteryOptimizationIgnored(batteryIgnored)
     if (enabled) {
       AutomationCoordinator.refreshOverlay()
@@ -56,6 +67,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   fun resetStats() {
     AutomationCoordinator.resetStats()
+  }
+
+  fun clearLogs() {
+    AutomationCoordinator.clearLogs()
+  }
+
+  fun copyDiagnosticReport(context: Context): Boolean {
+    val report = AutomationCoordinator.buildDiagnosticReport()
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+    return runCatching {
+      clipboard.setPrimaryClip(ClipData.newPlainText("PR BOT Diagnostic", report))
+    }.isSuccess
   }
 
   fun selectBrowser(packageName: String) {
@@ -120,6 +143,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
           }
         runCatching { context.startActivity(generic) }
       }
+  }
+
+  fun openNotificationSettings(context: Context) {
+    val intent =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+          putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+      } else {
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")).apply {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+      }
+    runCatching { context.startActivity(intent) }
+      .onFailure { openAppDetailsSettings(context) }
+  }
+
+  fun openAppDetailsSettings(context: Context) {
+    val intent =
+      Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+    runCatching { context.startActivity(intent) }
+      .onFailure { openSystemSettings(context) }
   }
 
   fun openSystemSettings(context: Context) {

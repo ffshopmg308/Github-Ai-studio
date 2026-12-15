@@ -25,10 +25,13 @@ import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -48,6 +51,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -78,6 +82,7 @@ import com.example.R
 import com.example.automation.AutomationConfig
 import com.example.automation.AutomationPhase
 import com.example.automation.AutomationState
+import com.example.automation.LogLevel
 import com.example.automation.NavigationReturnMode
 import com.example.ui.theme.AlertRed
 import com.example.ui.theme.ElectricOrange
@@ -98,7 +103,16 @@ fun TaskPilotDashboard(viewModel: MainViewModel) {
 
   val notificationLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+      viewModel.refreshAccessibilityStatus()
       viewModel.startAutomation()
+    }
+
+  val bannerNotificationLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      viewModel.refreshAccessibilityStatus()
+      if (!granted) {
+        viewModel.openNotificationSettings(context)
+      }
     }
 
   val startAutomationWithKeepAlive: () -> Unit = {
@@ -211,6 +225,33 @@ fun TaskPilotDashboard(viewModel: MainViewModel) {
         NavigationBarItem(
           selected = selectedTab == 1,
           onClick = { selectedTab = 1 },
+          icon = {
+            val hasRecentAlerts =
+              state.logs.any { it.level == LogLevel.ERROR || it.level == LogLevel.WARNING }
+            BadgedBox(
+              badge = {
+                if (hasRecentAlerts) {
+                  Badge(containerColor = WarmAmber)
+                }
+              },
+            ) {
+              Icon(Icons.Rounded.ReceiptLong, contentDescription = "Journaux")
+            }
+          },
+          label = { Text("Journaux") },
+          colors =
+            NavigationBarItemDefaults.colors(
+              selectedIconColor = ElectricOrange,
+              selectedTextColor = ElectricOrange,
+              indicatorColor = ElectricOrange.copy(alpha = 0.16f),
+              unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+              unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            ),
+          modifier = Modifier.testTag("tab_logs"),
+        )
+        NavigationBarItem(
+          selected = selectedTab == 2,
+          onClick = { selectedTab = 2 },
           icon = { Icon(Icons.Rounded.MenuBook, contentDescription = "Tutoriels") },
           label = { Text("Tutoriels") },
           colors =
@@ -230,94 +271,132 @@ fun TaskPilotDashboard(viewModel: MainViewModel) {
       modifier = Modifier.fillMaxSize().padding(innerPadding),
       contentAlignment = Alignment.TopCenter,
     ) {
-      if (selectedTab == 1) {
-        TutorialsTabContent(
-          state = state,
-          onOpenAccessibilitySettings = { viewModel.openAccessibilitySettings(context) },
-          onOpenOverlaySettings = { viewModel.openOverlaySettings(context) },
-          onOpenSystemSettings = { viewModel.openSystemSettings(context) },
-        )
-      } else {
-        LazyColumn(
-          modifier = Modifier.widthIn(max = 680.dp).fillMaxSize(),
-          contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-          verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-          item { DeviceCompatibilityBannerCard(state = state) }
+      when (selectedTab) {
+        1 -> {
+          LogsDiagnosticTabContent(
+            state = state,
+            onRefreshStatus = { viewModel.refreshAccessibilityStatus() },
+            onCopyDiagnostic = { viewModel.copyDiagnosticReport(context) },
+            onClearLogs = { viewModel.clearLogs() },
+            onOpenAccessibilitySettings = { viewModel.openAccessibilitySettings(context) },
+            onOpenOverlaySettings = { viewModel.openOverlaySettings(context) },
+            onOpenNotificationSettings = { viewModel.openNotificationSettings(context) },
+            onOpenBatteryOptimizationSettings = { viewModel.openBatteryOptimizationSettings(context) },
+            onOpenAppDetailsSettings = { viewModel.openAppDetailsSettings(context) },
+          )
+        }
+        2 -> {
+          TutorialsTabContent(
+            state = state,
+            onOpenAccessibilitySettings = { viewModel.openAccessibilitySettings(context) },
+            onOpenOverlaySettings = { viewModel.openOverlaySettings(context) },
+            onOpenSystemSettings = { viewModel.openSystemSettings(context) },
+          )
+        }
+        else -> {
+          LazyColumn(
+            modifier = Modifier.widthIn(max = 680.dp).fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+          ) {
+            item { DeviceCompatibilityBannerCard(state = state) }
 
-          item {
-            AccessibilityBannerCard(
-              isEnabled = state.isAccessibilityEnabled,
-              onEnableClick = { viewModel.openAccessibilitySettings(context) },
-            )
-          }
-
-          if (AutomationConfig.isOverlayPermissionSupported(state.androidSdkInt)) {
             item {
-              OverlayPermissionBannerCard(
-                isGranted = state.isOverlayPermissionGranted,
-                onEnableClick = { viewModel.openOverlaySettings(context) },
+              AccessibilityBannerCard(
+                isEnabled = state.isAccessibilityEnabled,
+                isServiceConnected = state.isServiceConnected,
+                onEnableClick = { viewModel.openAccessibilitySettings(context) },
               )
             }
-          }
 
-          if (!state.isBatteryOptimizationIgnored) {
+            if (AutomationConfig.isOverlayPermissionSupported(state.androidSdkInt)) {
+              item {
+                OverlayPermissionBannerCard(
+                  isGranted = state.isOverlayPermissionGranted,
+                  onEnableClick = { viewModel.openOverlaySettings(context) },
+                )
+              }
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !state.isNotificationPermissionGranted) {
+              item {
+                NotificationPermissionBannerCard(
+                  isGranted = state.isNotificationPermissionGranted,
+                  onEnableClick = {
+                    if (!hasPromptedNotification) {
+                      hasPromptedNotification = true
+                      bannerNotificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                      viewModel.openNotificationSettings(context)
+                    }
+                  },
+                )
+              }
+            }
+
+            if (!state.isBatteryOptimizationIgnored) {
+              item {
+                BatteryOptimizationBannerCard(
+                  isIgnored = state.isBatteryOptimizationIgnored,
+                  onEnableClick = { viewModel.openBatteryOptimizationSettings(context) },
+                )
+              }
+            }
+
+            item { HeroTelemetryCard(state = state) }
+
             item {
-              BatteryOptimizationBannerCard(
-                isIgnored = state.isBatteryOptimizationIgnored,
-                onEnableClick = { viewModel.openBatteryOptimizationSettings(context) },
+              ControlActionBar(
+                state = state,
+                onStart = startAutomationWithKeepAlive,
+                onTogglePause = { viewModel.togglePause() },
+                onStop = { viewModel.stopAutomation() },
               )
             }
-          }
 
-          item { HeroTelemetryCard(state = state) }
+            item { MetricsStrip(state = state) }
 
-          item {
-            ControlActionBar(
-              state = state,
-              onStart = startAutomationWithKeepAlive,
-              onTogglePause = { viewModel.togglePause() },
-              onStop = { viewModel.stopAutomation() },
-            )
-          }
+            item { CalibratedPipelineCard(currentPhase = state.phase) }
 
-          item { MetricsStrip(state = state) }
-
-          item { CalibratedPipelineCard(currentPhase = state.phase) }
-
-          item {
-            PowerPerformanceCard(
-              state = state,
-              onPowerLevelChange = { viewModel.setPowerLevelPercent(it) },
-            )
-          }
-
-          item {
-            CalibrationSettingsCard(
-              state = state,
-              onSelectBrowser = { viewModel.selectBrowser(it) },
-              onSelectNavigationMode = { viewModel.setNavigationReturnMode(it) },
-              onToggleInstagramLite = { viewModel.setUseInstagramLiteIfAvailable(it) },
-              onToggleOverlay = { viewModel.setShowOverlayWhenIdle(it) },
-              onToggleOcr = { viewModel.setOcrEnabled(it) },
-              onToggleHumanMode = { viewModel.setHumanModeEnabled(it) },
-              onAdjustLoops = { viewModel.adjustMaxLoops(it) },
-              onResetStats = { viewModel.resetStats() },
-            )
-          }
-
-          item { LiveLogsCard(state = state) }
-
-          item {
-            Box(
-              modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-              contentAlignment = Alignment.Center,
-            ) {
-              Text(
-                text = "Développé par Joh Nah",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            item {
+              PowerPerformanceCard(
+                state = state,
+                onPowerLevelChange = { viewModel.setPowerLevelPercent(it) },
               )
+            }
+
+            item {
+              CalibrationSettingsCard(
+                state = state,
+                onSelectBrowser = { viewModel.selectBrowser(it) },
+                onSelectNavigationMode = { viewModel.setNavigationReturnMode(it) },
+                onToggleInstagramLite = { viewModel.setUseInstagramLiteIfAvailable(it) },
+                onToggleOverlay = { viewModel.setShowOverlayWhenIdle(it) },
+                onToggleOcr = { viewModel.setOcrEnabled(it) },
+                onToggleHumanMode = { viewModel.setHumanModeEnabled(it) },
+                onAdjustLoops = { viewModel.adjustMaxLoops(it) },
+                onResetStats = { viewModel.resetStats() },
+              )
+            }
+
+            item {
+              LiveLogsCard(
+                state = state,
+                onViewAllLogs = { selectedTab = 1 },
+              )
+            }
+
+            item {
+              Box(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center,
+              ) {
+                Text(
+                  text = "Développé par Joh Nah",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
             }
           }
         }
@@ -780,7 +859,10 @@ private fun CalibrationSettingsCard(
 }
 
 @Composable
-private fun LiveLogsCard(state: AutomationState) {
+private fun LiveLogsCard(
+  state: AutomationState,
+  onViewAllLogs: () -> Unit,
+) {
   Surface(
     shape = RoundedCornerShape(20.dp),
     color = SlateSurface,
@@ -796,16 +878,24 @@ private fun LiveLogsCard(state: AutomationState) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Text(
-          text = "Journal d'exécution",
-          style = MaterialTheme.typography.titleMedium,
-          color = MaterialTheme.colorScheme.onSurface,
-        )
-        Text(
-          text = "${state.logs.size} entrées",
-          style = MaterialTheme.typography.labelSmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Column {
+          Text(
+            text = "Journal d'exécution",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+          Text(
+            text = "${state.logs.size} entrées • Fenêtre : ${state.diagnosticWindowPkg}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        TextButton(
+          onClick = onViewAllLogs,
+          modifier = Modifier.testTag("view_all_logs_button"),
+        ) {
+          Text("Tout voir", color = ElectricOrange, fontWeight = FontWeight.SemiBold)
+        }
       }
 
       if (state.logs.isEmpty()) {

@@ -26,6 +26,7 @@ class NodeCalibratorTest {
     right: Int = 1030,
     bottom: Int = 600,
     clickable: Boolean = true,
+    visible: Boolean = true,
   ) =
     UiNodeSnapshot(
       id = id,
@@ -36,7 +37,7 @@ class NodeCalibratorTest {
       contentDescription = desc,
       bounds = NodeBounds(left, top, right, bottom),
       isClickable = clickable,
-      isVisibleToUser = true,
+      isVisibleToUser = visible,
       isEnabled = true,
       depth = 2,
     )
@@ -2268,6 +2269,52 @@ class NodeCalibratorTest {
 
     assertTrue(decision is ScreenDecision.TapFollowButton)
     assertEquals(3, (decision as ScreenDecision.TapFollowButton).node.id)
+  }
+
+  @Test
+  fun `brave selects top Abonnement sur Instagram even when WebView marks DOM nodes non-visible inside viewport`() {
+    val nodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 120, bottom = 210, visible = true),
+        node(2, text = "Tâches", top = 280, bottom = 340, clickable = false, visible = false),
+        node(3, text = "Abonnement sur Instagram", top = 1100, bottom = 1170, clickable = true, visible = false),
+        node(4, text = "@mebuki_game · places : 100", top = 1175, bottom = 1225, clickable = false, visible = false),
+        node(5, text = "Abonnement sur Instagram", top = 1360, bottom = 1430, clickable = true, visible = false),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapSubscriptionTask)
+    assertEquals(3, (decision as ScreenDecision.TapSubscriptionTask).node.id)
+  }
+
+  @Test
+  fun `pure OCR fallback with empty packageName detects PR Social task row`() {
+    val ocrNodes =
+      listOf(
+        node(1, text = "pr.social/tasks", left = 120, top = 130, right = 600, bottom = 190),
+        node(2, text = "Abonnement sur Instagram", left = 210, top = 1090, right = 720, bottom = 1150),
+        node(3, text = "$0.0021", left = 800, top = 1120, right = 980, bottom = 1180),
+      )
+
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = "",
+        nodes = ocrNodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapSubscriptionTask)
+    assertEquals(2, (decision as ScreenDecision.TapSubscriptionTask).node.id)
   }
 }
 
