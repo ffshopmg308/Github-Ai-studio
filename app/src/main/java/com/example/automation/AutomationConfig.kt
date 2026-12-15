@@ -9,6 +9,10 @@ import com.example.BuildConfig
 object AutomationConfig {
   // Piloté par BuildConfig.BETA_DISCLAIMER_ENABLED (app/build.gradle.kts)
   val IS_BETA_RELEASE: Boolean = BuildConfig.BETA_DISCLAIMER_ENABLED
+  val BETA_BUILD_TAG: String = BuildConfig.BETA_BUILD_TAG
+
+  fun appDisplayTitle(): String =
+    if (BETA_BUILD_TAG.isNotBlank()) "PR BOT $BETA_BUILD_TAG" else "PR BOT"
 
   const val TARGET_TASKS_URL = "https://pr.social/tasks"
   const val CHROME_PACKAGE = "com.android.chrome"

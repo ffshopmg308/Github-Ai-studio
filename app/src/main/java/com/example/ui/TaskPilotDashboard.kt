@@ -128,7 +128,7 @@ fun TaskPilotDashboard(viewModel: MainViewModel) {
               horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
               Text(
-                text = "PR BOT",
+                text = AutomationConfig.appDisplayTitle(),
                 style = MaterialTheme.typography.headlineMedium,
                 color = MaterialTheme.colorScheme.onBackground,
               )
@@ -139,8 +139,14 @@ fun TaskPilotDashboard(viewModel: MainViewModel) {
                   border = BorderStroke(1.dp, WarmAmber.copy(alpha = 0.55f)),
                   modifier = Modifier.testTag("dashboard_beta_badge"),
                 ) {
+                  val betaPill =
+                    if (AutomationConfig.BETA_BUILD_TAG.isNotBlank()) {
+                      "${stringResource(R.string.beta_pill_short)} ${AutomationConfig.BETA_BUILD_TAG}"
+                    } else {
+                      stringResource(R.string.beta_pill_short)
+                    }
                   Text(
-                    text = stringResource(R.string.beta_pill_short),
+                    text = betaPill,
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
                     color = WarmAmber,

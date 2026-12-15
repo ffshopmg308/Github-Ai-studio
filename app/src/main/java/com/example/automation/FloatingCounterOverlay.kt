@@ -235,7 +235,7 @@ class FloatingCounterOverlay(
 
     val title =
       TextView(uiCtx).apply {
-        text = "PR BOT • OSD"
+        text = "${AutomationConfig.appDisplayTitle()} • OSD"
         setTextColor(Color.parseColor("#FF6B2C"))
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
@@ -649,12 +649,14 @@ class FloatingCounterOverlay(
             "REPOS ${formatDuration(state.cooldownRemainingMs)}"
           state.phase == AutomationPhase.WAITING_POST_VERIFY ->
             "8/8 • Attente ${(state.postVerifyRemainingMs / 1000L) + 1}s"
-          else -> osdPhaseLabel(state.phase)
+          else -> osdPhaseLabel(state.phase, state.activeTaskType)
         }
       stepValueText?.text = "ÉTAPE : $stepLabel"
 
       val browserTag = AutomationConfig.displayNameForPackage(state.preferredBrowserPackage)
-      val handleTag = state.activeTargetHandle ?: "—"
+      val handleTag =
+        state.activeTargetHandle
+          ?: if (state.activeTaskType == InstagramTaskType.LIKE_POST) "J'aime ♥" else "—"
       val latencyTag =
         if (state.lastReactionLatencyMs > 0L) " • ${state.lastReactionLatencyMs}ms"
         else ""
@@ -751,17 +753,25 @@ class FloatingCounterOverlay(
     attachIssuedTimeMs = 0L
   }
 
-  private fun osdPhaseLabel(phase: AutomationPhase): String =
+  private fun osdPhaseLabel(phase: AutomationPhase, taskType: InstagramTaskType): String =
     when (phase) {
       AutomationPhase.IDLE -> "PRÊT"
       AutomationPhase.OPENING_CHROME -> "1/8 • Ouverture navigateur"
       AutomationPhase.SELECTING_TASK -> "2/8 • Choix d'une tâche"
       AutomationPhase.STARTING_TASK -> "3/8 • Clic « Commencer »"
-      AutomationPhase.OPENING_PROFILE_LINK -> "4/8 • Ouverture profil"
-      AutomationPhase.FOLLOWING_PROFILE -> "5/8 • Clic sur « Suivre »"
-      AutomationPhase.VERIFYING_FOLLOWED -> "6/8 • Suivi OK ✓"
+      AutomationPhase.OPENING_PROFILE_LINK ->
+        if (taskType == InstagramTaskType.LIKE_POST) "4/8 • Ouverture post"
+        else "4/8 • Ouverture profil"
+      AutomationPhase.FOLLOWING_PROFILE ->
+        if (taskType == InstagramTaskType.LIKE_POST) "5/8 • J'aime (♥)"
+        else "5/8 • Clic sur « Suivre »"
+      AutomationPhase.VERIFYING_FOLLOWED ->
+        if (taskType == InstagramTaskType.LIKE_POST) "6/8 • J'aime OK ✓"
+        else "6/8 • Suivi OK ✓"
       AutomationPhase.RETURNING_TO_CHROME -> "6/8 • Retour navigateur"
-      AutomationPhase.VERIFYING_SUBSCRIPTION -> "7/8 • Clic « Vérifier »"
+      AutomationPhase.VERIFYING_SUBSCRIPTION ->
+        if (taskType == InstagramTaskType.LIKE_POST) "7/8 • Clic « Vérifier J'aime »"
+        else "7/8 • Clic « Vérifier »"
       AutomationPhase.WAITING_POST_VERIFY -> "8/8 • Vérification…"
       AutomationPhase.CLICKING_NEXT_TASK -> "8/8 • Tâche suivante"
       AutomationPhase.SKIPPING_FULL_TASK -> "SAUT • Places prises"

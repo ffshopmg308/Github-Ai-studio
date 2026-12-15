@@ -1,4 +1,4 @@
-name: Build PR BOT APK
+name: Build PR BOT Beta APK
 
 on:
   push:
@@ -6,6 +6,10 @@ on:
 
 permissions:
   contents: write
+
+concurrency:
+  group: build-pr-bot-prerelease
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -24,95 +28,108 @@ jobs:
           distribution: 'temurin'
           cache: 'gradle'
 
-      - name: Generate temporary release keystore
+      - name: Compute next beta build number (b1, b2, b3, ...)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          KEY_PASS="$(openssl rand -hex 24)"
-          echo "::add-mask::$KEY_PASS"
-          echo "KEY_PASS=$KEY_PASS" >> "$GITHUB_ENV"
-          keytool -genkeypair -noprompt -keystore my-upload-key.jks \
+          git fetch --tags --force || true
+          NEXT_NUM=$(python3 - << 'PY'
+          import json, re, subprocess
+          try:
+              raw = subprocess.check_output(
+                  ["gh", "release", "list", "--limit", "200", "--json", "tagName,name,isPrerelease"],
+                  text=True,
+              )
+              releases = json.loads(raw)
+          except Exception:
+              releases = []
+          max_b = 0
+          for r in releases:
+              if not r.get("isPrerelease"):
+                  continue
+              for field in (r.get("tagName") or "", r.get("name") or ""):
+                  for m in re.finditer(r"(?:^|[^a-zA-Z0-9])b(\d+)(?=$|[^a-zA-Z0-9])", field):
+                      max_b = max(max_b, int(m.group(1)))
+          print(max_b + 1)
+          PY
+          )
+          BETA_TAG="b${NEXT_NUM}"
+          echo "BETA_TAG=${BETA_TAG}" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=pr-bot-beta-${BETA_TAG}" >> "$GITHUB_ENV"
+          echo "APK_NAME=PR-BOT-${BETA_TAG}.apk" >> "$GITHUB_ENV"
+          echo "RELEASE_TITLE=Bot pr bug fix for tester — PR BOT ${BETA_TAG}" >> "$GITHUB_ENV"
+          echo "Version bêta calculée : ${BETA_TAG}"
+
+      - name: Generate release keystore
+        env:
+          KEY_PASS: taskpilot_release_key_2026
+        run: |
+          rm -f my-upload-key.jks
+          keytool -genkey -v -keystore my-upload-key.jks \
             -storepass "$KEY_PASS" -alias upload -keypass "$KEY_PASS" \
             -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=PR BOT,O=PR BOT,C=MG"
+            -dname "CN=PR BOT,O=PR BOT,C=FR"
 
-      - name: Build Release APK
+      - name: Build Release APK (${{ env.BETA_TAG }})
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: taskpilot_release_key_2026
+          KEY_PASSWORD: taskpilot_release_key_2026
         run: |
-          export STORE_PASSWORD="$KEY_PASS"
-          export KEY_PASSWORD="$KEY_PASS"
-          [ -f .env.example ] || touch .env.example
           chmod +x gradlew
           ./gradlew assembleRelease \
+            -PBETA_SUFFIX="${BETA_TAG}" \
             --no-daemon \
             --no-configuration-cache \
             --max-workers=2 \
             --stacktrace \
             -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
 
-      - name: Prepare uniquely named APK
+      - name: Prepare Release APK
         run: |
           test -f app/build/outputs/apk/release/app-release.apk
-          SEQUENCE=$((GITHUB_RUN_NUMBER - 53))
-          if [ "$SEQUENCE" -le 0 ]; then SEQUENCE=1; fi
-          if [ "$SEQUENCE" -le 4 ]; then LABEL="b$SEQUENCE"; else LABEL="b++"; fi
-          TAG="${LABEL}-build${GITHUB_RUN_NUMBER}"
-          APK_NAME="PR-BOT-${LABEL}-build${GITHUB_RUN_NUMBER}.apk"
-          cp app/build/outputs/apk/release/app-release.apk "$APK_NAME"
-          {
-            echo "BUILD_LABEL=$LABEL"
-            echo "RELEASE_TAG=$TAG"
-            echo "APK_NAME=$APK_NAME"
-          } >> "$GITHUB_ENV"
+          cp app/build/outputs/apk/release/app-release.apk "${APK_NAME}"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PR-BOT-${{ github.run_number }}-${{ github.sha }}
-          path: PR-BOT-*.apk
-          if-no-files-found: error
-          retention-days: 90
+          name: PR-BOT-${{ env.BETA_TAG }}
+          path: ${{ env.APK_NAME }}
 
-      - name: Generate detailed release notes
+      - name: Delete old pre-releases (keep stable releases) and publish single beta pre-release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          {
-            echo "## PR BOT — ${BUILD_LABEL} (Build #${GITHUB_RUN_NUMBER})"
-            echo
-            echo "- **Build GitHub Actions :** #${GITHUB_RUN_NUMBER}"
-            echo "- **Commit :** \`${GITHUB_SHA}\`"
-            echo "- **Branche :** \`${GITHUB_REF_NAME}\`"
-            echo "- **Date UTC :** $(date -u '+%Y-%m-%d %H:%M:%S')"
-            echo "- **APK :** \`${APK_NAME}\`"
-            echo
-            echo "### Modifications incluses"
-            echo
-            PREVIOUS_TAG="$(gh release list --limit 20 --json tagName,isPrerelease --jq '[.[] | select(.isPrerelease == true) | .tagName][0] // empty')"
-            if [ -n "$PREVIOUS_TAG" ] && git rev-parse "refs/tags/$PREVIOUS_TAG" >/dev/null 2>&1; then
-              git log --no-merges --pretty=format:'- %s (%h)%n' "refs/tags/$PREVIOUS_TAG..${GITHUB_SHA}" || true
-            else
-              git log -n 20 --no-merges --pretty=format:'- %s (%h)%n' "${GITHUB_SHA}" || true
-            fi
-            echo
-            echo
-            echo "### Vérifications"
-            echo "- Compilation Android Release : **réussie** (cette note n'est publiée qu'après la réussite de la compilation)."
-            echo "- Publication APK : **réussie** si l'asset est visible dans cette release."
-            echo "- Reconnaissance/clics en conditions réelles sur Android : **à confirmer sur appareil** ; la réussite CI ne vaut pas validation fonctionnelle."
-            echo
-            echo "### Points importants"
-            echo "- Chaque build possède un tag et une release distincts ; les anciennes APK ne sont pas écrasées."
-            echo "- Cette préversion utilise actuellement une clé de signature temporaire générée à chaque build. Une désinstallation de l'ancienne version peut donc être nécessaire avant installation."
-            echo "- Les versions b1, b2, b3, b4 puis b++ restent des préversions jusqu'à validation de stabilité."
-          } > RELEASE_NOTES.md
+          # Supprime uniquement les anciennes pré-releases (isPrerelease == true) sans jamais toucher aux releases stables
+          gh release list --limit 200 --json tagName,isPrerelease -q '.[] | select(.isPrerelease == true) | .tagName' | while IFS= read -r old_tag; do
+            [ -z "$old_tag" ] && continue
+            echo "Suppression de l'ancienne pré-release : $old_tag"
+            gh release delete "$old_tag" --yes --cleanup-tag || gh release delete "$old_tag" --yes || true
+          done
 
-      - name: Publish a new pre-release for every APK
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release create "$RELEASE_TAG" "$APK_NAME" \
-            --target "${GITHUB_SHA}" \
-            --title "PR BOT — ${BUILD_LABEL} (Build #${GITHUB_RUN_NUMBER})" \
-            --notes-file RELEASE_NOTES.md \
+          COMMIT_SHORT=$(git rev-parse --short HEAD)
+          COMMIT_MSG=$(git log -1 --pretty=%s)
+
+          cat > /tmp/beta_release_notes.md << EOF
+          ## ${RELEASE_TITLE}
+
+          Version **Bêta Test (${BETA_TAG})** de l'application Android **PR BOT ${BETA_TAG}** — APK prêt à installer : \`${APK_NAME}\`.
+          Les anciennes pré-releases ont été nettoyées automatiquement ; seules les **Releases stables** et cette unique pré-release restent publiées.
+
+          ### Informations du build bêta
+          - **Build bêta** : \`${BETA_TAG}\` (nom affiché sur le téléphone : \`PR BOT ${BETA_TAG}\`)
+          - **Fichier APK** : \`${APK_NAME}\`
+          - **Commit** : \`${COMMIT_SHORT}\` — ${COMMIT_MSG}
+
+          ### Nouveautés & Correctifs inclus
+          - **Abonnement sur Instagram (IG, IG Lite & Web)** : fusion Arbre + OCR pour détecter le \`@handle\` et le profil même sous l'OSD, gestion des variantes OCR (\`S'abonner\` / \`Sabonner\` / bleu et indigo), promotion immédiate dès l'ouverture d'Instagram (fin des retours en boucle sans s'abonner) et réessais multi-points.
+          - **Tâches « J'aime sur Instagram »** : sélection prioritaire d'« Abonnement sur Instagram » avec repli automatique sur « J'aime sur Instagram », clic sur le cœur ou double-tap calibré sur publications/carrousels/Reels (sans jamais cliquer sur « S'abonner » d'un Reel), vérification cœur rouge / « Je n'aime plus » et clic sur « Vérifier mon J'aime ».
+          - **Erreur « Impossible de commencer la tâche » → « Réessayer »** : clic automatique sur « Réessayer » (jusqu'à 3 fois) puis fermeture propre si le serveur bloque encore.
+          - **Stabilité & OSD** : \`KeepAliveForegroundService\`, panneau OSD unique avec maintien d'écran allumé, attente calibrée sur « Un peu trop vite » → « Revérifier », reprise via « Tâche en cours → Continuer » et compatibilité Android 7.1 à 16.
+          EOF
+
+          gh release create "${RELEASE_TAG}" "${APK_NAME}" \
+            --title "${RELEASE_TITLE}" \
+            --notes-file /tmp/beta_release_notes.md \
             --prerelease \
             --latest=false

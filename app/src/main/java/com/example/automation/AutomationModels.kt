@@ -41,6 +41,11 @@ enum class NavigationReturnMode(val label: String, val description: String) {
   ),
 }
 
+enum class InstagramTaskType {
+  FOLLOW_ACCOUNT,
+  LIKE_POST,
+}
+
 enum class LogLevel {
   INFO,
   SUCCESS,
@@ -78,6 +83,7 @@ data class AutomationState(
   val cooldownRemainingMs: Long = 0L,
   val postVerifyRemainingMs: Long = 0L,
   val hasFollowedCurrentTask: Boolean = false,
+  val activeTaskType: InstagramTaskType = InstagramTaskType.FOLLOW_ACCOUNT,
   val activeTargetHandle: String? = null,
   val preferredBrowserPackage: String = AutomationConfig.CHROME_PACKAGE,
   val showOverlayWhenIdle: Boolean = true,

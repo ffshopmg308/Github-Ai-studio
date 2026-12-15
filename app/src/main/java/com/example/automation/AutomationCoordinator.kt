@@ -3,7 +3,6 @@ package com.example.automation
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -23,10 +22,6 @@ object AutomationCoordinator {
   private var serviceBridge: ServiceControlBridge? = null
   private var nextLogId = 1L
   private var initialized = false
-  private var initialLoadJob: Job? = null
-  @Volatile private var prefsModifiedLocally = false
-  @Volatile private var statsModifiedLocally = false
-  @Volatile private var phaseBeforePause = AutomationPhase.SELECTING_TASK
 
   interface ServiceControlBridge {
     fun onStartRequested()
@@ -54,39 +49,26 @@ object AutomationCoordinator {
     initialized = true
     val repo = AutomationRepository(appCtx)
     repository = repo
-    initialLoadJob =
-      scope.launch {
-        val saved = runCatching { repo.settingsFlow.first() }.getOrNull() ?: return@launch
-        _state.update { current ->
-          val lockPrefs = prefsModifiedLocally || current.isRunning
-          current.copy(
-            verifiedCount = if (statsModifiedLocally) current.verifiedCount else saved.verifiedCount,
-            currentCycleLoops = if (statsModifiedLocally) current.currentCycleLoops else saved.currentCycleLoops,
-            skippedFullCount = if (statsModifiedLocally) current.skippedFullCount else saved.skippedFullCount,
-            totalCyclesCompleted = if (statsModifiedLocally) current.totalCyclesCompleted else saved.totalCyclesCompleted,
-            totalEarnedUsd = if (statsModifiedLocally) current.totalEarnedUsd else saved.totalEarnedUsd,
-            maxLoopsPerCycle = if (lockPrefs) current.maxLoopsPerCycle else saved.maxLoopsPerCycle,
-            preferredBrowserPackage =
-              if (lockPrefs) current.preferredBrowserPackage else saved.preferredBrowserPackage,
-            showOverlayWhenIdle =
-              if (lockPrefs) current.showOverlayWhenIdle else saved.showOverlayWhenIdle,
-            ocrEnabled =
-              when {
-                !current.isOcrSupportedOnDevice -> false
-                lockPrefs -> current.ocrEnabled
-                else -> saved.ocrEnabled
-              },
-            humanModeEnabled = if (lockPrefs) current.humanModeEnabled else saved.humanModeEnabled,
-            useInstagramLiteIfAvailable =
-              if (lockPrefs) current.useInstagramLiteIfAvailable else saved.useInstagramLiteIfAvailable,
-            navigationReturnMode =
-              if (lockPrefs) current.navigationReturnMode else saved.navigationReturnMode,
-            powerLevelPercent = if (lockPrefs) current.powerLevelPercent else saved.powerLevelPercent,
-          )
-        }
-        serviceBridge?.onRefreshOverlayRequested()
-        syncKeepAliveService()
+    scope.launch {
+      val saved = repo.settingsFlow.first()
+      _state.update {
+        it.copy(
+          verifiedCount = saved.verifiedCount,
+          currentCycleLoops = saved.currentCycleLoops,
+          skippedFullCount = saved.skippedFullCount,
+          totalCyclesCompleted = saved.totalCyclesCompleted,
+          totalEarnedUsd = saved.totalEarnedUsd,
+          maxLoopsPerCycle = saved.maxLoopsPerCycle,
+          preferredBrowserPackage = saved.preferredBrowserPackage,
+          showOverlayWhenIdle = saved.showOverlayWhenIdle,
+          ocrEnabled = if (it.isOcrSupportedOnDevice) saved.ocrEnabled else false,
+          humanModeEnabled = saved.humanModeEnabled,
+          useInstagramLiteIfAvailable = saved.useInstagramLiteIfAvailable,
+          navigationReturnMode = saved.navigationReturnMode,
+          powerLevelPercent = saved.powerLevelPercent,
+        )
       }
+    }
   }
 
   fun refreshDeviceEnvironment(context: Context) {
@@ -108,10 +90,6 @@ object AutomationCoordinator {
     _state.update { it.copy(isAccessibilityEnabled = true) }
     log(LogLevel.INFO, "Service d'accessibilité connecté (${AutomationConfig.androidCompatibilitySummary()}).")
     syncKeepAliveService()
-    val current = _state.value
-    if (current.isRunning && !current.isPaused) {
-      bridge.onStartRequested()
-    }
   }
 
   fun detachService() {
@@ -154,7 +132,6 @@ object AutomationCoordinator {
   }
 
   fun closeOverlayFromHud() {
-    prefsModifiedLocally = true
     _state.update {
       it.copy(
         isHudClosedByUser = true,
@@ -168,7 +145,6 @@ object AutomationCoordinator {
   }
 
   fun reopenOverlayFromDashboard() {
-    prefsModifiedLocally = true
     _state.update {
       it.copy(
         isHudClosedByUser = false,
@@ -186,13 +162,13 @@ object AutomationCoordinator {
       log(LogLevel.WARNING, "Activez d'abord le service d'accessibilité Android.")
       return
     }
-    phaseBeforePause = AutomationPhase.OPENING_CHROME
     _state.update {
       it.copy(
         isRunning = true,
         isPaused = false,
         isHudClosedByUser = false,
         hasFollowedCurrentTask = false,
+        activeTaskType = InstagramTaskType.FOLLOW_ACCOUNT,
         pendingRewardUsd = 0.0,
         activeTargetHandle = null,
         phase = AutomationPhase.OPENING_CHROME,
@@ -200,46 +176,24 @@ object AutomationCoordinator {
     }
     log(LogLevel.INFO, "Démarrage (boucle ${current.currentCycleLoops}/${current.maxLoopsPerCycle} tâches vérifiées).")
     syncKeepAliveService()
-    val bridge = serviceBridge
-    if (bridge != null) {
-      bridge.onStartRequested()
-    } else {
-      log(LogLevel.WARNING, "Connexion au service d'accessibilité en cours…")
-    }
+    serviceBridge?.onStartRequested()
   }
 
   fun togglePause() {
-    var didToggle = false
-    var nextPausedResult = false
-    _state.update { current ->
-      if (!current.isRunning) return@update current
-      didToggle = true
-      val nextPaused = !current.isPaused
-      nextPausedResult = nextPaused
-      if (nextPaused && current.phase != AutomationPhase.PAUSED && current.phase != AutomationPhase.ERROR) {
-        phaseBeforePause = current.phase
-      }
-      val resumedPhase =
-        if (phaseBeforePause == AutomationPhase.PAUSED ||
-          phaseBeforePause == AutomationPhase.ERROR ||
-          phaseBeforePause == AutomationPhase.IDLE
-        ) {
-          AutomationPhase.OPENING_CHROME
-        } else {
-          phaseBeforePause
-        }
-      current.copy(
+    val current = _state.value
+    if (!current.isRunning) return
+    val nextPaused = !current.isPaused
+    _state.update {
+      it.copy(
         isPaused = nextPaused,
-        phase = if (nextPaused) AutomationPhase.PAUSED else resumedPhase,
+        phase = if (nextPaused) AutomationPhase.PAUSED else it.phase,
       )
     }
-    if (!didToggle) return
     log(
       LogLevel.INFO,
-      if (nextPausedResult) "Automatisation mise en pause." else "Reprise de l'automatisation.",
+      if (nextPaused) "Automatisation mise en pause." else "Reprise de l'automatisation.",
     )
-    syncKeepAliveService()
-    serviceBridge?.onPauseToggled(nextPausedResult)
+    serviceBridge?.onPauseToggled(nextPaused)
   }
 
   fun pauseForAlert(reason: String) {
@@ -254,7 +208,6 @@ object AutomationCoordinator {
   }
 
   fun stopAutomation() {
-    phaseBeforePause = AutomationPhase.IDLE
     _state.update {
       it.copy(
         isRunning = false,
@@ -262,6 +215,7 @@ object AutomationCoordinator {
         cooldownRemainingMs = 0L,
         postVerifyRemainingMs = 0L,
         hasFollowedCurrentTask = false,
+        activeTaskType = InstagramTaskType.FOLLOW_ACCOUNT,
         pendingRewardUsd = 0.0,
         activeTargetHandle = null,
         phase = AutomationPhase.IDLE,
@@ -276,16 +230,16 @@ object AutomationCoordinator {
     serviceBridge?.onOpenBrowserRequested()
   }
 
-  fun updatePhase(phase: AutomationPhase, handle: String? = _state.value.activeTargetHandle) {
-    if (phase == AutomationPhase.PAUSED || phase == AutomationPhase.ERROR) return
-    phaseBeforePause = phase
-    _state.update { current ->
-      if (current.isPaused) {
-        current.copy(activeTargetHandle = handle)
-      } else {
-        current.copy(phase = phase, activeTargetHandle = handle)
-      }
-    }
+  fun updatePhase(
+    phase: AutomationPhase,
+    handle: String? = _state.value.activeTargetHandle,
+    taskType: InstagramTaskType = _state.value.activeTaskType,
+  ) {
+    _state.update { it.copy(phase = phase, activeTargetHandle = handle, activeTaskType = taskType) }
+  }
+
+  fun setActiveTaskType(taskType: InstagramTaskType) {
+    _state.update { it.copy(activeTaskType = taskType) }
   }
 
   fun updateTelemetry(telemetry: String) {
@@ -327,7 +281,6 @@ object AutomationCoordinator {
    * Only verified tasks increment currentCycleLoops (1/50 -> 50/50).
    */
   fun recordVerifiedTask() {
-    statsModifiedLocally = true
     _state.update {
       val added = if (it.pendingRewardUsd > 0.0) it.pendingRewardUsd else 0.0
       it.copy(
@@ -344,7 +297,6 @@ object AutomationCoordinator {
    * "Toutes les places sont prises" increments skippedFullCount only — NOT currentCycleLoops.
    */
   fun recordSkippedFullTask() {
-    statsModifiedLocally = true
     _state.update {
       it.copy(
         skippedFullCount = it.skippedFullCount + 1,
@@ -355,7 +307,6 @@ object AutomationCoordinator {
   }
 
   fun beginCooldownCycle() {
-    statsModifiedLocally = true
     _state.update {
       it.copy(
         totalCyclesCompleted = it.totalCyclesCompleted + 1,
@@ -367,12 +318,12 @@ object AutomationCoordinator {
   }
 
   fun finishCooldownCycle() {
-    statsModifiedLocally = true
     _state.update {
       it.copy(
         currentCycleLoops = 0,
         cooldownRemainingMs = 0L,
         hasFollowedCurrentTask = false,
+        activeTaskType = InstagramTaskType.FOLLOW_ACCOUNT,
         pendingRewardUsd = 0.0,
         activeTargetHandle = null,
         phase = AutomationPhase.OPENING_CHROME,
@@ -391,7 +342,6 @@ object AutomationCoordinator {
     navigationReturnMode: NavigationReturnMode = _state.value.navigationReturnMode,
     powerLevelPercent: Int = _state.value.powerLevelPercent,
   ) {
-    prefsModifiedLocally = true
     val clampedPower =
       powerLevelPercent.coerceIn(PerformanceEngine.MIN_POWER_PERCENT, PerformanceEngine.MAX_POWER_PERCENT)
     _state.update {
@@ -411,7 +361,6 @@ object AutomationCoordinator {
   }
 
   fun resetStats() {
-    statsModifiedLocally = true
     _state.update {
       it.copy(
         verifiedCount = 0,
@@ -422,10 +371,7 @@ object AutomationCoordinator {
         pendingRewardUsd = 0.0,
       )
     }
-    scope.launch {
-      initialLoadJob?.join()
-      runCatching { repository?.resetStats() }
-    }
+    scope.launch { repository?.resetStats() }
     log(LogLevel.INFO, "Compteurs et gains réinitialisés.")
   }
 
@@ -455,37 +401,31 @@ object AutomationCoordinator {
   }
 
   private fun persistPreferences() {
+    val s = _state.value
     scope.launch {
-      initialLoadJob?.join()
-      val s = _state.value
-      runCatching {
-        repository?.savePreferences(
-          maxLoopsPerCycle = s.maxLoopsPerCycle,
-          preferredBrowserPackage = s.preferredBrowserPackage,
-          showOverlayWhenIdle = s.showOverlayWhenIdle,
-          ocrEnabled = s.ocrEnabled,
-          humanModeEnabled = s.humanModeEnabled,
-          useInstagramLiteIfAvailable = s.useInstagramLiteIfAvailable,
-          navigationReturnMode = s.navigationReturnMode,
-          powerLevelPercent = s.powerLevelPercent,
-        )
-      }
+      repository?.savePreferences(
+        maxLoopsPerCycle = s.maxLoopsPerCycle,
+        preferredBrowserPackage = s.preferredBrowserPackage,
+        showOverlayWhenIdle = s.showOverlayWhenIdle,
+        ocrEnabled = s.ocrEnabled,
+        humanModeEnabled = s.humanModeEnabled,
+        useInstagramLiteIfAvailable = s.useInstagramLiteIfAvailable,
+        navigationReturnMode = s.navigationReturnMode,
+        powerLevelPercent = s.powerLevelPercent,
+      )
     }
   }
 
   private fun persistStats() {
+    val snapshot = _state.value
     scope.launch {
-      initialLoadJob?.join()
-      val snapshot = _state.value
-      runCatching {
-        repository?.saveStats(
-          verifiedCount = snapshot.verifiedCount,
-          currentCycleLoops = snapshot.currentCycleLoops,
-          skippedFullCount = snapshot.skippedFullCount,
-          totalCyclesCompleted = snapshot.totalCyclesCompleted,
-          totalEarnedUsd = snapshot.totalEarnedUsd,
-        )
-      }
+      repository?.saveStats(
+        verifiedCount = snapshot.verifiedCount,
+        currentCycleLoops = snapshot.currentCycleLoops,
+        skippedFullCount = snapshot.skippedFullCount,
+        totalCyclesCompleted = snapshot.totalCyclesCompleted,
+        totalEarnedUsd = snapshot.totalEarnedUsd,
+      )
     }
   }
 }

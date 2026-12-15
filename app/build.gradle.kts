@@ -12,14 +12,26 @@ android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
+  val betaSuffix =
+    (project.findProperty("BETA_SUFFIX") as? String ?: System.getenv("BETA_SUFFIX"))
+      ?.trim()
+      .orEmpty()
+      .replace("\"", "")
+
   defaultConfig {
     applicationId = "com.aistudio.taskpilot.vxrqkm"
     minSdk = 25
     targetSdk = 36
     versionCode = 9
     versionName = "Prbot-pre1-bfvr-fusion"
+    if (betaSuffix.isNotEmpty()) {
+      versionNameSuffix = "-$betaSuffix"
+    }
     // Passer à "false" pour la version finale afin de désactiver l'écran d'avertissement Bêta
     buildConfigField("boolean", "BETA_DISCLAIMER_ENABLED", "true")
+    buildConfigField("String", "BETA_BUILD_TAG", "\"$betaSuffix\"")
+    manifestPlaceholders["appLabel"] =
+      if (betaSuffix.isNotEmpty()) "PR BOT $betaSuffix" else "PR BOT"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

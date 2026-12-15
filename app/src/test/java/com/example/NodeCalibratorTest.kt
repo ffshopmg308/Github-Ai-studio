@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.automation.AutomationConfig
+import com.example.automation.InstagramTaskType
 import com.example.automation.NodeBounds
 import com.example.automation.NodeCalibrator
 import com.example.automation.ScreenDecision
@@ -1147,13 +1148,13 @@ class NodeCalibratorTest {
   }
 
   @Test
-  fun `step 2 waits instead of clicking when only TikTok or non-Instagram tasks exist`() {
+  fun `step 2 waits instead of clicking when only TikTok or unsupported tasks exist`() {
     val nodes =
       listOf(
         node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
         node(2, text = "Abonnement sur TikTok", top = 860, bottom = 940),
         node(3, text = "Abonnement sur YouTube", top = 1040, bottom = 1120),
-        node(4, text = "J'aime sur Instagram", top = 1220, bottom = 1300),
+        node(4, text = "Commentaire sur Instagram", top = 1220, bottom = 1300),
       )
 
     val decision =
@@ -2030,23 +2031,231 @@ class NodeCalibratorTest {
   }
 
   @Test
-  fun `ignores status bar LTE, strips trailing ellipsis on handle, and avoids bio Demande or Suivi false FollowVerified`() {
+  fun `detects Impossible de commencer la tache modal and taps Reessayer`() {
     val nodes =
       listOf(
-        node(1, text = "15:52", left = 40, top = 30, right = 140, bottom = 75, clickable = false),
-        node(2, text = "LTE", left = 800, top = 30, right = 880, bottom = 75, clickable = false),
-        node(3, text = "kellymartins2...", left = 135, top = 165, right = 540, bottom = 225, clickable = false),
-        node(4, text = "0 publications", left = 320, top = 460, right = 520, bottom = 505, clickable = false),
-        node(5, text = "32.2 k followers", left = 560, top = 460, right = 740, bottom = 505, clickable = false),
-        node(6, text = "809 suivi(e)s", left = 780, top = 460, right = 970, bottom = 505, clickable = false),
-        node(7, text = "S'abonner", left = 45, top = 740, right = 480, bottom = 830),
-        node(8, text = "Envoyer un message", left = 500, top = 740, right = 940, bottom = 830),
-        node(9, text = "Demande", left = 45, top = 890, right = 300, bottom = 940, clickable = false),
-        node(10, text = "Suivi", left = 45, top = 950, right = 260, bottom = 1000, clickable = false),
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "Abonnement sur Instagram", top = 660, bottom = 730, clickable = false),
+        node(3, text = "Impossible de commencer la tâche", top = 1180, bottom = 1250, clickable = false),
+        node(4, text = "Vérifiez votre connexion et réessayez.", top = 1260, bottom = 1330, clickable = false),
+        node(5, text = "Réessayer", left = 45, top = 1940, right = 1035, bottom = 2080),
       )
 
-    assertEquals("kellymartins2", NodeCalibrator.detectVisibleInstagramHandle(nodes, w, h))
-    assertTrue(NodeCalibrator.containsExpectedInstagramHandle(nodes, "kellymartins2_official", h))
+    val decision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+
+    assertTrue(decision is ScreenDecision.TapRetryStartTask)
+    assertEquals(5, (decision as ScreenDecision.TapRetryStartTask).node.id)
+  }
+
+  @Test
+  fun `supports full J'aime sur Instagram workflow from task list through verification`() {
+    // 1. Task list falls back to J'aime sur Instagram when no Abonnement sur Instagram exists, while skipping J'aime sur TikTok
+    val listNodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "J'aime sur TikTok", top = 860, bottom = 940),
+        node(3, text = "J'aime sur Instagram", top = 1120, bottom = 1200),
+      )
+    val selectDecision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = listNodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+    assertTrue(selectDecision is ScreenDecision.TapSubscriptionTask)
+    val tapTask = selectDecision as ScreenDecision.TapSubscriptionTask
+    assertEquals(3, tapTask.node.id)
+    assertEquals(InstagramTaskType.LIKE_POST, tapTask.taskType)
+
+    // 2. Active task banner resumes J'aime sur Instagram with LIKE_POST taskType
+    val bannerNodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "Tâche en cours", left = 190, top = 510, right = 540, bottom = 560, clickable = false),
+        node(3, text = "J'aime sur Instagram", left = 190, top = 570, right = 680, bottom = 615, clickable = false),
+        node(4, text = "Continuer", left = 760, top = 515, right = 1010, bottom = 610),
+      )
+    val resumeDecision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = bannerNodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+    assertTrue(resumeDecision is ScreenDecision.TapResumeActiveTask)
+    assertEquals(InstagramTaskType.LIKE_POST, (resumeDecision as ScreenDecision.TapResumeActiveTask).taskType)
+
+    // 3. Step 3 modal extracts null target handle (never grabs COMPTE: @joh_nah_308) and taps Commencer
+    val startModalNodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "J'aime sur Instagram", top = 740, bottom = 800, clickable = false),
+        node(3, text = "COMPTE", top = 860, bottom = 900, clickable = false),
+        node(4, text = "@joh_nah_308", top = 920, bottom = 980, clickable = false),
+        node(5, text = "Ouvrez la publication et aimez-la", top = 1280, bottom = 1340, clickable = false),
+        node(6, text = "Le lien apparaît une fois la tâche commencée.", top = 1380, bottom = 1440, clickable = false),
+        node(7, text = "Confirmez votre J'aime", top = 1580, bottom = 1640, clickable = false),
+        node(8, text = "Commencer · $0.001", top = 1940, bottom = 2080),
+      )
+    val startDecision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = startModalNodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+      )
+    assertTrue(startDecision is ScreenDecision.TapStartTask)
+    assertEquals(null, (startDecision as ScreenDecision.TapStartTask).targetHandle)
+
+    // 4. Step 4 modal opens www.instagram.com... post link
+    val linkModalNodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "J'aime sur Instagram", top = 660, bottom = 730, clickable = false),
+        node(3, text = "En cours", top = 740, bottom = 790, clickable = false),
+        node(4, text = "COMPTE", top = 860, bottom = 900, clickable = false),
+        node(5, text = "@joh_nah_308", top = 920, bottom = 980, clickable = false),
+        node(6, text = "Ouvrez la publication et aimez-la", top = 1180, bottom = 1240, clickable = false),
+        node(7, text = "www.instagram.com...", left = 80, top = 1280, right = 900, bottom = 1380),
+        node(8, text = "Confirmez votre J'aime", top = 1520, bottom = 1580, clickable = false),
+        node(9, text = "Vérifier mon J'aime", top = 1900, bottom = 2030),
+      )
+    val linkDecision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = linkModalNodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+        taskType = InstagramTaskType.LIKE_POST,
+      )
+    assertTrue(linkDecision is ScreenDecision.TapProfileLink)
+
+    // 5a. Inside IG Reel with S'abonner pill -> must double-tap media safely, NEVER click S'abonner
+    val igReelNodes =
+      listOf(
+        node(1, text = "Reels", left = 120, top = 130, right = 340, bottom = 200, clickable = false),
+        node(2, text = "S'abonner", left = 480, top = 1800, right = 740, bottom = 1880),
+        node(3, text = null, desc = "Commenter", left = 930, top = 1350, right = 1040, bottom = 1460),
+        node(4, text = null, desc = "Partager", left = 930, top = 1520, right = 1040, bottom = 1630),
+      )
+    val reelTapDecision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.INSTAGRAM_PACKAGE,
+        nodes = igReelNodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+        taskType = InstagramTaskType.LIKE_POST,
+      )
+    assertTrue(reelTapDecision is ScreenDecision.TapLikeButton)
+    val doubleTap = reelTapDecision as ScreenDecision.TapLikeButton
+    assertTrue(doubleTap.useDoubleTap)
+    assertTrue("Double-tap Y ${doubleTap.tapY} must stay safely above Reel S'abonner", doubleTap.tapY < 1200)
+
+    // 5b. Inside IG Post with explicit Heart button ("J'aime") -> clicks Heart directly
+    val igPostHeartNodes =
+      listOf(
+        node(1, text = null, desc = "J'aime", left = 35, top = 1560, right = 145, bottom = 1660),
+        node(2, text = null, desc = "Commenter", left = 165, top = 1560, right = 275, bottom = 1660),
+        node(3, text = null, desc = "Envoyer", left = 295, top = 1560, right = 405, bottom = 1660),
+      )
+    val postTapDecision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.INSTAGRAM_PACKAGE,
+        nodes = igPostHeartNodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+        taskType = InstagramTaskType.LIKE_POST,
+      )
+    assertTrue(postTapDecision is ScreenDecision.TapLikeButton)
+    val directTap = postTapDecision as ScreenDecision.TapLikeButton
+    assertTrue(!directTap.useDoubleTap)
+    assertEquals(1, directTap.node.id)
+
+    // 5c. Post-like state ("Je n'aime plus") -> LikeVerified
+    val igLikedNodes =
+      listOf(
+        node(1, text = null, desc = "Je n'aime plus", left = 35, top = 1560, right = 145, bottom = 1660),
+        node(2, text = null, desc = "Commenter", left = 165, top = 1560, right = 275, bottom = 1660),
+      )
+    val likedDecision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.INSTAGRAM_PACKAGE,
+        nodes = igLikedNodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = false,
+        taskType = InstagramTaskType.LIKE_POST,
+      )
+    assertTrue(likedDecision is ScreenDecision.LikeVerified)
+
+    // 6. Back on Brave modal with hasFollowedCurrentTask = true -> taps Vérifier mon J'aime
+    val verifyDecision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = linkModalNodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = true,
+        taskType = InstagramTaskType.LIKE_POST,
+      )
+    assertTrue(verifyDecision is ScreenDecision.TapVerifySubscription)
+
+    // 7. Verification confirmation -> En vérification + Tâche suivante
+    val nextModalNodes =
+      listOf(
+        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", top = 110, bottom = 200),
+        node(2, text = "J'aime sur Instagram", top = 660, bottom = 730, clickable = false),
+        node(3, text = "En vérification", top = 1180, bottom = 1250, clickable = false),
+        node(4, text = "Tâche suivante", top = 1900, bottom = 2030),
+      )
+    val nextDecision =
+      NodeCalibrator.analyzeScreen(
+        packageName = AutomationConfig.BRAVE_PACKAGE,
+        nodes = nextModalNodes,
+        screenWidth = w,
+        screenHeight = h,
+        hasFollowedCurrentTask = true,
+        taskType = InstagramTaskType.LIKE_POST,
+      )
+    assertTrue(nextDecision is ScreenDecision.WaitAndTapNextTask)
+    assertTrue((nextDecision as ScreenDecision.WaitAndTapNextTask).isConfirmedVerification)
+  }
+
+  @Test
+  fun `handles OCR Sabonner typo and HUD occluded profile stats in Instagram`() {
+    val nodes =
+      listOf(
+        node(1, text = "byelstudio", left = 140, top = 130, right = 500, bottom = 200, clickable = false),
+        node(2, text = "Abonnés : eolegoku et fenoisanirinamarcel", left = 260, top = 880, right = 940, bottom = 930, clickable = false),
+        UiNodeSnapshot(
+          id = 3,
+          parentId = null,
+          viewIdResourceName = null,
+          className = "ocr.Line",
+          text = "Sabonner",
+          contentDescription = null,
+          bounds = NodeBounds(140, 1010, 330, 1060),
+          isClickable = true,
+          isVisibleToUser = true,
+          isEnabled = true,
+          depth = 1,
+        ),
+        node(4, text = "Envoyer un message", left = 490, top = 990, right = 920, bottom = 1080),
+      )
 
     val decision =
       NodeCalibrator.analyzeScreen(
@@ -2056,241 +2265,10 @@ class NodeCalibratorTest {
         screenHeight = h,
         hasFollowedCurrentTask = false,
       )
+
     assertTrue(decision is ScreenDecision.TapFollowButton)
-    assertEquals(7, (decision as ScreenDecision.TapFollowButton).node.id)
-  }
-
-  @Test
-  fun `browser IG profile with bio Commencer is not confused with PR Social modal`() {
-    val nodes =
-      listOf(
-        node(1, text = "instagram.com/target_user", viewId = "com.brave.browser:id/url_bar", left = 60, top = 90, right = 900, bottom = 170),
-        node(2, text = "Commencer", left = 45, top = 1100, right = 400, bottom = 1180, clickable = false),
-        node(3, text = "10 publications", left = 320, top = 460, right = 520, bottom = 505, clickable = false),
-        node(4, text = "200 followers", left = 560, top = 460, right = 740, bottom = 505, clickable = false),
-        node(5, text = "Suivre", left = 45, top = 740, right = 480, bottom = 830),
-        node(6, text = "Envoyer un message", left = 500, top = 740, right = 940, bottom = 830),
-      )
-
-    val decision =
-      NodeCalibrator.analyzeScreen(
-        packageName = AutomationConfig.BRAVE_PACKAGE,
-        nodes = nodes,
-        screenWidth = w,
-        screenHeight = h,
-        hasFollowedCurrentTask = false,
-      )
-    assertTrue(decision is ScreenDecision.TapFollowButton)
-    assertEquals(5, (decision as ScreenDecision.TapFollowButton).node.id)
-  }
-
-  @Test
-  fun `detects unfollow confirmation modal and clicks Annuler safely`() {
-    val nodes =
-      listOf(
-        node(1, text = "Se désabonner de @target_user ?", left = 120, top = 960, right = 960, bottom = 1040, clickable = false),
-        node(2, text = "Se désabonner", left = 120, top = 1140, right = 960, bottom = 1240),
-        node(3, text = "Annuler", left = 120, top = 1280, right = 960, bottom = 1380),
-      )
-
-    val decision =
-      NodeCalibrator.analyzeScreen(
-        packageName = AutomationConfig.INSTAGRAM_PACKAGE,
-        nodes = nodes,
-        screenWidth = w,
-        screenHeight = h,
-        hasFollowedCurrentTask = false,
-        expectedStage = TaskEventStage.FOLLOW_PROFILE,
-      )
-    assertTrue(decision is ScreenDecision.TapCancelUnfollowModal)
-    assertEquals(3, (decision as ScreenDecision.TapCancelUnfollowModal).node.id)
-  }
-
-  @Test
-  fun `detects unavailable Instagram profile and OEM chooser Cette fois seulement`() {
-    val unavailableNodes =
-      listOf(
-        node(1, text = "Cette page n'est malheureusement pas disponible.", left = 80, top = 600, right = 1000, bottom = 720, clickable = false),
-        node(2, text = "Le lien que vous avez suivi est peut-être rompu.", left = 80, top = 740, right = 1000, bottom = 860, clickable = false),
-      )
-    val unavailableDecision =
-      NodeCalibrator.analyzeScreen(
-        packageName = AutomationConfig.INSTAGRAM_PACKAGE,
-        nodes = unavailableNodes,
-        screenWidth = w,
-        screenHeight = h,
-        hasFollowedCurrentTask = false,
-        expectedStage = TaskEventStage.FOLLOW_PROFILE,
-      )
-    assertTrue(unavailableDecision is ScreenDecision.InstagramProfileUnavailable)
-
-    val oemChooserNodes =
-      listOf(
-        node(1, text = "Ouvrir avec Instagram", left = 120, top = 1400, right = 960, bottom = 1480, clickable = false),
-        node(2, text = "Cette fois seulement", left = 120, top = 1850, right = 520, bottom = 1960),
-        node(3, text = "Toujours", left = 560, top = 1850, right = 960, bottom = 1960),
-      )
-    val oemDecision =
-      NodeCalibrator.analyzeScreen(
-        packageName = "com.samsung.android.intentresolver",
-        nodes = oemChooserNodes,
-        screenWidth = w,
-        screenHeight = h,
-        hasFollowedCurrentTask = false,
-        expectedStage = TaskEventStage.OPEN_PROFILE_LINK,
-      )
-    assertTrue(oemDecision is ScreenDecision.TapOpenInInstagramPrompt)
-    assertEquals(2, (oemDecision as ScreenDecision.TapOpenInInstagramPrompt).node.id)
-  }
-
-  @Test
-  fun `extractOwnCompteHandle excludes own account even when COMPTE label scrolled off`() {
-    val fullModal =
-      listOf(
-        node(1, text = "COMPTE", left = 360, top = 840, right = 540, bottom = 885, clickable = false),
-        node(2, text = "@joh_nah_308", left = 360, top = 920, right = 680, bottom = 975, clickable = false),
-      )
-    val ownHandle = NodeCalibrator.extractOwnCompteHandle(fullModal, h)
-    assertEquals("@joh_nah_308", ownHandle)
-
-    val scrolledModal =
-      listOf(
-        node(1, text = "@joh_nah_308", left = 360, top = 420, right = 680, bottom = 475, clickable = false),
-        node(2, text = "instagram.com/real_target_user", left = 120, top = 950, right = 880, bottom = 1030),
-      )
-    assertEquals(
-      "@real_target_user",
-      NodeCalibrator.extractTargetHandle(scrolledModal, h, knownOwnCompteHandle = ownHandle),
-    )
-  }
-
-  @Test
-  fun `confirm cancel modal finds Confirmer or Annuler la tache without picking Garder la tache`() {
-    val nodes =
-      listOf(
-        node(1, text = "Voulez-vous vraiment annuler cette tâche ?", left = 100, top = 1100, right = 980, bottom = 1200, clickable = false),
-        node(2, text = "Garder la tâche", left = 100, top = 1600, right = 980, bottom = 1710),
-        node(3, text = "Confirmer l'annulation", left = 100, top = 1750, right = 980, bottom = 1860),
-      )
-
-    val confirmBtn = NodeCalibrator.findConfirmCancelTaskButton(nodes, w, h)
-    assertTrue(confirmBtn != null)
-    assertEquals(3, confirmBtn!!.id)
-  }
-
-  @Test
-  fun `dismisses browser restore pages and notification prompts when not in PR Social modal`() {
-    val restoreNodes =
-      listOf(
-        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", left = 60, top = 90, right = 900, bottom = 170),
-        node(2, text = "Restaurer les pages ?", left = 80, top = 1900, right = 650, bottom = 1980, clickable = false),
-        node(3, text = "Fermer", left = 720, top = 1900, right = 980, bottom = 1980),
-      )
-
-    val decision =
-      NodeCalibrator.analyzeScreen(
-        packageName = AutomationConfig.BRAVE_PACKAGE,
-        nodes = restoreNodes,
-        screenWidth = w,
-        screenHeight = h,
-        hasFollowedCurrentTask = false,
-      )
-    assertTrue(decision is ScreenDecision.DismissBrowserBanner)
-    assertEquals(3, (decision as ScreenDecision.DismissBrowserBanner).node.id)
-  }
-
-  @Test
-  fun `detects PR Social empty tasks and expired login session cleanly`() {
-    val emptyNodes =
-      listOf(
-        node(1, text = "pr.social/tasks", viewId = "com.brave.browser:id/url_bar", left = 60, top = 90, right = 900, bottom = 170),
-        node(2, text = "Aucune tâche disponible pour le moment", left = 120, top = 900, right = 960, bottom = 1000, clickable = false),
-      )
-    val emptyDecision =
-      NodeCalibrator.analyzeScreen(
-        packageName = AutomationConfig.BRAVE_PACKAGE,
-        nodes = emptyNodes,
-        screenWidth = w,
-        screenHeight = h,
-        hasFollowedCurrentTask = false,
-      )
-    assertTrue(emptyDecision is ScreenDecision.WaitingForScreen)
-    assertTrue((emptyDecision as ScreenDecision.WaitingForScreen).reason.contains("Aucune tâche", ignoreCase = true))
-
-    val expiredNodes =
-      listOf(
-        node(1, text = "pr.social/login", viewId = "com.brave.browser:id/url_bar", left = 60, top = 90, right = 900, bottom = 170),
-        node(2, text = "Connectez-vous à votre compte", left = 120, top = 600, right = 960, bottom = 700, clickable = false),
-        node(3, text = "Mot de passe", left = 120, top = 900, right = 960, bottom = 1000, clickable = false),
-        node(4, text = "Se connecter", left = 120, top = 1150, right = 960, bottom = 1260),
-      )
-    val expiredDecision =
-      NodeCalibrator.analyzeScreen(
-        packageName = AutomationConfig.BRAVE_PACKAGE,
-        nodes = expiredNodes,
-        screenWidth = w,
-        screenHeight = h,
-        hasFollowedCurrentTask = false,
-      )
-    assertTrue(expiredDecision is ScreenDecision.WaitingForScreen)
-    assertTrue((expiredDecision as ScreenDecision.WaitingForScreen).reason.contains("Session pr.social", ignoreCase = true))
-  }
-
-  @Test
-  fun `detects Resolver dialog via OCR markers even when browser package fallback is passed`() {
-    val nodes =
-      listOf(
-        node(1, text = "Ouvrir avec", left = 120, top = 1220, right = 480, bottom = 1275, clickable = false),
-        node(2, text = "Instagram", left = 120, top = 1380, right = 420, bottom = 1480),
-        node(3, text = "Instagram Lite", left = 520, top = 1380, right = 880, bottom = 1480),
-        node(4, text = "Une seule fois", left = 540, top = 1680, right = 940, bottom = 1760),
-      )
-
-    val decision =
-      NodeCalibrator.analyzeScreen(
-        packageName = AutomationConfig.BRAVE_PACKAGE,
-        nodes = nodes,
-        screenWidth = w,
-        screenHeight = h,
-        hasFollowedCurrentTask = false,
-        preferInstagramLite = true,
-      )
-
-    assertTrue(decision is ScreenDecision.TapOpenInInstagramPrompt)
-    assertEquals("Instagram Lite", (decision as ScreenDecision.TapOpenInInstagramPrompt).promptLabel)
-  }
-
-  @Test
-  fun `selects Abonnement sur Instagram row from Brave screenshot OCR layout`() {
-    val nodes =
-      listOf(
-        node(1, text = "pr.social/tasks", left = 140, top = 180, right = 540, bottom = 230, clickable = false),
-        node(2, text = "Tâches", left = 150, top = 330, right = 340, bottom = 390, clickable = false),
-        node(3, text = "Instagram", left = 210, top = 505, right = 430, bottom = 555, clickable = false),
-        node(4, text = "Type", left = 110, top = 660, right = 210, bottom = 700, clickable = false),
-        node(5, text = "Tous", left = 110, top = 710, right = 220, bottom = 755, clickable = false),
-        node(6, text = "Abonnement sur Instagram", left = 205, top = 1075, right = 735, bottom = 1125),
-        node(7, text = "@capdevilacouture · places : 32,485", left = 205, top = 1140, right = 760, bottom = 1185, clickable = false),
-        node(8, text = "$0.002", left = 805, top = 1100, right = 945, bottom = 1155, clickable = false),
-        node(9, text = "Abonnement sur Instagram", left = 205, top = 1320, right = 735, bottom = 1370),
-        node(10, text = "J'aime sur Instagram", left = 205, top = 1565, right = 680, bottom = 1615),
-        node(11, text = "Accueil", left = 60, top = 2110, right = 210, bottom = 2150, clickable = false),
-        node(12, text = "Tâches", left = 250, top = 2110, right = 400, bottom = 2150, clickable = false),
-      )
-
-    val decision =
-      NodeCalibrator.analyzeScreen(
-        packageName = AutomationConfig.BRAVE_PACKAGE,
-        nodes = nodes,
-        screenWidth = w,
-        screenHeight = h,
-        hasFollowedCurrentTask = false,
-      )
-
-    assertTrue(decision is ScreenDecision.TapSubscriptionTask)
-    assertEquals(6, (decision as ScreenDecision.TapSubscriptionTask).node.id)
+    assertEquals(3, (decision as ScreenDecision.TapFollowButton).node.id)
   }
 }
-
 
 

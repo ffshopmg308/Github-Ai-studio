@@ -20,30 +20,15 @@ data class OcrAnalysisResult(
   val decision: ScreenDecision,
   val recognizedLineCount: Int,
   val orangeButtonY: Int?,
-  val recognizedNodes: List<UiNodeSnapshot> = emptyList(),
+  val ocrNodes: List<UiNodeSnapshot> = emptyList(),
 )
 
 class OcrScreenRecognizer {
-
-  @Volatile var lastScreenshotErrorCode: Int = 0
-    private set
-
-  @Volatile private var hasCompletedFirstOcr: Boolean = false
-
-  @Volatile private var adaptiveMinIntervalMs: Long =
-    if (Build.VERSION.SDK_INT in Build.VERSION_CODES.R..Build.VERSION_CODES.TIRAMISU) 1_050L else 280L
-
-  fun effectiveCooldownMs(requestedThrottleMs: Long): Long =
-    maxOf(requestedThrottleMs, adaptiveMinIntervalMs)
 
   private val recognizer by lazy {
     runCatching {
       TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     }.getOrNull()
-  }
-
-  fun warmUp() {
-    runCatching { recognizer }
   }
 
   suspend fun captureAndAnalyze(
@@ -57,12 +42,13 @@ class OcrScreenRecognizer {
     preferredBrowserPackage: String = AutomationConfig.CHROME_PACKAGE,
     recentlyTappedFollow: Boolean = false,
     lastFollowTapY: Int = -1,
+    recentlyTappedLike: Boolean = false,
+    taskType: InstagramTaskType = InstagramTaskType.FOLLOW_ACCOUNT,
     isBrowserOnInstagramHint: Boolean = false,
     isOnPrSocialHint: Boolean = false,
     pixelScanStridePx: Int = 3,
     ignoreOverlayRect: Rect? = null,
     expectedStage: TaskEventStage? = null,
-    knownOwnCompteHandle: String? = null,
   ): OcrAnalysisResult? {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
 
@@ -108,7 +94,7 @@ class OcrScreenRecognizer {
             decision = recentsHit,
             recognizedLineCount = ocrNodes.size,
             orangeButtonY = null,
-            recognizedNodes = ocrNodes,
+            ocrNodes = ocrNodes,
           )
         }
       }
@@ -125,18 +111,19 @@ class OcrScreenRecognizer {
           preferInstagramLite = preferInstagramLite,
           recentlyTappedFollow = recentlyTappedFollow,
           lastFollowTapY = lastFollowTapY,
+          recentlyTappedLike = recentlyTappedLike,
+          taskType = taskType,
           isBrowserOnInstagramHint = isBrowserOnInstagramHint,
           isOnPrSocialHint = isOnPrSocialHint,
           pixelScanStridePx = stride,
           ignoreRect = paddedIgnore,
           expectedStage = expectedStage,
-          knownOwnCompteHandle = knownOwnCompteHandle,
         )
       OcrAnalysisResult(
         decision = decision,
         recognizedLineCount = ocrNodes.size,
         orangeButtonY = orangeCenterY,
-        recognizedNodes = ocrNodes,
+        ocrNodes = ocrNodes,
       )
     } finally {
       if (!bitmap.isRecycled) {
@@ -169,100 +156,68 @@ class OcrScreenRecognizer {
   }
 
   @RequiresApi(Build.VERSION_CODES.R)
-  private suspend fun captureSoftwareBitmap(service: AccessibilityService): Bitmap? {
-    val result =
-      withTimeoutOrNull(2_400L) {
-        suspendCancellableCoroutine { cont ->
-          runCatching {
-            service.takeScreenshot(
-              Display.DEFAULT_DISPLAY,
-              service.mainExecutor,
-              object : AccessibilityService.TakeScreenshotCallback {
-                override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
-                  lastScreenshotErrorCode = 0
-                  val hwBuffer = screenshot.hardwareBuffer
-                  val softwareBitmap =
-                    try {
-                      val hwBitmap = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
-                      val copy = hwBitmap?.copy(Bitmap.Config.ARGB_8888, false)
-                      hwBitmap?.recycle()
-                      copy
-                    } catch (_: Throwable) {
-                      null
-                    } finally {
-                      runCatching { hwBuffer.close() }
-                    }
-                  if (softwareBitmap == null) {
-                    lastScreenshotErrorCode = -1
+  private suspend fun captureSoftwareBitmap(service: AccessibilityService): Bitmap? =
+    withTimeoutOrNull(1_800L) {
+      suspendCancellableCoroutine { cont ->
+        runCatching {
+          service.takeScreenshot(
+            Display.DEFAULT_DISPLAY,
+            service.mainExecutor,
+            object : AccessibilityService.TakeScreenshotCallback {
+              override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                val hwBuffer = screenshot.hardwareBuffer
+                val softwareBitmap =
+                  try {
+                    val hwBitmap = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
+                    val copy = hwBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+                    hwBitmap?.recycle()
+                    copy
+                  } catch (_: Throwable) {
+                    null
+                  } finally {
+                    runCatching { hwBuffer.close() }
                   }
-                  if (cont.isActive) {
-                    cont.resume(softwareBitmap)
-                  } else {
-                    softwareBitmap?.recycle()
-                  }
+                if (cont.isActive) {
+                  cont.resume(softwareBitmap)
+                } else {
+                  softwareBitmap?.recycle()
                 }
+              }
 
-                override fun onFailure(errorCode: Int) {
-                  lastScreenshotErrorCode = errorCode
-                  if (errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
-                    adaptiveMinIntervalMs = maxOf(adaptiveMinIntervalMs, 1_120L)
-                  }
-                  if (cont.isActive) cont.resume(null)
-                }
-              },
-            )
-          }.onFailure {
-            lastScreenshotErrorCode = -1
-            if (cont.isActive) cont.resume(null)
-          }
+              override fun onFailure(errorCode: Int) {
+                if (cont.isActive) cont.resume(null)
+              }
+            },
+          )
+        }.onFailure {
+          if (cont.isActive) cont.resume(null)
         }
       }
-    if (result == null && lastScreenshotErrorCode == 0) {
-      lastScreenshotErrorCode = -2
     }
-    return result
-  }
 
   private suspend fun recognizeText(bitmap: Bitmap): Text? {
-    val client =
-      recognizer ?: run {
-        lastScreenshotErrorCode = -3
-        return null
-      }
-    if (bitmap.isRecycled) {
-      lastScreenshotErrorCode = -3
-      return null
-    }
-    val timeoutMs = if (hasCompletedFirstOcr) 3_200L else 5_500L
-    val recognized =
-      withTimeoutOrNull(timeoutMs) {
-        suspendCancellableCoroutine { cont ->
-          runCatching {
-            val image = InputImage.fromBitmap(bitmap, 0)
-            client
-              .process(image)
-              .addOnSuccessListener { result ->
-                hasCompletedFirstOcr = true
-                if (cont.isActive) cont.resume(result)
-              }
-              .addOnFailureListener {
-                lastScreenshotErrorCode = -3
-                if (cont.isActive) cont.resume(null)
-              }
-              .addOnCanceledListener {
-                lastScreenshotErrorCode = -3
-                if (cont.isActive) cont.resume(null)
-              }
-          }.onFailure {
-            lastScreenshotErrorCode = -3
-            if (cont.isActive) cont.resume(null)
-          }
+    val client = recognizer ?: return null
+    if (bitmap.isRecycled) return null
+    return withTimeoutOrNull(2_500L) {
+      suspendCancellableCoroutine { cont ->
+        runCatching {
+          val image = InputImage.fromBitmap(bitmap, 0)
+          client
+            .process(image)
+            .addOnSuccessListener { result ->
+              if (cont.isActive) cont.resume(result)
+            }
+            .addOnFailureListener {
+              if (cont.isActive) cont.resume(null)
+            }
+            .addOnCanceledListener {
+              if (cont.isActive) cont.resume(null)
+            }
+        }.onFailure {
+          if (cont.isActive) cont.resume(null)
         }
       }
-    if (recognized == null && lastScreenshotErrorCode == 0) {
-      lastScreenshotErrorCode = -3
     }
-    return recognized
   }
 
   private fun overlapsIgnoreRect(box: Rect, ignoreRect: Rect?): Boolean {
@@ -411,7 +366,6 @@ class OcrScreenRecognizer {
     maxY: Int,
     ignoreRect: Rect?,
     stridePx: Int = 3,
-    preferredY: Int? = null,
   ): BlueButtonBand? {
     val w = bitmap.width
     val h = bitmap.height
@@ -419,75 +373,39 @@ class OcrScreenRecognizer {
     val endY = maxY.coerceIn(startY, h - 1)
     if (endY - startY < (h * 0.022f).toInt()) return null
 
-    // Sample left cap & right cap of the pill rather than the center where white text ("S'abonner"/"Suivre") sits
-    val leftCapXs = intArrayOf((w * 0.055f).toInt(), (w * 0.085f).toInt(), (w * 0.115f).toInt())
-    val halfRightCapXs = intArrayOf((w * 0.375f).toInt(), (w * 0.405f).toInt(), (w * 0.435f).toInt())
-    val fullRightXs = intArrayOf((w * 0.70f).toInt(), (w * 0.77f).toInt(), (w * 0.83f).toInt())
-
-    val minBlueHeight = (h * 0.015f).toInt().coerceAtLeast(18)
-    val maxBlueHeight = (h * 0.075f).toInt().coerceAtLeast(minBlueHeight + 20)
-    val candidates = mutableListOf<BlueButtonBand>()
+    val leftXs = intArrayOf((w * 0.07f).toInt(), (w * 0.12f).toInt(), (w * 0.18f).toInt())
+    val midRightXs = intArrayOf((w * 0.24f).toInt(), (w * 0.29f).toInt(), (w * 0.34f).toInt(), (w * 0.40f).toInt())
+    val farRightXs = intArrayOf((w * 0.68f).toInt(), (w * 0.76f).toInt(), (w * 0.84f).toInt())
 
     var bandStart = -1
-    var lastHitY = -1
     var fullWidthHits = 0
     var bandRows = 0
-    var consecutiveMisses = 0
-
-    fun finalizeBand(endBandY: Int) {
-      if (bandStart == -1) return
-      val effectiveEnd = if (lastHitY >= bandStart) lastHitY + stridePx else endBandY
-      val bandHeight = effectiveEnd - bandStart
-      if (bandHeight in minBlueHeight..maxBlueHeight && bandRows >= 3) {
-        candidates.add(
-          BlueButtonBand(
-            top = bandStart,
-            bottom = effectiveEnd.coerceAtMost(endY),
-            isFullWidth = fullWidthHits * 2 >= bandRows,
-          ),
-        )
-      }
-      bandStart = -1
-      lastHitY = -1
-      fullWidthHits = 0
-      bandRows = 0
-      consecutiveMisses = 0
-    }
+    var bestBand: BlueButtonBand? = null
+    val minBlueHeight = (h * 0.015f).toInt().coerceAtLeast(18)
 
     var y = startY
     while (y < endY) {
       var leftHits = 0
-      var leftVisible = 0
-      var halfRightHits = 0
-      var halfRightVisible = 0
-      var fullRightHits = 0
-      var fullRightVisible = 0
-
-      for (x in leftCapXs) {
+      var midRightHits = 0
+      var farRightHits = 0
+      for (x in leftXs) {
         val cx = x.coerceIn(0, w - 1)
         if (ignoreRect?.contains(cx, y) == true) continue
-        leftVisible++
         if (isInstagramBlue(bitmap.getPixel(cx, y))) leftHits++
       }
-      for (x in halfRightCapXs) {
+      for (x in midRightXs) {
         val cx = x.coerceIn(0, w - 1)
         if (ignoreRect?.contains(cx, y) == true) continue
-        halfRightVisible++
-        if (isInstagramBlue(bitmap.getPixel(cx, y))) halfRightHits++
+        if (isInstagramBlue(bitmap.getPixel(cx, y))) midRightHits++
       }
-      for (x in fullRightXs) {
+      for (x in farRightXs) {
         val cx = x.coerceIn(0, w - 1)
         if (ignoreRect?.contains(cx, y) == true) continue
-        fullRightVisible++
-        if (isInstagramBlue(bitmap.getPixel(cx, y))) fullRightHits++
+        if (isInstagramBlue(bitmap.getPixel(cx, y))) farRightHits++
       }
 
-      val hasLeftCap = leftHits >= 2 || (leftVisible <= 1 && leftHits == 1)
-      val hasHalfRightCap = halfRightHits >= 2 || (halfRightVisible <= 1 && halfRightHits == 1)
-      val hasFullRightCap = fullRightHits >= 2 || (fullRightVisible == 1 && fullRightHits == 1)
-
-      val isFullWidthRow = hasLeftCap && hasFullRightCap
-      val isHalfWidthRow = hasLeftCap && hasHalfRightCap
+      val isFullWidthRow = (leftHits >= 2 && farRightHits >= 2) || (leftHits >= 2 && midRightHits >= 2 && farRightHits >= 1)
+      val isHalfWidthRow = leftHits >= 1 && midRightHits >= 1 && (leftHits + midRightHits) >= 3
 
       if (isFullWidthRow || isHalfWidthRow) {
         if (bandStart == -1) {
@@ -495,26 +413,24 @@ class OcrScreenRecognizer {
           fullWidthHits = 0
           bandRows = 0
         }
-        lastHitY = y
-        consecutiveMisses = 0
         bandRows++
         if (isFullWidthRow) fullWidthHits++
       } else if (bandStart != -1) {
-        consecutiveMisses++
-        if (consecutiveMisses > 1) {
-          finalizeBand(y)
+        val bandHeight = y - bandStart
+        if (bandHeight >= minBlueHeight && bestBand == null) {
+          bestBand = BlueButtonBand(bandStart, y, isFullWidth = fullWidthHits * 2 >= bandRows)
         }
+        bandStart = -1
       }
       y += stridePx
     }
-    finalizeBand(endY)
-
-    if (candidates.isEmpty()) return null
-    return if (preferredY != null) {
-      candidates.minByOrNull { abs(it.centerY - preferredY) }
-    } else {
-      candidates.first()
+    if (bandStart != -1) {
+      val bandHeight = endY - bandStart
+      if (bandHeight >= minBlueHeight && bestBand == null) {
+        bestBand = BlueButtonBand(bandStart, endY, isFullWidth = fullWidthHits * 2 >= bandRows.coerceAtLeast(1))
+      }
     }
+    return bestBand
   }
 
   private fun hasBluePillAroundPoint(bitmap: Bitmap, cx: Int, cy: Int): Boolean {
@@ -554,7 +470,101 @@ class OcrScreenRecognizer {
     val r = Color.red(pixel)
     val g = Color.green(pixel)
     val b = Color.blue(pixel)
-    return r <= 160 && g in 30..205 && b >= 135 && (b - r) >= 35 && (b - g) >= 8
+    return r <= 160 && g in 25..210 && b >= 135 && (b - r) >= 35 && (b - g) >= 10
+  }
+
+  private fun isInstagramRedHeart(pixel: Int): Boolean {
+    val r = Color.red(pixel)
+    val g = Color.green(pixel)
+    val b = Color.blue(pixel)
+    return r >= 195 && g <= 85 && b <= 105 && (r - g) >= 115 && (r - b) >= 100
+  }
+
+  private fun hasCompactRedHeartInRegion(
+    bitmap: Bitmap,
+    ignoreRect: Rect?,
+    minX: Int,
+    maxX: Int,
+    minY: Int,
+    maxY: Int,
+    stepX: Int,
+    stepY: Int,
+  ): Boolean {
+    val w = bitmap.width
+    val h = bitmap.height
+    val maxCompactSpan = (w * 0.11f).toInt()
+    val bandHeight = (h * 0.055f).toInt().coerceAtLeast(36)
+
+    var consecutiveRows = 0
+    var y = minY.coerceIn(0, h - 1)
+    val endY = maxY.coerceIn(y, h - 1)
+    while (y <= endY) {
+      var rowHits = 0
+      var firstHitX = -1
+      var lastHitX = -1
+      var x = minX.coerceIn(0, w - 1)
+      val endX = maxX.coerceIn(x, w - 1)
+      while (x <= endX) {
+        if (ignoreRect?.contains(x, y) != true && isInstagramRedHeart(bitmap.getPixel(x, y))) {
+          rowHits++
+          if (firstHitX == -1) firstHitX = x
+          lastHitX = x
+        }
+        x += stepX
+      }
+      val rowCompact = rowHits >= 2 && (lastHitX - firstHitX) <= maxCompactSpan
+      if (rowCompact) {
+        consecutiveRows++
+        if (consecutiveRows * stepY >= (bandHeight / 3).coerceAtLeast(10)) {
+          return true
+        }
+      } else {
+        consecutiveRows = 0
+      }
+      y += stepY
+    }
+    return false
+  }
+
+  private fun hasInstagramRedHeartIndicator(
+    bitmap: Bitmap,
+    ignoreRect: Rect?,
+    stridePx: Int,
+    checkLeftPostZone: Boolean,
+  ): Boolean {
+    val w = bitmap.width
+    val h = bitmap.height
+    val stepX = (stridePx * 2).coerceIn(4, 10)
+    val stepY = (stridePx * 2).coerceIn(4, 10)
+
+    // Reels right action column (heart sits at x ~ 90..97%, y ~ 36..72%)
+    val inReelRightColumn =
+      hasCompactRedHeartInRegion(
+        bitmap = bitmap,
+        ignoreRect = ignoreRect,
+        minX = (w * 0.85f).toInt(),
+        maxX = (w * 0.985f).toInt(),
+        minY = (h * 0.34f).toInt(),
+        maxY = (h * 0.76f).toInt(),
+        stepX = stepX,
+        stepY = stepY,
+      )
+    if (inReelRightColumn) return true
+
+    // Standard Post / Web IG action row below media (only checked right after a Like tap/double-tap)
+    if (checkLeftPostZone) {
+      return hasCompactRedHeartInRegion(
+        bitmap = bitmap,
+        ignoreRect = ignoreRect,
+        minX = (w * 0.02f).toInt(),
+        maxX = (w * 0.22f).toInt(),
+        minY = (h * 0.48f).toInt(),
+        maxY = (h * 0.88f).toInt(),
+        stepX = stepX,
+        stepY = stepY,
+      )
+    }
+    return false
   }
 
   private fun decideFromOcrAndColor(
@@ -567,12 +577,13 @@ class OcrScreenRecognizer {
     preferInstagramLite: Boolean,
     recentlyTappedFollow: Boolean,
     lastFollowTapY: Int,
+    recentlyTappedLike: Boolean,
+    taskType: InstagramTaskType,
     isBrowserOnInstagramHint: Boolean,
     isOnPrSocialHint: Boolean,
     pixelScanStridePx: Int,
     ignoreRect: Rect?,
     expectedStage: TaskEventStage? = null,
-    knownOwnCompteHandle: String? = null,
   ): Pair<ScreenDecision, Int?> {
     // 1. Primary calibrated analysis on OCR text lines
     val textDecision =
@@ -584,46 +595,16 @@ class OcrScreenRecognizer {
         hasFollowedCurrentTask = hasFollowedCurrentTask,
         preferInstagramLite = preferInstagramLite,
         expectedStage = expectedStage,
-        knownOwnCompteHandle = knownOwnCompteHandle,
+        taskType = taskType,
       )
 
     val hasPrSocialModal = NodeCalibrator.hasPrSocialModalMarkers(ocrNodes)
-    val hasExplicitPrSocialOcr =
-      ocrNodes.any {
-        val n = NodeCalibrator.normalize(it.text)
-        n.contains("pr.social") ||
-          n.contains(".social/tasks") ||
-          n.contains("abonnement sur instagram") ||
-          n.contains("j'aime sur instagram") ||
-          n.contains("j’aime sur instagram") ||
-          n.contains("les mieux payées") ||
-          n.contains("les mieux payees") ||
-          n.contains("mes tâches") ||
-          n.contains("mes taches") ||
-          n.contains("associer un compte") ||
-          n.contains("aucune tâche disponible") ||
-          n.contains("aucune tache disponible") ||
-          n.contains("vérifier mon abonnement") ||
-          n.contains("verifier mon abonnement") ||
-          n.contains("annuler la tâche") ||
-          n.contains("annuler la tache") ||
-          n.contains("le lien apparaît une fois") ||
-          n.contains("le lien apparait une fois") ||
-          n.contains("places restantes") ||
-          n.contains("tâche en cours") ||
-          n.contains("tache en cours")
-      }
-    val hasInstagramBrowserUrlOcr =
-      packageName in AutomationConfig.SUPPORTED_BROWSER_PACKAGES &&
-        ocrNodes.any {
-          val n = NodeCalibrator.normalize(it.text)
-          (it.bounds.top < (screenHeight * 0.20f).toInt() || it.bounds.bottom > (screenHeight * 0.84f).toInt()) &&
-            (n.contains("instagram.com") || n.contains("ig.me"))
-        }
+    val effectiveTaskType = NodeCalibrator.detectModalTaskType(ocrNodes) ?: taskType
     val effectiveOnPrSocial =
-      packageName !in AutomationConfig.INSTAGRAM_PACKAGES &&
-        !(hasInstagramBrowserUrlOcr && !hasExplicitPrSocialOcr) &&
-        (isOnPrSocialHint || hasPrSocialModal || hasExplicitPrSocialOcr)
+      (isOnPrSocialHint ||
+        hasPrSocialModal ||
+        ocrNodes.any { NodeCalibrator.normalize(it.text).contains("pr.social") }) &&
+        packageName !in AutomationConfig.INSTAGRAM_PACKAGES
 
     val allowIgDecisions =
       expectedStage == null ||
@@ -631,7 +612,11 @@ class OcrScreenRecognizer {
         (expectedStage == TaskEventStage.OPEN_PROFILE_LINK &&
           (packageName in AutomationConfig.INSTAGRAM_PACKAGES || isBrowserOnInstagramHint))
 
-    if (textDecision is ScreenDecision.TapFollowButton && allowIgDecisions && !effectiveOnPrSocial) {
+    if (effectiveTaskType == InstagramTaskType.FOLLOW_ACCOUNT &&
+      textDecision is ScreenDecision.TapFollowButton &&
+      allowIgDecisions &&
+      !effectiveOnPrSocial
+    ) {
       val alignedWithMsg =
         ocrNodes.any {
           val l = NodeCalibrator.normalize(it.text)
@@ -642,8 +627,7 @@ class OcrScreenRecognizer {
         NodeCalibrator.normalize(textDecision.node.text).let { txt ->
           txt == "suivre" ||
             txt == "follow" ||
-            txt == "s'abonner" ||
-            txt == "s’abonner" ||
+            NodeCalibrator.isSabonnerFollowText(txt) ||
             txt == "suivre en retour" ||
             txt == "s'abonner en retour" ||
             txt == "s’abonner en retour" ||
@@ -657,6 +641,10 @@ class OcrScreenRecognizer {
               t.endsWith("publications") ||
               t == "followers" ||
               t.endsWith("followers") ||
+              t == "posts" ||
+              t.endsWith(" posts") ||
+              t == "following" ||
+              t.endsWith(" following") ||
               t == "abonnés" ||
               t.endsWith("abonnés") ||
               t == "suivi(e)s" ||
@@ -680,17 +668,32 @@ class OcrScreenRecognizer {
         (expectedStage == null ||
           expectedStage == TaskEventStage.OPEN_PROFILE_LINK ||
           expectedStage == TaskEventStage.FOLLOW_PROFILE)) ||
-      textDecision is ScreenDecision.TapCancelUnfollowModal ||
-      ((allowIgDecisions || packageName in AutomationConfig.INSTAGRAM_PACKAGES) &&
-        (textDecision is ScreenDecision.DismissInstagramPopup ||
-          textDecision is ScreenDecision.InstagramProfileUnavailable)) ||
       textDecision is ScreenDecision.TapResumeActiveTask ||
+      textDecision is ScreenDecision.TapRetryStartTask ||
       textDecision is ScreenDecision.TapKeepTask ||
       textDecision is ScreenDecision.DismissWrongTaskModal ||
-      textDecision is ScreenDecision.DismissBrowserBanner ||
       textDecision is ScreenDecision.AlertInstagramBlockedOrLogin
     ) {
       return textDecision to null
+    }
+
+    if (effectiveTaskType == InstagramTaskType.LIKE_POST && allowIgDecisions && !effectiveOnPrSocial) {
+      if (textDecision is ScreenDecision.LikeVerified) {
+        return textDecision to null
+      }
+      val redHeartDetected =
+        hasInstagramRedHeartIndicator(
+          bitmap = bitmap,
+          ignoreRect = ignoreRect,
+          stridePx = pixelScanStridePx,
+          checkLeftPostZone = recentlyTappedLike,
+        )
+      if (redHeartDetected && (recentlyTappedLike || packageName in AutomationConfig.INSTAGRAM_PACKAGES)) {
+        return ScreenDecision.LikeVerified("Cœur rouge ♥") to null
+      }
+      if (textDecision is ScreenDecision.TapLikeButton) {
+        return textDecision to null
+      }
     }
 
     val skipOrangeScan =
@@ -721,6 +724,12 @@ class OcrScreenRecognizer {
       } ||
         allText.contains("vérifier mon abonnement") ||
         allText.contains("verifier mon abonnement") ||
+        allText.contains("vérifier mon j'aime") ||
+        allText.contains("verifier mon j'aime") ||
+        allText.contains("vérifier mon j’aime") ||
+        allText.contains("verifier mon j’aime") ||
+        allText.contains("confirmez votre j'aime") ||
+        allText.contains("confirmez votre j’aime") ||
         allText.contains("revérifier") ||
         allText.contains("reverifier") ||
         allText.contains("un peu trop vite") ||
@@ -794,7 +803,9 @@ class OcrScreenRecognizer {
         else -> Unit
       }
 
-      val targetHandle = NodeCalibrator.extractTargetHandle(ocrNodes, screenHeight, knownOwnCompteHandle)
+      val targetHandle =
+        if (effectiveTaskType == InstagramTaskType.LIKE_POST) null
+        else NodeCalibrator.extractTargetHandle(ocrNodes, screenHeight)
 
       val synthButton =
         UiNodeSnapshot(
@@ -895,7 +906,7 @@ class OcrScreenRecognizer {
                 rewardUsd = rewardUsd,
               ) to orangeBand.centerY
             }
-            return ScreenDecision.WaitingForScreen("Attente du lien profil Instagram…") to orangeBand.centerY
+            return ScreenDecision.WaitingForScreen("Attente du lien Instagram…") to orangeBand.centerY
           }
           if (hasFollowedCurrentTask && allowVerifyStage) {
             if (CalibrationCache.matchesOrangeBand(CalibrationCache.verifyButton, centeredY, screenHeight)) {
@@ -909,8 +920,8 @@ class OcrScreenRecognizer {
             ) to orangeBand.centerY
           }
           return ScreenDecision.WaitingForScreen(
-            if (allowVerifyStage) "Recherche du bouton « Vérifier mon abonnement »…"
-            else "Attente du lien profil Instagram…",
+            if (allowVerifyStage) "Recherche du bouton « Vérifier »…"
+            else "Attente du lien Instagram…",
           ) to orangeBand.centerY
         }
 
@@ -988,6 +999,23 @@ class OcrScreenRecognizer {
           })
 
     if (isIgContext) {
+      if (effectiveTaskType == InstagramTaskType.LIKE_POST) {
+        if (textDecision is ScreenDecision.LikeVerified) {
+          return textDecision to orangeBand?.centerY
+        }
+        val redHeartDetected =
+          hasInstagramRedHeartIndicator(
+            bitmap = bitmap,
+            ignoreRect = ignoreRect,
+            stridePx = pixelScanStridePx,
+            checkLeftPostZone = recentlyTappedLike,
+          )
+        if (redHeartDetected && (recentlyTappedLike || packageName in AutomationConfig.INSTAGRAM_PACKAGES)) {
+          return ScreenDecision.LikeVerified("Cœur rouge ♥") to orangeBand?.centerY
+        }
+        return textDecision to orangeBand?.centerY
+      }
+
       val suggestionsTop =
         ocrNodes
           .filter {
@@ -1040,7 +1068,7 @@ class OcrScreenRecognizer {
         if (hasRealStats) {
           maxOf(statsBottom + (screenHeight * 0.012f).toInt(), (screenHeight * 0.20f).toInt())
         } else {
-          (screenHeight * 0.22f).toInt()
+          (screenHeight * 0.20f).toInt()
         }
       val rowTolerance = (screenHeight * 0.032f).toInt()
       val preMsgMaxY = minOf(suggestionsTop - (screenHeight * 0.004f).toInt(), (screenHeight * 0.74f).toInt())
@@ -1052,7 +1080,20 @@ class OcrScreenRecognizer {
             it.bounds.top in (screenHeight * 0.18f).toInt()..preMsgMaxY
         }
 
-      val hasProfileStructureLoaded = hasRealStats || msgNode != null
+      val hasProfileHints =
+        ocrNodes.any {
+          val l = NodeCalibrator.normalize(it.text)
+          l.contains("abonnés :") ||
+            l.contains("abonnes :") ||
+            l.contains("suivi par") ||
+            l.contains("followed by") ||
+            l.contains("ce compte est privé") ||
+            l.contains("compte privé") ||
+            l.contains("compte prive") ||
+            l.contains("private account")
+        }
+
+      val hasProfileStructureLoaded = hasRealStats || msgNode != null || hasProfileHints
 
       // If Envoyer un message / Contacter is present, clamp follow/followed detection strictly to that row!
       val maxFollowY =
@@ -1062,28 +1103,20 @@ class OcrScreenRecognizer {
           preMsgMaxY
         }
 
-      // 3a. Scan for an unclicked blue "Suivre" / "S'abonner" pill when profile structure is loaded OR inside native Instagram even if OSD hid stats!
+      // 3a. Scan for an unclicked blue/indigo "Suivre" / "S'abonner" pill ONLY once real profile structure is loaded!
       val blueSearchMinY =
-        when {
-          msgNode != null -> maxOf(minFollowY, msgNode.bounds.top - (screenHeight * 0.025f).toInt())
-          hasRealStats -> minFollowY
-          else -> (screenHeight * 0.25f).toInt()
-        }
-      val blueSearchMaxY =
-        if (hasProfileStructureLoaded) maxFollowY else minOf(preMsgMaxY, (screenHeight * 0.56f).toInt())
-      val canScanBluePill =
-        hasProfileStructureLoaded ||
-          packageName in AutomationConfig.INSTAGRAM_PACKAGES ||
-          (expectedStage == TaskEventStage.FOLLOW_PROFILE && !effectiveOnPrSocial)
+        if (msgNode != null) maxOf(minFollowY, msgNode.bounds.top - (screenHeight * 0.025f).toInt())
+        else minFollowY
+      val allowBlueFollowFallback =
+        hasProfileStructureLoaded || (packageName in AutomationConfig.INSTAGRAM_PACKAGES && !allText.contains("reels"))
       val blueBand =
-        if (canScanBluePill) {
+        if (allowBlueFollowFallback) {
           findInstagramBlueFollowButtonBand(
             bitmap = bitmap,
             minY = blueSearchMinY,
-            maxY = blueSearchMaxY,
+            maxY = maxFollowY,
             ignoreRect = ignoreRect,
             stridePx = pixelScanStridePx,
-            preferredY = msgNode?.bounds?.centerY,
           )
         } else {
           null
@@ -1123,7 +1156,6 @@ class OcrScreenRecognizer {
       }
 
       // 3b. Only when NO blue Follow button AND NO TapFollowButton exist, AND profile structure is loaded, verify explicit Followed text.
-      // Never rely on dark-gray pixels alone or stray bio text when msgNode is absent.
       if (hasProfileStructureLoaded && textDecision !is ScreenDecision.TapFollowButton) {
         if (msgNode != null) {
           val leftLabel =
